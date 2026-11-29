@@ -24,7 +24,8 @@ fn unreadable_ssh_history_is_reported_without_replacing_it_or_retrying() {
             .text
             .contains("read recent SSH hosts")
     );
-    c.ssh_history_update = crate::ssh::endpoint::Endpoint::parse("user@host");
+    c.ssh_history_update =
+        crate::ssh::endpoint::Endpoint::parse("user@host").map(history::Recent::Manual);
     assert!(conf.synchronize_ssh_history(&mut c));
     assert!(!conf.synchronize_ssh_history(&mut c));
     assert!(
@@ -48,12 +49,15 @@ fn failed_profile_save_keeps_the_existing_file_and_reports_a_notification() {
     std::fs::write(&path, original).unwrap();
     let conf = Configuration::load(Some(root.path().join("config.toml"))).unwrap();
     let mut c = controller(conf.preferences());
-    c.ssh_profile_change = Some(Change::Add(Profile {
-        name: "work".into(),
-        endpoint: "other@server".into(),
-        authentication: Method::Password,
-        identity_file: None,
-    }));
+    c.ssh_profile_change = Some(HostChange::Profiles(
+        Change::Add(Profile {
+            name: "work".into(),
+            endpoint: "other@server".into(),
+            authentication: Method::Password,
+            identity_file: None,
+        }),
+        None,
+    ));
     assert!(conf.synchronize_ssh_profiles(&mut c));
     assert!(!conf.synchronize_ssh_profiles(&mut c));
     assert!(
@@ -63,6 +67,49 @@ fn failed_profile_save_keeps_the_existing_file_and_reports_a_notification() {
     );
     assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     assert_eq!(c.app.ssh_profiles[0].endpoint, "user@server:22");
+}
+
+#[test]
+fn promotes_manual_history_and_removes_only_the_recent_saved_reference() {
+    use crate::ssh::{
+        dialog::Method,
+        endpoint::Endpoint,
+        history::{Change as RecentChange, Recent},
+        profiles::{Change, Profile},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let conf = Configuration::load(Some(root.path().join("config.toml"))).unwrap();
+    let mut c = controller(conf.preferences());
+    let original = Recent::Manual(Endpoint::parse("user@old").unwrap());
+    let edited = Recent::Manual(Endpoint::parse("user@new").unwrap());
+    c.ssh_history_update = Some(original.clone());
+    assert!(!conf.synchronize_ssh_history(&mut c));
+    c.ssh_profile_change = Some(HostChange::History(RecentChange::Replace {
+        original,
+        replacement: edited.clone(),
+    }));
+    assert!(conf.synchronize_ssh_profiles(&mut c));
+    assert_eq!(c.app.ssh_history.entries(), std::slice::from_ref(&edited));
+    let saved = Recent::Managed("Work".into());
+    let profile = Profile {
+        name: "Work".into(),
+        endpoint: "user@new:22".into(),
+        authentication: Method::Agent,
+        identity_file: None,
+    };
+    c.ssh_profile_change = Some(HostChange::Profiles(
+        Change::Add(profile),
+        Some(RecentChange::Replace {
+            original: edited,
+            replacement: saved.clone(),
+        }),
+    ));
+    assert!(conf.synchronize_ssh_profiles(&mut c));
+    assert_eq!(c.app.ssh_history.entries(), std::slice::from_ref(&saved));
+    c.ssh_profile_change = Some(HostChange::History(RecentChange::Remove(saved)));
+    assert!(conf.synchronize_ssh_profiles(&mut c));
+    assert!(c.app.ssh_history.entries().is_empty());
+    assert_eq!(c.app.ssh_profiles[0].name, "Work");
 }
 
 #[test]

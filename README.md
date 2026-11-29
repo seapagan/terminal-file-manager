@@ -53,8 +53,7 @@ changed or revoked keys.
 On the Authentication row, use Left or Right to choose **SSH agent**,
 **Private key**, or **Password**. In Private key mode, press F4 to search
 `~/.ssh`, or enter a key path such as `~/.ssh/id_ed25519`. Enter the passphrase
-if the key is encrypted. The history keeps up to 24 successful manual
-endpoints with the username, host and port.
+if the key is encrypted. The history keeps the 24 most recently used connections.
 
 Use Tab or Shift+Tab to move between fields and buttons. Press Enter to
 connect or activate the focused button. Press `?` for dialogue help, or F1
@@ -74,11 +73,16 @@ a passphrase for an encrypted key. TFM rejects settings that require
 unsupported routing, authentication or trust. Jump hosts and
 keyboard-interactive authentication are separate M3 follow-ups.
 
-To save an SSH connection, open F3 and press F4. Enter a name, an explicit
-endpoint and an authentication method. For private-key authentication, also
-choose an identity file. Select a TFM host in F3 and press F5 to edit it or
-F8 to remove it. TFM stores these definitions in `ssh-hosts.toml` beside
-its preferences. Enter passwords and passphrases when you connect.
+The F3 picker groups recently used connections, TFM saved hosts and OpenSSH
+aliases. Use F3 New for an empty editor, F4 Save to promote a recent manual
+endpoint, F5 Edit for manual or saved entries, and F6 Duplicate to make a new
+saved host from any entry. A copy of an OpenSSH alias lists the settings that
+the saved definition cannot carry. F8 removes a recent entry from history or
+removes a definition from the saved section.
+
+TFM stores saved names, endpoints, authentication methods and key paths in
+`ssh-hosts.toml` beside its preferences. Enter passwords and passphrases
+when you connect.
 
 Use Alt+s in an SSH pane to disconnect or connect to another host.
 Disconnecting returns that pane to its previous local directory.

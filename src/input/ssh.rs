@@ -1,10 +1,13 @@
 use super::{Action, Controller};
 use crate::{
     ssh::{
-        dialog::{Dialog, Field, Host, Management, Method, Search},
+        dialog::{Dialog, EditSource, Field, Host, Management, Method, Search, hosts},
         key_picker::Picker,
     },
-    ui::{Geometry, ssh::Intent},
+    ui::{
+        Geometry,
+        ssh::{HostAction, Intent},
+    },
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -51,18 +54,7 @@ fn apply(controller: &mut Controller, intent: Intent) {
         Intent::Another => dialog.session_menu = false,
         Intent::Browse => dialog.picker = Some(Picker::Requested),
         Intent::Hosts => controller.open_ssh_hosts(),
-        Intent::AddHost => dialog.edit_profile(None),
-        Intent::EditHost | Intent::RemoveHost => {
-            if let Some(profile) = dialog.selected_managed().cloned() {
-                if intent == Intent::EditHost {
-                    dialog.edit_profile(Some(profile));
-                } else {
-                    dialog.hosts = None;
-                    dialog.choice = 1;
-                    dialog.management = Some(Management::Remove(profile));
-                }
-            }
-        }
+        Intent::Manage(action) => manage(dialog, action),
         Intent::SaveHost => match dialog.change() {
             Ok(change) => controller.ssh_profile_change = Some(change),
             Err(error) => dialog.error = Some(error),
@@ -76,29 +68,73 @@ fn apply(controller: &mut Controller, intent: Intent) {
     }
 }
 
+fn manage(dialog: &mut Dialog, action: HostAction) {
+    if action == HostAction::New {
+        dialog.edit_profile(EditSource::New, None);
+        return;
+    }
+    let Some(entry) = dialog
+        .selected_host()
+        .cloned()
+        .filter(|entry| action.enabled(Some(entry)))
+    else {
+        return;
+    };
+    if action == HostAction::Remove {
+        dialog.hosts = None;
+        dialog.choice = 1;
+        dialog.management = Some(Management::Remove(entry));
+        return;
+    }
+    match (action, entry.host) {
+        (HostAction::Save, Host::Recent(endpoint)) => {
+            dialog.edit_profile(EditSource::Promote(endpoint), None)
+        }
+        (HostAction::Edit, Host::Recent(endpoint)) => {
+            dialog.edit_profile(EditSource::Manual(endpoint), None)
+        }
+        (HostAction::Edit, Host::Managed(profile)) => {
+            dialog.edit_profile(EditSource::Managed(profile), None)
+        }
+        (HostAction::Duplicate, Host::Managed(mut profile)) => {
+            profile.name.push_str(" copy");
+            dialog.edit_profile(EditSource::New, Some(profile));
+        }
+        (HostAction::Duplicate, Host::Recent(endpoint)) => dialog.edit_profile(
+            EditSource::New,
+            Some(crate::ssh::profiles::Profile {
+                name: String::new(),
+                endpoint: endpoint.to_string(),
+                authentication: Method::Agent,
+                identity_file: None,
+            }),
+        ),
+        (HostAction::Duplicate, Host::OpenSsh(alias)) => {
+            dialog.hosts = None;
+            dialog.duplicate_pending = true;
+            dialog.duplicate_alias = Some(alias);
+        }
+        _ => {}
+    }
+}
+
 impl Controller {
     pub(crate) fn open_ssh_hosts(&mut self) {
         let Some(dialog) = &mut self.app.ssh_dialog else {
             return;
         };
-        let hosts = self
-            .app
-            .ssh_profiles
-            .iter()
-            .cloned()
-            .map(Host::Managed)
-            .chain(
-                self.app
-                    .ssh_history
-                    .entries()
-                    .iter()
-                    .cloned()
-                    .map(Host::Recent),
-            )
-            .collect();
         dialog.end_management();
         dialog.error = None;
-        dialog.hosts = Some(Search::new(hosts, Host::label).fuzzy());
+        dialog.duplicate_pending = false;
+        dialog.duplicate_alias = None;
+        let mut search = Search::new(Vec::new(), hosts::Entry::label).fuzzy();
+        hosts::rebuild(
+            &mut search,
+            &self.app.ssh_history,
+            &self.app.ssh_profiles,
+            &dialog.aliases,
+        );
+        dialog.hosts = Some(search);
         dialog.discover_hosts = true;
     }
 }
@@ -108,7 +144,7 @@ fn cancel(controller: &mut Controller) {
     if dialog.picker.take().is_some() || dialog.hosts.take().is_some() {
         return;
     }
-    if dialog.management.is_some() {
+    if dialog.management.is_some() || dialog.duplicate_pending {
         controller.open_ssh_hosts();
     } else {
         controller.app.ssh_dialog = None;
@@ -120,9 +156,9 @@ fn pick(dialog: &mut Dialog, index: usize) {
         let selected = search
             .matches()
             .nth(index)
-            .map(|(endpoint, _)| endpoint.clone());
-        if let Some(endpoint) = selected {
-            dialog.pick_host(endpoint);
+            .map(|(entry, _)| entry.host.clone());
+        if let Some(host) = selected {
+            dialog.pick_host(host);
         }
         return;
     }
@@ -174,17 +210,19 @@ fn key_input(dialog: &mut Dialog, key: KeyEvent, geometry: &Geometry) -> Option<
     }
     if dialog.trust.is_some()
         || dialog.session_menu
+        || dialog.duplicate_pending
         || matches!(dialog.management, Some(Management::Remove(_)))
     {
         return choose_action(dialog, key, geometry.ssh.as_ref());
     }
     if let Some(search) = &mut dialog.hosts {
-        return match key.code {
-            KeyCode::F(4) => Some(Intent::AddHost),
-            KeyCode::F(5) => Some(Intent::EditHost),
-            KeyCode::F(8) => Some(Intent::RemoveHost),
-            _ => search_key(search, key),
-        };
+        return HostAction::shortcut(key.code).map_or_else(
+            || search_key(search, key),
+            |action| Some(Intent::Manage(action)),
+        );
+    }
+    if dialog.duplicate_pending {
+        return None;
     }
     if let Some(picker) = &mut dialog.picker {
         return match picker {
@@ -255,7 +293,7 @@ fn form_key(
         KeyCode::Enter if key.kind == KeyEventKind::Press => {
             return match dialog.focus {
                 Field::Button(index) => layout.action(index),
-                _ if dialog.management.is_some() => Some(Intent::SaveHost),
+                _ if dialog.management.is_some() => layout.action(0),
                 _ => Some(Intent::Connect),
             };
         }
@@ -408,7 +446,9 @@ mod tests {
         for endpoint in ["user@second.example", "user@first.example"] {
             c.app
                 .ssh_history
-                .record(crate::ssh::endpoint::Endpoint::parse(endpoint).unwrap());
+                .record(crate::ssh::history::Recent::Manual(
+                    crate::ssh::endpoint::Endpoint::parse(endpoint).unwrap(),
+                ));
         }
         press(&mut c, KeyCode::F(3), KeyModifiers::NONE);
         press(&mut c, KeyCode::Down, KeyModifiers::NONE);
@@ -478,21 +518,25 @@ mod tests {
     }
 
     #[test]
-    fn host_management_is_scoped_to_tfm_hosts_and_uses_shared_help() {
+    fn manual_history_actions_keep_source_until_promotion() {
         let mut c = opener();
-        c.app
-            .ssh_history
-            .record(crate::ssh::endpoint::Endpoint::parse("user@host").unwrap());
-        for key in [KeyCode::F(3), KeyCode::F(5), KeyCode::F(8)] {
-            press(&mut c, key, KeyModifiers::NONE);
-            assert!(c.app.ssh_dialog.as_ref().unwrap().management.is_none());
-        }
-        press(&mut c, KeyCode::F(4), KeyModifiers::NONE);
+        use crate::ssh::{endpoint::Endpoint, history::Recent};
+        let original = Endpoint::parse("user@host").unwrap();
+        c.app.ssh_history.record(Recent::Manual(original.clone()));
+        press(&mut c, KeyCode::F(3), KeyModifiers::NONE);
+        press(&mut c, KeyCode::F(5), KeyModifiers::NONE);
+        let dialog = c.app.ssh_dialog.as_ref().unwrap();
+        assert_eq!(dialog.fields(), [Field::Endpoint]);
+        assert_eq!(dialog.endpoint, original.to_string());
         assert_help(&mut c, "Manage SSH host Help");
-        assert_eq!(c.app.ssh_dialog.as_ref().unwrap().focus, Field::Name);
         press(&mut c, KeyCode::Esc, KeyModifiers::NONE);
-        assert!(c.app.ssh_dialog.as_ref().unwrap().hosts.is_some());
-        assert!(c.ssh_profile_change.is_none());
+        press(&mut c, KeyCode::F(4), KeyModifiers::NONE);
+        let dialog = c.app.ssh_dialog.as_ref().unwrap();
+        assert_eq!(dialog.focus, Field::Name);
+        assert_eq!(dialog.endpoint, original.to_string());
+        press(&mut c, KeyCode::Esc, KeyModifiers::NONE);
+        press(&mut c, KeyCode::F(3), KeyModifiers::NONE);
+        assert!(c.app.ssh_dialog.as_ref().unwrap().endpoint.is_empty());
     }
 
     fn assert_help(c: &mut Controller, title: &str) {

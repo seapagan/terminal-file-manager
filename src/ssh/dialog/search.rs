@@ -30,11 +30,9 @@ impl<T> Search<T> {
         self
     }
 
-    pub fn extend(&mut self, items: impl IntoIterator<Item = T>, label: impl Fn(&T) -> String) {
-        self.items.extend(items.into_iter().map(|item| {
-            let rendered = label(&item);
-            (item, rendered)
-        }));
+    pub fn replace(&mut self, items: Vec<T>, label: impl Fn(&T) -> String) {
+        self.items = Self::new(items, label).items;
+        self.step(0);
     }
 
     pub fn matches(&self) -> impl Iterator<Item = (&T, &str)> {

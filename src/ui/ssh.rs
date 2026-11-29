@@ -6,7 +6,10 @@ use super::{
 use crate::{
     color::{Role, Theme},
     ssh::{
-        dialog::{Dialog, Field, Management, Method, Search},
+        dialog::{
+            Dialog, Field, Management, Method, Search,
+            hosts::{Entry, Section},
+        },
         key_picker::Picker,
     },
 };
@@ -25,12 +28,40 @@ pub(crate) enum Intent {
     Cancel,
     Browse,
     Hosts,
-    AddHost,
-    EditHost,
-    RemoveHost,
+    Manage(HostAction),
     SaveHost,
     Pick(usize),
     Trust(bool),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HostAction {
+    New,
+    Save,
+    Edit,
+    Duplicate,
+    Remove,
+}
+
+impl HostAction {
+    const BUTTONS: [(Self, u8, &'static str); 5] = [
+        (Self::New, 3, "F3 New"),
+        (Self::Save, 4, "F4 Save"),
+        (Self::Edit, 5, "F5 Edit"),
+        (Self::Duplicate, 6, "F6 Duplicate"),
+        (Self::Remove, 8, "F8 Remove"),
+    ];
+
+    pub(crate) fn shortcut(key: KeyCode) -> Option<Self> {
+        Self::BUTTONS
+            .iter()
+            .find(|(_, number, _)| key == KeyCode::F(*number))
+            .map(|(action, _, _)| *action)
+    }
+
+    pub(crate) fn enabled(self, entry: Option<&Entry>) -> bool {
+        self == Self::New || entry.is_some_and(|entry| entry.actions()[self as usize - 1])
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -76,10 +107,11 @@ fn protect_confirmation(dialog: &Dialog, shell: &mut modal::Layout<Intent>, rows
     let trust_visible = dialog.trust.is_some() && fits && shell.actions.len() == 3;
     let hide_removal = matches!(dialog.management, Some(Management::Remove(_)))
         && (!fits || shell.actions.len() < 2);
+    let hide_save = hide_removal || dialog.draft_note.is_some() && !fits;
     for region in &mut shell.actions {
         match region.action.intent {
             Intent::Trust(_) if !trust_visible => region.action.enabled = false,
-            Intent::SaveHost if hide_removal => region.action.enabled = false,
+            Intent::SaveHost if hide_save => region.action.enabled = false,
             _ => {}
         }
     }
@@ -111,6 +143,9 @@ fn action_group(dialog: &Dialog) -> (&'static str, Vec<Action<Intent>>, Option<u
             Some(dialog.choice),
         );
     }
+    if dialog.duplicate_pending {
+        return ("Copy OpenSSH host", vec![cancel], None);
+    }
     if dialog.picker.is_some() {
         return ("Choose a private key", vec![cancel], None);
     }
@@ -132,21 +167,17 @@ fn host_actions(
     dialog: &Dialog,
     cancel: Action<Intent>,
 ) -> (&'static str, Vec<Action<Intent>>, Option<usize>) {
-    let enabled = dialog.selected_managed().is_some();
-    let mut edit = Action::custom("F5 Edit", Intent::EditHost, KeyCode::F(5));
-    let mut remove = Action::custom("F8 Remove", Intent::RemoveHost, KeyCode::F(8));
-    edit.enabled = enabled;
-    remove.enabled = enabled;
-    (
-        "SSH hosts",
-        vec![
-            Action::custom("F4 Add", Intent::AddHost, KeyCode::F(4)),
-            edit,
-            remove,
-            cancel,
-        ],
-        None,
-    )
+    let selection = dialog.selected_host();
+    let mut actions = HostAction::BUTTONS
+        .into_iter()
+        .map(|(action, key, label)| {
+            let mut button = Action::custom(label, Intent::Manage(action), KeyCode::F(key));
+            button.enabled = action.enabled(selection);
+            button
+        })
+        .collect::<Vec<_>>();
+    actions.push(cancel);
+    ("SSH hosts", actions, None)
 }
 
 fn form_actions(
@@ -205,14 +236,22 @@ fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
         return trust_rows(trust, width);
     }
     if let Some(search) = &dialog.hosts {
-        return result_rows(search, "No matching SSH hosts.", width);
+        return host_rows(search, width);
     }
     if let Some(picker) = &dialog.picker {
         return picker_rows(picker, width);
     }
-    if let Some(Management::Remove(profile)) = &dialog.management {
+    if dialog.duplicate_pending {
+        return prose("Reading OpenSSH connection settings…", Role::Muted, width);
+    }
+    if let Some(Management::Remove(entry)) = &dialog.management {
+        let location = if entry.section == Section::Recent {
+            "recent history"
+        } else {
+            "saved hosts"
+        };
         return prose(
-            &format!("Remove {} from your managed hosts?", profile.name),
+            &format!("Remove {} from {location}?", entry.host.label(false)),
             Role::Warning,
             width,
         );
@@ -230,6 +269,10 @@ fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
             width,
         );
     }
+    form_rows(dialog, width)
+}
+
+fn form_rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
     let mut rows: Vec<_> = dialog
         .fields()
         .iter()
@@ -244,6 +287,9 @@ fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
         ),
     };
     rows.extend(prose(text, role, width));
+    if let Some(note) = &dialog.draft_note {
+        rows.extend(prose(note, Role::Warning, width));
+    }
     rows
 }
 
@@ -280,25 +326,54 @@ fn picker_rows(picker: &Picker, width: u16) -> Vec<Row<Field>> {
     )
 }
 
+fn host_rows(search: &Search<Entry>, width: u16) -> Vec<Row<Field>> {
+    let mut rows = Vec::new();
+    let mut current = None;
+    for (index, (entry, label)) in search.matches().enumerate() {
+        if current != Some(entry.section) {
+            rows.push(
+                Row::styled(entry.section.title(), Role::Muted)
+                    .single_line()
+                    .wrap(width)
+                    .pop()
+                    .expect("one heading"),
+            );
+            current = Some(entry.section);
+        }
+        rows.push(result_row(
+            &format!("  {label}"),
+            index,
+            search.selected,
+            width,
+        ));
+    }
+    if rows.is_empty() {
+        return prose("No matching SSH hosts.", Role::Muted, width);
+    }
+    rows
+}
+
 fn result_rows<T>(search: &Search<T>, empty: &str, width: u16) -> Vec<Row<Field>> {
     let mut rows: Vec<_> = search
         .matches()
         .enumerate()
-        .map(|(index, (_, label))| {
-            let selected = index == search.selected;
-            let mut row = Row::styled(
-                format!("{} {label}", if selected { "›" } else { " " }),
-                if selected { Role::Cursor } else { Role::Value },
-            )
-            .single_line();
-            row.field = Some(Field::Result(index));
-            row.wrap(width).pop().expect("single line")
-        })
+        .map(|(index, (_, label))| result_row(label, index, search.selected, width))
         .collect();
     if rows.is_empty() {
         rows = prose(empty, Role::Muted, width);
     }
     rows
+}
+
+fn result_row(label: &str, index: usize, highlight: usize, width: u16) -> Row<Field> {
+    let selected = index == highlight;
+    let mut row = Row::styled(
+        format!("{} {label}", if selected { "›" } else { " " }),
+        if selected { Role::Cursor } else { Role::Value },
+    )
+    .single_line();
+    row.field = Some(Field::Result(index));
+    row.wrap(width).pop().expect("single line")
 }
 
 fn prose(text: &str, role: Role, width: u16) -> Vec<Row<Field>> {
@@ -444,11 +519,14 @@ mod tests {
     #[test]
     fn removal_cannot_be_confirmed_when_the_host_name_does_not_fit() {
         let mut dialog = Dialog::default();
-        dialog.management = Some(Management::Remove(crate::ssh::profiles::Profile {
-            name: "long-managed-host".repeat(3),
-            endpoint: "user@host:22".into(),
-            authentication: Method::Agent,
-            identity_file: None,
+        dialog.management = Some(Management::Remove(Entry {
+            section: Section::Managed,
+            host: crate::ssh::dialog::Host::Managed(crate::ssh::profiles::Profile {
+                name: "long-managed-host".repeat(3),
+                endpoint: "user@host:22".into(),
+                authentication: Method::Agent,
+                identity_file: None,
+            }),
         }));
         let narrow = layout(&dialog, Rect::new(0, 0, 24, 5));
         assert_eq!(narrow.action(0), None);

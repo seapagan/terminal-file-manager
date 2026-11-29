@@ -1,4 +1,5 @@
 //! Resolve direct connections from OpenSSH client configuration.
+mod draft;
 mod read;
 
 use super::{dialog::Auth, endpoint::Endpoint, key_picker, trust};
@@ -38,7 +39,12 @@ impl Config {
     }
 
     fn read(&self, host: Option<&str>) -> io::Result<read::Reader<'_>> {
+        self.read_with(host, false)
+    }
+
+    fn read_with(&self, host: Option<&str>, draft: bool) -> io::Result<read::Reader<'_>> {
         let mut reader = read::Reader::new(&self.home, host);
+        reader.draft = draft;
         let user = self.home.join(".ssh");
         reader.file(&user.join("config"), &user)?;
         if let Some(system) = &self.system {
@@ -60,6 +66,11 @@ impl Config {
                 "Unknown OpenSSH host alias. Choose a configured host or enter user@host[:port]",
             ));
         }
+        let endpoint = self.endpoint(alias, &opts)?;
+        self.connection(alias, endpoint, opts)
+    }
+
+    fn endpoint(&self, alias: &str, opts: &read::Options) -> io::Result<Endpoint> {
         let host = expand(
             opts.value("hostname").unwrap_or(alias),
             |token| match token {
@@ -78,9 +89,8 @@ impl Config {
         };
         let user = opts.value("user").unwrap_or(&self.local_user);
         let port = opts.value("port").unwrap_or("22");
-        let endpoint = Endpoint::parse(&format!("{user}@{host}:{port}"))
-            .ok_or_else(|| invalid("Invalid HostName, User or Port in SSH config"))?;
-        self.connection(alias, endpoint, opts)
+        Endpoint::parse(&format!("{user}@{host}:{port}"))
+            .ok_or_else(|| invalid("Invalid HostName, User or Port in SSH config"))
     }
 
     fn connection(

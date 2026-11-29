@@ -81,7 +81,7 @@ fn manages_ssh_hosts_and_keeps_changes_across_restarts() {
     home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", "\x1bOR"),
-        ("SSH hosts", "\x1bOS"),
+        ("SSH hosts", "\x1bOR"),
         ("Manage SSH host", "office\tuser@example.com\t\x1b[D\r"),
         ("office ·", "\x1b"),
         ("Authentication", "\x1b"),
@@ -146,7 +146,10 @@ async fn stored_ssh_hosts_use_literal_endpoints_and_prompt_for_secrets() {
         ("SSH read-only", "q"),
     ]);
     assert_eq!(fs::read_to_string(definitions).unwrap(), definition);
-    assert!(!home.history().exists());
+    assert_eq!(
+        fs::read_to_string(home.history()).unwrap(),
+        "tfm\twork fixture\n"
+    );
     peer.server_finished().await.unwrap();
 }
 
@@ -173,7 +176,10 @@ async fn openssh_alias_uses_an_included_identity_and_its_own_known_hosts() {
     let remembered = fs::read_to_string(ssh.join("lab-hosts")).unwrap();
     assert!(remembered.trim().starts_with("lab-key ssh-ed25519 "));
     assert!(!home.known_hosts().exists());
-    assert!(!home.history().exists());
+    assert_eq!(
+        fs::read_to_string(home.history()).unwrap(),
+        "openssh\tlab\n"
+    );
     let again = [
         ("local-marker", "\x1bs"),
         ("Authentication", "\x1bOR"),

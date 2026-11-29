@@ -31,6 +31,15 @@ impl Endpoint {
             port,
         })
     }
+
+    pub(crate) fn address(&self) -> String {
+        match (self.host.contains(':'), self.port) {
+            (false, 22) => self.host.clone(),
+            (true, 22) => format!("[{}]", self.host),
+            (false, port) => format!("{}:{port}", self.host),
+            (true, port) => format!("[{}]:{port}", self.host),
+        }
+    }
 }
 
 fn valid_login(user: &str, value: &str) -> bool {

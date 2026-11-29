@@ -16,7 +16,7 @@ pub(crate) struct Connected {
     pub endpoint: Endpoint,
     pub path: SftpString,
     pub rows: ReadDir,
-    pub manual: bool,
+    pub recent: crate::ssh::history::Recent,
 }
 
 type ResultSlot = Option<Result<Connected, String>>;
@@ -56,6 +56,30 @@ impl Pool {
         {
             let _ = send.send(remember);
         }
+    }
+
+    pub(crate) fn duplicate_ssh_host(&mut self, alias: String) {
+        let runtime = self.runtime.as_ref().expect("live runtime");
+        self.ssh_duplicate = Some(runtime.spawn_blocking(move || {
+            config::Config::local(&key_picker::home()?)?.duplicate(&alias)
+        }));
+    }
+
+    pub(crate) fn ssh_duplicate(
+        &mut self,
+    ) -> Option<io::Result<(crate::ssh::profiles::Profile, String)>> {
+        if !self.ssh_duplicate.as_ref()?.is_finished() {
+            return None;
+        }
+        let done = self.ssh_duplicate.take().expect("finished OpenSSH copy");
+        Some(
+            self.runtime
+                .as_ref()
+                .expect("live runtime")
+                .block_on(done)
+                .map_err(io::Error::other)
+                .and_then(|result| result),
+        )
     }
 
     pub(crate) fn scan_ssh_hosts(&mut self) {
@@ -239,7 +263,7 @@ async fn open(
     challenge: oneshot::Sender<Challenge>,
     approval: oneshot::Receiver<bool>,
 ) -> ResultSlot {
-    let manual = matches!(&request.target, Target::Manual(_));
+    let recent = request.target.recent();
     let (session, endpoint) = tokio::select! {
         biased;
         _ = &mut cancelled => return None,
@@ -259,7 +283,7 @@ async fn open(
             endpoint,
             path,
             rows,
-            manual,
+            recent,
         })),
         failure => {
             let _ = session.disconnect().await;
@@ -292,7 +316,7 @@ fn resolve(request: Connect) -> io::Result<(config::Direct, PathBuf, Auth)> {
     let home = key_picker::home()?;
     let direct = match request.target {
         Target::OpenSsh(alias) => config::Config::local(&home)?.resolve(&alias, &request.auth)?,
-        Target::Manual(endpoint) | Target::Managed(endpoint) => config::Direct {
+        Target::Manual(endpoint) | Target::Managed(endpoint, _) => config::Direct {
             trust_name: trust::identity(&endpoint.host, endpoint.port),
             files: trust::Files::for_home(&home),
             endpoint,

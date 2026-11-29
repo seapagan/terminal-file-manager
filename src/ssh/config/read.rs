@@ -13,6 +13,8 @@ pub(super) struct Reader<'a> {
     count: usize,
     pub aliases: BTreeSet<String>,
     pub options: Options,
+    pub draft: bool,
+    pub omitted: BTreeSet<String>,
 }
 
 impl<'a> Reader<'a> {
@@ -24,6 +26,8 @@ impl<'a> Reader<'a> {
             count: 0,
             aliases: BTreeSet::new(),
             options: Options::default(),
+            draft: false,
+            omitted: BTreeSet::new(),
         }
     }
 
@@ -59,7 +63,8 @@ impl<'a> Reader<'a> {
         let tail = tail.strip_prefix('=').unwrap_or(tail).trim_start();
         if matches!(keyword.as_str(), "proxyjump" | "proxycommand") {
             return if *active && self.host.is_some() {
-                self.options.route(&keyword, tail)
+                let result = self.options.route(&keyword, tail);
+                self.previewable(&keyword, result)
             } else {
                 Ok(())
             };
@@ -72,10 +77,27 @@ impl<'a> Reader<'a> {
             "host" => *active = self.host(&words),
             "match" if self.host.is_none() => *active = false,
             "match" if words == ["all"] => *active = true,
+            "match" if self.draft => {
+                self.omitted.insert("Match".into());
+                *active = false;
+            }
             "match" => return Err(invalid("SSH Match supports only 'all'")),
             "include" if *active => self.include(words, base)?,
-            _ if *active && self.host.is_some() => self.options.apply(keyword, words)?,
+            _ if *active && self.host.is_some() => {
+                let result = self.options.apply(keyword.clone(), words);
+                self.previewable(&keyword, result)?;
+            }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn previewable(&mut self, keyword: &str, result: io::Result<()>) -> io::Result<()> {
+        if !self.draft {
+            return result;
+        }
+        if !matches!(keyword, "hostname" | "port" | "user" | "identityfile") || result.is_err() {
+            self.omitted.insert(keyword.into());
         }
         Ok(())
     }

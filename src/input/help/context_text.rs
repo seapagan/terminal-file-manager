@@ -111,8 +111,8 @@ fn ssh_text(topic: SshHelpTopic) -> &'static [&'static str] {
             "Removal asks for confirmation. Esc returns to the host picker.",
         ],
         SshHelpTopic::Hosts => &[
-            "Search TFM hosts, OpenSSH aliases and recent manual endpoints. Use `Up` / `Down` to choose a result, then press `Enter` to fill the SSH host field.",
-            "Press `F4` to add a TFM host, `F5` to edit the selected TFM host or `F8` to remove it. TFM saves endpoint and authentication settings. Enter credentials when you connect.",
+            "Search recently used hosts, TFM saved hosts and OpenSSH aliases. Use `Up` / `Down` to choose a result, then press `Enter` to fill the SSH host field.",
+            "Use `F3` for a new host, `F4` to save a manual entry, `F5` to edit, `F6` to duplicate or `F8` to remove the selected entry. Removing a recent saved host keeps its definition.",
         ],
     }
 }

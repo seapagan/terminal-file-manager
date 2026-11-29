@@ -25,7 +25,7 @@ pub(super) fn render(
 ) {
     let pane = &app.panes[id];
     let area = geometry.panes[id].expect("visible pane");
-    let block = pane_block(app, pane, id == app.active, theme);
+    let block = pane_block(app, pane, id == app.active, theme, area.width);
     let inner = block.inner(area);
     let title = super::path_title::title(pane, id == app.active, inner.width);
     frame.render_widget(block.title(title), area);
@@ -54,7 +54,7 @@ pub(super) fn border_role(pane: &Pane, active: bool) -> Role {
     }
 }
 
-fn pane_block(app: &App, pane: &Pane, active: bool, theme: &Theme) -> Block<'static> {
+fn pane_block(app: &App, pane: &Pane, active: bool, theme: &Theme, width: u16) -> Block<'static> {
     let border = theme.style(border_role(pane, active));
     let block = Block::default()
         .style(theme.style(if active {
@@ -68,10 +68,36 @@ fn pane_block(app: &App, pane: &Pane, active: bool, theme: &Theme) -> Block<'sta
         let key = app.shortcut(Action::ConnectSsh, "Alt+s");
         block
             .border_type(BorderType::Double)
-            .title_bottom(Line::styled(format!(" SSH · {key} Manage "), border))
+            .title_bottom(Line::styled(
+                ssh_footer(pane.ssh_endpoint(), key, width.saturating_sub(2)),
+                border,
+            ))
     } else {
         block
     }
+}
+
+fn ssh_footer(
+    endpoint: Option<&crate::ssh::endpoint::Endpoint>,
+    shortcut: &str,
+    width: u16,
+) -> String {
+    let Some(endpoint) = endpoint else {
+        return super::modal::truncate(&format!(" SSH · {shortcut} Manage "), width);
+    };
+    let address = endpoint.address();
+    let full = format!(
+        " SSH · {}@{address} · {shortcut} Manage ",
+        clean(&endpoint.user)
+    );
+    if Line::raw(full.as_str()).width() <= usize::from(width) {
+        return full;
+    }
+    let short = format!(" SSH · {address} ");
+    if Line::raw(short.as_str()).width() <= usize::from(width) {
+        return short;
+    }
+    super::modal::truncate(&address, width)
 }
 
 fn render_summary(frame: &mut Frame, lines: Vec<Line<'static>>, inner: Rect) {
@@ -509,5 +535,27 @@ mod tests {
             .checked_add(Duration::from_secs(253_402_300_800))
             .unwrap();
         assert_eq!(timestamp(Some(extreme)), "outside supported date range");
+    }
+}
+
+#[cfg(test)]
+mod ssh_footer_tests {
+    use super::*;
+    use crate::ssh::endpoint::Endpoint;
+
+    #[test]
+    fn footer_preserves_the_host_and_port_before_shortcut_and_user() {
+        let endpoint = Endpoint::parse("username@build:2222").unwrap();
+        assert_eq!(
+            ssh_footer(Some(&endpoint), "Ctrl+s", 60),
+            " SSH · username@build:2222 · Ctrl+s Manage "
+        );
+        assert_eq!(
+            ssh_footer(Some(&endpoint), "Ctrl+s", 18),
+            " SSH · build:2222 "
+        );
+        assert_eq!(ssh_footer(Some(&endpoint), "Ctrl+s", 10), "build:2222");
+        assert_eq!(Endpoint::parse("user@[::1]").unwrap().address(), "[::1]");
+        assert_eq!(Endpoint::parse("user@host").unwrap().address(), "host");
     }
 }

@@ -5,11 +5,14 @@ use russh::CryptoVec;
 
 use super::{
     endpoint::Endpoint,
+    history::{self, Recent},
     key_picker::Picker,
     profiles::{Change, Profile},
 };
+pub(crate) mod hosts;
 mod search;
 use crate::editor::Editor;
+use hosts::{Entry, Section};
 pub(crate) use search::Search;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -54,7 +57,11 @@ pub(crate) struct Dialog {
     pub pane: usize,
     pub session_menu: bool,
     pub connected: Option<Endpoint>,
-    pub hosts: Option<Search<Host>>,
+    pub hosts: Option<Search<Entry>>,
+    pub aliases: Vec<String>,
+    pub duplicate_alias: Option<String>,
+    pub duplicate_pending: bool,
+    pub draft_note: Option<String>,
     pub discover_hosts: bool,
     pub management: Option<Management>,
     pub focus: Field,
@@ -67,18 +74,30 @@ pub(crate) struct Dialog {
     pub trust: Option<Challenge>,
     pub choice: usize,
     picked: Option<PathBuf>,
-    managed: bool,
+    managed: Option<String>,
     pub error: Option<&'static str>,
     pub connecting: bool,
 }
 
 pub(crate) enum Management {
     Edit {
-        original: Option<Profile>,
+        source: EditSource,
         name: String,
         editor: Editor,
     },
-    Remove(Profile),
+    Remove(Entry),
+}
+
+pub(crate) enum EditSource {
+    New,
+    Promote(Endpoint),
+    Manual(Endpoint),
+    Managed(Profile),
+}
+
+pub(crate) enum HostChange {
+    History(history::Change),
+    Profiles(Change, Option<history::Change>),
 }
 
 #[derive(Clone)]
@@ -89,11 +108,32 @@ pub(crate) enum Host {
 }
 
 impl Host {
-    pub(crate) fn label(&self) -> String {
+    pub(crate) fn label(&self, source: bool) -> String {
+        let (label, origin) = match self {
+            Self::OpenSsh(alias) => (alias.clone(), "OpenSSH"),
+            Self::Recent(endpoint) => (endpoint.to_string(), "Manual"),
+            Self::Managed(profile) => (format!("{} · {}", profile.name, profile.endpoint), "TFM"),
+        };
+        if source {
+            format!("{label} · {origin}")
+        } else {
+            label
+        }
+    }
+
+    pub(crate) fn recent(&self) -> Recent {
         match self {
-            Self::OpenSsh(alias) => format!("{alias} · OpenSSH"),
-            Self::Recent(endpoint) => format!("{endpoint} · Recent"),
-            Self::Managed(profile) => format!("{} · {} · TFM", profile.name, profile.endpoint),
+            Self::OpenSsh(alias) => Recent::OpenSsh(alias.clone()),
+            Self::Recent(endpoint) => Recent::Manual(endpoint.clone()),
+            Self::Managed(profile) => Recent::Managed(profile.name.clone()),
+        }
+    }
+
+    pub(crate) fn section(&self) -> Section {
+        match self {
+            Self::OpenSsh(_) => Section::OpenSsh,
+            Self::Recent(_) => Section::Recent,
+            Self::Managed(_) => Section::Managed,
         }
     }
 }
@@ -113,7 +153,17 @@ pub(crate) struct Connect {
 pub(crate) enum Target {
     Manual(Endpoint),
     OpenSsh(String),
-    Managed(Endpoint),
+    Managed(Endpoint, String),
+}
+
+impl Target {
+    pub(crate) fn recent(&self) -> Recent {
+        match self {
+            Self::Manual(endpoint) => Recent::Manual(endpoint.clone()),
+            Self::Managed(_, name) => Recent::Managed(name.clone()),
+            Self::OpenSsh(alias) => Recent::OpenSsh(alias.clone()),
+        }
+    }
 }
 
 pub(crate) enum Auth {
@@ -125,6 +175,15 @@ pub(crate) enum Auth {
 impl Dialog {
     pub fn fields(&self) -> &'static [Field] {
         use Field::{Endpoint, Identity, Method as AuthMethod, Name, Secret};
+        if matches!(
+            self.management,
+            Some(Management::Edit {
+                source: EditSource::Manual(_),
+                ..
+            })
+        ) {
+            return &[Endpoint];
+        }
         if matches!(self.management, Some(Management::Edit { .. })) {
             return if self.method == Method::Key {
                 &[Name, Endpoint, AuthMethod, Identity]
@@ -200,11 +259,12 @@ impl Dialog {
     }
 
     pub fn pick_host(&mut self, host: Host) {
-        self.managed = matches!(&host, Host::Managed(_));
+        self.managed = None;
         let endpoint = match host {
             Host::OpenSsh(alias) => alias,
             Host::Recent(endpoint) => endpoint.to_string(),
             Host::Managed(profile) => {
+                self.managed = Some(profile.name);
                 self.method = profile.authentication;
                 self.identity = profile.identity_file.unwrap_or_default();
                 self.picked = None;
@@ -228,42 +288,50 @@ impl Dialog {
                 Field::Identity => self.picked = None,
                 Field::Endpoint => {
                     self.secret.clear();
-                    self.managed = false;
+                    self.managed = None;
                 }
                 _ => {}
             }
         }
     }
 
-    pub(crate) fn selected_managed(&self) -> Option<&Profile> {
+    pub(crate) fn selected_host(&self) -> Option<&Entry> {
         let search = self.hosts.as_ref()?;
-        match search.matches().nth(search.selected)?.0 {
-            Host::Managed(profile) => Some(profile),
-            _ => None,
-        }
+        search
+            .matches()
+            .nth(search.selected)
+            .map(|(entry, _)| entry)
     }
 
-    pub(crate) fn edit_profile(&mut self, original: Option<Profile>) {
-        let name = original
-            .as_ref()
-            .map(|profile| profile.name.clone())
-            .unwrap_or_default();
-        if let Some(profile) = &original {
-            self.pick_host(Host::Managed(profile.clone()));
-        } else {
-            self.endpoint.clear();
-            self.identity.clear();
-            self.method = Method::Agent;
-            self.picked = None;
-        }
+    pub(crate) fn edit_profile(&mut self, source: EditSource, draft: Option<Profile>) {
+        let draft = draft.unwrap_or_else(|| match &source {
+            EditSource::Managed(profile) => profile.clone(),
+            EditSource::Manual(endpoint) | EditSource::Promote(endpoint) => Profile {
+                name: String::new(),
+                endpoint: endpoint.to_string(),
+                authentication: Method::Agent,
+                identity_file: None,
+            },
+            EditSource::New => Profile {
+                name: String::new(),
+                endpoint: String::new(),
+                authentication: Method::Agent,
+                identity_file: None,
+            },
+        });
+        let name = draft.name.clone();
+        self.pick_host(Host::Managed(draft));
         self.editors = Default::default();
-        self.hosts = None;
-        self.managed = false;
-        self.secret.clear();
+        self.managed = None;
         self.error = None;
-        self.focus = Field::Name;
+        self.draft_note = None;
+        self.focus = if matches!(source, EditSource::Manual(_)) {
+            Field::Endpoint
+        } else {
+            Field::Name
+        };
         self.management = Some(Management::Edit {
-            original,
+            source,
             name,
             editor: Editor::default(),
         });
@@ -279,29 +347,63 @@ impl Dialog {
         }
     }
 
-    pub(crate) fn change(&self) -> Result<Change, &'static str> {
-        let management = self
+    pub(crate) fn change(&self) -> Result<HostChange, &'static str> {
+        match self
             .management
             .as_ref()
-            .ok_or("No SSH host is being edited")?;
-        Ok(match management {
-            Management::Remove(profile) => Change::Remove(profile.clone()),
-            Management::Edit { name, original, .. } => {
-                let profile = Profile {
-                    name: name.clone(),
-                    endpoint: self.endpoint.clone(),
-                    authentication: self.method,
-                    identity_file: self.profile_identity()?,
-                };
-                match original {
-                    Some(original) => Change::Edit {
-                        original: original.clone(),
-                        replacement: profile,
-                    },
-                    None => Change::Add(profile),
-                }
-            }
-        })
+            .ok_or("No SSH host is being edited")?
+        {
+            Management::Remove(entry) if entry.section == Section::Recent => Ok(
+                HostChange::History(history::Change::Remove(entry.host.recent())),
+            ),
+            Management::Remove(Entry {
+                host: Host::Managed(profile),
+                ..
+            }) => Ok(HostChange::Profiles(
+                Change::Remove(profile.clone()),
+                Some(history::Change::Remove(Recent::Managed(
+                    profile.name.clone(),
+                ))),
+            )),
+            Management::Remove(_) => Err("This host is read-only."),
+            Management::Edit { source, name, .. } => self.edit_change(source, name),
+        }
+    }
+
+    fn edit_change(&self, source: &EditSource, name: &str) -> Result<HostChange, &'static str> {
+        let replace = |original, replacement| history::Change::Replace {
+            original,
+            replacement,
+        };
+        if let EditSource::Manual(original) = source {
+            let endpoint = Endpoint::parse(&self.endpoint).ok_or("Enter user@host[:port].")?;
+            return Ok(HostChange::History(replace(
+                Recent::Manual(original.clone()),
+                Recent::Manual(endpoint),
+            )));
+        }
+        let profile = Profile {
+            name: name.into(),
+            endpoint: self.endpoint.clone(),
+            authentication: self.method,
+            identity_file: self.profile_identity()?,
+        };
+        let replacement = Recent::Managed(name.into());
+        let (change, recent) = match source {
+            EditSource::Managed(original) => (
+                Change::Edit {
+                    original: original.clone(),
+                    replacement: profile,
+                },
+                Some(replace(Recent::Managed(original.name.clone()), replacement)),
+            ),
+            EditSource::Promote(endpoint) => (
+                Change::Add(profile),
+                Some(replace(Recent::Manual(endpoint.clone()), replacement)),
+            ),
+            _ => (Change::Add(profile), None),
+        };
+        Ok(HostChange::Profiles(change, recent))
     }
 
     fn profile_identity(&self) -> Result<Option<String>, &'static str> {
@@ -319,11 +421,10 @@ impl Dialog {
 
     pub fn request(&mut self) -> Result<Connect, &'static str> {
         let target = if let Some(endpoint) = Endpoint::parse(&self.endpoint) {
-            if self.managed {
-                Target::Managed(endpoint)
-            } else {
-                Target::Manual(endpoint)
-            }
+            self.managed.as_ref().map_or_else(
+                || Target::Manual(endpoint.clone()),
+                |name| Target::Managed(endpoint.clone(), name.clone()),
+            )
         } else if super::config::alias_name(self.endpoint.trim()) {
             Target::OpenSsh(self.endpoint.trim().to_ascii_lowercase())
         } else {

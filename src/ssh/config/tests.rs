@@ -101,3 +101,26 @@ fn resolves_literal_trust_identity_and_paths_for_nondefault_port() {
     assert!(key_file.trim().starts_with("|1|"));
     assert!(!root.path().join("extra").exists());
 }
+
+#[test]
+fn duplicates_supported_fields_and_reports_omitted_routing_and_trust() {
+    let (root, config) = fixture(
+        "Host lab\n Hostname actual\n User someone\n Port 2200\n IdentityFile ~/.ssh/key\n IdentityFile other\n ProxyJump internal\n HostKeyAlias lab-key\n UserKnownHostsFile custom\n",
+    );
+    let (draft, notice) = config.duplicate("lab").unwrap();
+    assert_eq!(draft.endpoint, "someone@actual:2200");
+    assert_eq!(
+        std::path::Path::new(draft.identity_file.as_deref().unwrap()),
+        root.path().join(".ssh/key")
+    );
+    assert_eq!(draft.authentication, super::super::dialog::Method::Key);
+    for setting in [
+        "additional identity files",
+        "proxyjump",
+        "hostkeyalias",
+        "userknownhostsfile",
+    ] {
+        assert!(notice.contains(setting), "{setting}: {notice}");
+    }
+    assert!(config.resolve("lab", &Auth::Agent).is_err());
+}

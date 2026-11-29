@@ -12,8 +12,8 @@ use std::time::Duration;
 pub struct Controller {
     pub path_base_request: Option<crate::path_copy::BaseRequest>,
     pub path_copy_request: Option<crate::path_copy::CopyRequest>,
-    pub(crate) ssh_profile_change: Option<crate::ssh::profiles::Change>,
-    pub(crate) ssh_history_update: Option<crate::ssh::endpoint::Endpoint>,
+    pub(crate) ssh_profile_change: Option<crate::ssh::dialog::HostChange>,
+    pub(crate) ssh_history_update: Option<crate::ssh::history::Recent>,
     pub(crate) ssh_release: Option<usize>,
     pub(crate) ssh_approval: Option<bool>,
     pub(crate) ssh_request: Option<crate::ssh::dialog::Connect>,

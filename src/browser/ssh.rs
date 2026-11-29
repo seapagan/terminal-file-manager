@@ -2,7 +2,7 @@ use super::{Controller, Pool};
 use crate::{
     notifications::Severity,
     ssh::{
-        dialog::{Host, Search},
+        dialog::{EditSource, Search, hosts},
         key_picker::Picker,
     },
 };
@@ -15,7 +15,10 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
     };
     if !dialog.connecting {
         pool.cancel_ssh();
-        return collect_hosts(controller, pool) | collect_picker(controller, pool) | changed;
+        return collect_hosts(controller, pool)
+            | collect_duplicate(controller, pool)
+            | collect_picker(controller, pool)
+            | changed;
     }
     if let Some(request) = controller.ssh_request.take() {
         pool.connect_ssh(request);
@@ -69,7 +72,15 @@ fn collect_hosts(controller: &mut Controller, pool: &mut Pool) -> bool {
         return false;
     };
     match result {
-        Ok(aliases) => search.extend(aliases.into_iter().map(Host::OpenSsh), Host::label),
+        Ok(aliases) => {
+            dialog.aliases = aliases;
+            hosts::rebuild(
+                search,
+                &controller.app.ssh_history,
+                &controller.app.ssh_profiles,
+                &dialog.aliases,
+            );
+        }
         Err(error) => controller.app.notify(
             Severity::Error,
             format!(
@@ -77,6 +88,34 @@ fn collect_hosts(controller: &mut Controller, pool: &mut Pool) -> bool {
                 crate::ui::clean(&error.to_string())
             ),
         ),
+    }
+    true
+}
+
+fn collect_duplicate(controller: &mut Controller, pool: &mut Pool) -> bool {
+    let dialog = controller.app.ssh_dialog.as_mut().expect("SSH dialogue");
+    if let Some(alias) = dialog.duplicate_alias.take() {
+        pool.duplicate_ssh_host(alias);
+    }
+    if !dialog.duplicate_pending {
+        return false;
+    }
+    let Some(result) = pool.ssh_duplicate() else {
+        return false;
+    };
+    dialog.duplicate_pending = false;
+    match result {
+        Ok((draft, notice)) => {
+            dialog.edit_profile(EditSource::New, Some(draft));
+            dialog.draft_note = Some(notice);
+        }
+        Err(error) => {
+            dialog.edit_profile(EditSource::New, None);
+            dialog.draft_note = Some(format!(
+                "Could not copy OpenSSH settings: {}",
+                crate::ui::clean(&error.to_string())
+            ));
+        }
     }
     true
 }
@@ -136,13 +175,8 @@ fn complete(
             controller
                 .app
                 .identify_sftp(pane, connected.endpoint.clone(), identity);
-            if connected.manual {
-                controller
-                    .app
-                    .ssh_history
-                    .record(connected.endpoint.clone());
-                controller.ssh_history_update = Some(connected.endpoint);
-            }
+            controller.app.ssh_history.record(connected.recent.clone());
+            controller.ssh_history_update = Some(connected.recent);
             controller.app.ssh_dialog = None;
             controller.app.context_help = None;
             controller.app.active = pane;

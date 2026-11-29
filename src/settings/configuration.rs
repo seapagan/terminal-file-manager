@@ -1,6 +1,13 @@
 //! Runtime configuration owns storage and nonfatal save policy.
 use super::{Settings, Store};
-use crate::{input::Controller, notifications::Severity, ssh::history::History};
+use crate::{
+    input::Controller,
+    notifications::Severity,
+    ssh::{
+        dialog::HostChange,
+        history::{self, History},
+    },
+};
 use std::path::PathBuf;
 
 /// The application requests configuration operations without managing files or recovery.
@@ -48,27 +55,57 @@ impl Configuration {
         let Some(change) = controller.ssh_profile_change.take() else {
             return false;
         };
-        let result = self
-            .ssh_profiles_path()
-            .ok_or_else(|| std::io::Error::other("no user config directory"))
-            .and_then(|path| crate::ssh::profiles::change(&path, change));
-        match result {
-            Ok(profiles) => {
-                controller.app.ssh_profiles = profiles;
-                controller.open_ssh_hosts();
-            }
-            Err(error) => {
-                self.load_ssh_profiles(controller);
-                controller.app.notify(
-                    Severity::Error,
-                    format!(
-                        "Could not save SSH hosts: {}",
-                        crate::ui::clean(&error.to_string())
-                    ),
-                );
-            }
+        if let Err(error) = self.change_ssh_hosts(controller, change) {
+            self.load_ssh_profiles(controller);
+            self.load_ssh_history(controller);
+            controller.app.notify(
+                Severity::Error,
+                format!(
+                    "Could not save SSH hosts: {}",
+                    crate::ui::clean(&error.to_string())
+                ),
+            );
+        } else {
+            controller.open_ssh_hosts();
         }
         true
+    }
+
+    fn change_ssh_hosts(
+        &self,
+        controller: &mut Controller,
+        change: HostChange,
+    ) -> std::io::Result<()> {
+        match change {
+            HostChange::History(change) => self.change_ssh_history(controller, change),
+            HostChange::Profiles(change, recent) => {
+                let path = self
+                    .ssh_profiles_path()
+                    .ok_or_else(|| std::io::Error::other("no user config directory"))?;
+                controller.app.ssh_profiles = crate::ssh::profiles::change(&path, change)?;
+                if let Some(recent) = recent {
+                    self.change_ssh_history(controller, recent)
+                        .map_err(|error| {
+                            std::io::Error::other(format!(
+                                "Saved hosts changed, but history was not updated: {error}"
+                            ))
+                        })?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn change_ssh_history(
+        &self,
+        controller: &mut Controller,
+        change: history::Change,
+    ) -> std::io::Result<()> {
+        let path = self
+            .ssh_history_path()
+            .ok_or_else(|| std::io::Error::other("no user config directory"))?;
+        controller.app.ssh_history = History::change(&path, change)?;
+        Ok(())
     }
 
     pub(crate) fn load_ssh_profiles(&self, controller: &mut Controller) {
@@ -107,10 +144,7 @@ impl Configuration {
         let Some(endpoint) = controller.ssh_history_update.take() else {
             return false;
         };
-        let result = self
-            .ssh_history_path()
-            .ok_or_else(|| std::io::Error::other("no user config directory"))
-            .and_then(|path| History::save_recent(&path, endpoint));
+        let result = self.change_ssh_history(controller, history::Change::Use(endpoint));
         if let Err(error) = result {
             report_history(controller, "save", &error);
             return true;
