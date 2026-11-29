@@ -55,6 +55,7 @@ fn rejects_active_routes_and_authentication_requirements() {
         ("Match exec \"never execute\"", "Match"),
         ("KexAlgorithms -trusted", "kexalgorithms"),
         ("HostKeyAlias @lab", "HostKeyAlias"),
+        ("HostName other@lab", "HostName"),
         ("Include ~other/config", "Include path"),
     ] {
         let (_root, config) = fixture(&format!("Host lab\n{value}\n"));

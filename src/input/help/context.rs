@@ -36,6 +36,7 @@ pub enum SshHelpTopic {
     Trust,
     Keys,
     Hosts,
+    Manage,
 }
 
 impl SshHelpTopic {
@@ -46,6 +47,8 @@ impl SshHelpTopic {
             Self::Hosts
         } else if dialog.picker.is_some() {
             Self::Keys
+        } else if dialog.management.is_some() {
+            Self::Manage
         } else if dialog.session_menu {
             Self::Session
         } else {
@@ -60,6 +63,7 @@ impl SshHelpTopic {
             Self::Trust => "SSH host verification Help",
             Self::Keys => "SSH private key Help",
             Self::Hosts => "SSH hosts Help",
+            Self::Manage => "Manage SSH host Help",
         }
     }
 }
@@ -248,10 +252,12 @@ fn question_key(key: KeyEvent) -> bool {
 
 fn editing(app: &App, topic: HelpTopic) -> bool {
     match topic {
-        HelpTopic::Ssh(SshHelpTopic::Connect) => app.ssh_dialog.as_ref().is_some_and(|dialog| {
-            use crate::ssh::dialog::Field;
-            matches!(dialog.focus, Field::Identity | Field::Secret)
-        }),
+        HelpTopic::Ssh(SshHelpTopic::Connect | SshHelpTopic::Manage) => {
+            app.ssh_dialog.as_ref().is_some_and(|dialog| {
+                use crate::ssh::dialog::Field;
+                matches!(dialog.focus, Field::Name | Field::Identity | Field::Secret)
+            })
+        }
         HelpTopic::Ssh(SshHelpTopic::Keys | SshHelpTopic::Hosts) => true,
         HelpTopic::Pattern => app
             .pattern

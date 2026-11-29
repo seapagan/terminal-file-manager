@@ -106,8 +106,13 @@ fn ssh_text(topic: SshHelpTopic) -> &'static [&'static str] {
         SshHelpTopic::Keys => &[
             "Type part of a key name. Use `Up` / `Down` to choose a result, then press `Enter`. Press `Esc` to return to the connection form.",
         ],
+        SshHelpTopic::Manage => &[
+            "Enter a name and an explicit endpoint. Choose an authentication method and a key path if needed. Use Tab to move between fields and Save to keep the changes.",
+            "Removal asks for confirmation. Esc returns to the host picker.",
+        ],
         SshHelpTopic::Hosts => &[
-            "Search OpenSSH aliases and recent manual endpoints. Use `Up` / `Down` to choose a result, then press `Enter` to fill the SSH host field.",
+            "Search TFM hosts, OpenSSH aliases and recent manual endpoints. Use `Up` / `Down` to choose a result, then press `Enter` to fill the SSH host field.",
+            "Press `F4` to add a TFM host, `F5` to edit the selected TFM host or `F8` to remove it. TFM saves endpoint and authentication settings. Enter credentials when you connect.",
         ],
     }
 }

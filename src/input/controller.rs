@@ -12,6 +12,7 @@ use std::time::Duration;
 pub struct Controller {
     pub path_base_request: Option<crate::path_copy::BaseRequest>,
     pub path_copy_request: Option<crate::path_copy::CopyRequest>,
+    pub(crate) ssh_profile_change: Option<crate::ssh::profiles::Change>,
     pub(crate) ssh_history_update: Option<crate::ssh::endpoint::Endpoint>,
     pub(crate) ssh_release: Option<usize>,
     pub(crate) ssh_approval: Option<bool>,
@@ -38,6 +39,7 @@ impl Controller {
         app.profile_names = preferences.profiles.keys().cloned().collect();
         Self {
             pattern_preferences: (preferences.pattern_mode, preferences.pattern_case_sensitive),
+            ssh_profile_change: None,
             ssh_history_update: None,
             ssh_release: None,
             ssh_approval: None,

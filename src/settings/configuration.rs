@@ -44,6 +44,33 @@ impl Configuration {
         self.settings.clone()
     }
 
+    pub(crate) fn synchronize_ssh_profiles(&self, controller: &mut Controller) -> bool {
+        let Some(change) = controller.ssh_profile_change.take() else {
+            return false;
+        };
+        let result = self
+            .ssh_profiles_path()
+            .ok_or_else(|| std::io::Error::other("no user config directory"))
+            .and_then(|path| crate::ssh::profiles::change(&path, change));
+        match result {
+            Ok(profiles) => {
+                controller.app.ssh_profiles = profiles;
+                controller.open_ssh_hosts();
+            }
+            Err(error) => {
+                self.load_ssh_profiles(controller);
+                controller.app.notify(
+                    Severity::Error,
+                    format!(
+                        "Could not save SSH hosts: {}",
+                        crate::ui::clean(&error.to_string())
+                    ),
+                );
+            }
+        }
+        true
+    }
+
     pub(crate) fn load_ssh_profiles(&self, controller: &mut Controller) {
         let Some(path) = self.ssh_profiles_path() else {
             return;

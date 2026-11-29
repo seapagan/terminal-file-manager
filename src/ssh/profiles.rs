@@ -70,6 +70,80 @@ pub(crate) fn load(path: &Path) -> io::Result<Vec<Profile>> {
     Ok(definitions.hosts)
 }
 
+pub(crate) enum Change {
+    Add(Profile),
+    Edit {
+        original: Profile,
+        replacement: Profile,
+    },
+    Remove(Profile),
+}
+
+pub(crate) fn change(path: &Path, change: Change) -> io::Result<Vec<Profile>> {
+    let lock_path = path.with_extension("lock");
+    let parent = lock_path
+        .parent()
+        .ok_or_else(|| io::Error::other("SSH hosts file has no directory"))?;
+    std::fs::create_dir_all(parent)?;
+    crate::settings::regular_or_missing(&lock_path)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    lock.try_lock().map_err(io::Error::other)?;
+    let result = write_locked(path, change);
+    let unlocked = lock.unlock();
+    result.and_then(|profiles| unlocked.map(|()| profiles))
+}
+
+fn write_locked(path: &Path, change: Change) -> io::Result<Vec<Profile>> {
+    let mut hosts = load(path)?;
+    match change {
+        Change::Add(profile) => insert(&mut hosts, profile)?,
+        Change::Edit {
+            original,
+            replacement,
+        } => {
+            remove(&mut hosts, &original)?;
+            insert(&mut hosts, replacement)?;
+        }
+        Change::Remove(original) => remove(&mut hosts, &original)?,
+    }
+    hosts.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let definitions = Definitions { hosts };
+    let text = toml::to_string_pretty(&definitions)
+        .map_err(|_| io::Error::other("Could not encode SSH hosts"))?;
+    if text.len() > 1_048_576 {
+        return Err(io::Error::other("SSH hosts file exceeds 1 MiB"));
+    }
+    crate::settings::atomic_write(path, &text)?;
+    Ok(definitions.hosts)
+}
+
+fn insert(hosts: &mut Vec<Profile>, mut profile: Profile) -> io::Result<()> {
+    profile.validate()?;
+    if hosts.iter().any(|item| item.name == profile.name) {
+        return Err(io::Error::other(
+            "A managed SSH host already uses this name",
+        ));
+    }
+    hosts.push(profile);
+    Ok(())
+}
+
+fn remove(hosts: &mut Vec<Profile>, profile: &Profile) -> io::Result<()> {
+    let index = hosts
+        .iter()
+        .position(|item| item == profile)
+        .ok_or_else(|| {
+            io::Error::other("The managed SSH host changed. Reopen the picker and try again")
+        })?;
+    hosts.remove(index);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +219,50 @@ authentication = "password"
             assert!(error.contains("Invalid ssh-hosts.toml"));
             assert!(!error.contains("sensitive"));
         }
+    }
+}
+
+#[cfg(test)]
+mod editing_tests {
+    use super::*;
+
+    #[test]
+    fn updates_are_atomic_and_reject_duplicate_names_and_stale_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("ssh-hosts.toml");
+        let first = Profile {
+            name: "first".into(),
+            endpoint: "user@localhost:22".into(),
+            authentication: Method::Password,
+            identity_file: None,
+        };
+        assert_eq!(
+            change(&path, Change::Add(first.clone())).unwrap(),
+            std::slice::from_ref(&first)
+        );
+        assert!(change(&path, Change::Add(first.clone())).is_err());
+        let replacement = Profile {
+            name: "second".into(),
+            ..first.clone()
+        };
+        assert_eq!(
+            change(
+                &path,
+                Change::Edit {
+                    original: first.clone(),
+                    replacement: replacement.clone()
+                }
+            )
+            .unwrap(),
+            std::slice::from_ref(&replacement)
+        );
+        assert!(change(&path, Change::Remove(first)).is_err());
+        assert_eq!(load(&path).unwrap(), std::slice::from_ref(&replacement));
+        assert!(
+            change(&path, Change::Remove(replacement))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(load(&path).unwrap().is_empty());
     }
 }

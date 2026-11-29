@@ -65,19 +65,20 @@ Click a path segment to open that directory. Click the ellipsis or press Alt+l
 to choose an ancestor from the full path. You can mark entries, inspect
 listing metadata and copy paths from the SSH pane.
 Press F3 to search OpenSSH aliases and recent manual connections. You can
-also type an alias directly. TFM reads
-`~/.ssh/config` and the platform's system SSH config, including matching
-`Include` files. It uses the resolved host, port and user, tries configured
+also type an alias on its own to use OpenSSH settings. TFM reads
+`~/.ssh/config` and the system SSH config, including matching `Include` files.
+An explicit `user@host[:port]` uses a direct connection. It uses the resolved host, port and user, tries configured
 identity files before the agent, and honours `HostKeyAlias`,
 `UserKnownHostsFile` and `GlobalKnownHostsFile`. Select Private key to enter
 a passphrase for an encrypted key. TFM rejects settings that require
 unsupported routing, authentication or trust. Jump hosts and
 keyboard-interactive authentication are separate M3 follow-ups.
 
-TFM also reads named connections from `ssh-hosts.toml` beside its preferences.
-These entries use literal endpoints and appear under F3. A private-key
-entry takes an identity file. The connection dialogue prompts for passwords
-and passphrases when needed.
+To save an SSH connection, open F3 and press F4. Enter a name, an explicit
+endpoint and an authentication method. For private-key authentication, also
+choose an identity file. Select a TFM host in F3 and press F5 to edit it or
+F8 to remove it. TFM stores these definitions in `ssh-hosts.toml` beside
+its preferences. Enter passwords and passphrases when you connect.
 
 Use Alt+s in an SSH pane to disconnect or connect to another host.
 Disconnecting returns that pane to its previous local directory.

@@ -37,6 +37,35 @@ fn unreadable_ssh_history_is_reported_without_replacing_it_or_retrying() {
 }
 
 #[test]
+fn failed_profile_save_keeps_the_existing_file_and_reports_a_notification() {
+    use crate::ssh::{
+        dialog::Method,
+        profiles::{Change, Profile},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("ssh-hosts.toml");
+    let original = "[[hosts]]\nname='work'\nendpoint='user@server'\n";
+    std::fs::write(&path, original).unwrap();
+    let conf = Configuration::load(Some(root.path().join("config.toml"))).unwrap();
+    let mut c = controller(conf.preferences());
+    c.ssh_profile_change = Some(Change::Add(Profile {
+        name: "work".into(),
+        endpoint: "other@server".into(),
+        authentication: Method::Password,
+        identity_file: None,
+    }));
+    assert!(conf.synchronize_ssh_profiles(&mut c));
+    assert!(!conf.synchronize_ssh_profiles(&mut c));
+    assert!(
+        c.app.notifications.history[0]
+            .text
+            .contains("already uses this name")
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    assert_eq!(c.app.ssh_profiles[0].endpoint, "user@server:22");
+}
+
+#[test]
 fn completed_no_popup_checks_create_config_and_preserve_omitted_replacement() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("nested/config.toml");

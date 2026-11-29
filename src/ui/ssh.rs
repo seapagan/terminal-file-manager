@@ -6,7 +6,7 @@ use super::{
 use crate::{
     color::{Role, Theme},
     ssh::{
-        dialog::{Dialog, Field, Method, Search},
+        dialog::{Dialog, Field, Management, Method, Search},
         key_picker::Picker,
     },
 };
@@ -25,6 +25,10 @@ pub(crate) enum Intent {
     Cancel,
     Browse,
     Hosts,
+    AddHost,
+    EditHost,
+    RemoveHost,
+    SaveHost,
     Pick(usize),
     Trust(bool),
 }
@@ -36,8 +40,6 @@ pub(crate) struct Layout {
     query: Option<Row<Field>>,
     title: &'static str,
     selection: Option<usize>,
-    #[cfg(test)]
-    trust_visible: bool,
 }
 
 pub(crate) fn layout(dialog: &Dialog, area: Rect) -> Layout {
@@ -53,17 +55,7 @@ pub(crate) fn layout(dialog: &Dialog, area: Rect) -> Layout {
     };
     let mut shell = spec.measure(area, |width| rows(dialog, width).len());
     let rows = rows(dialog, shell.body.width);
-    let trust_visible = dialog.trust.is_some()
-        && shell.body.width > 0
-        && rows.len() <= usize::from(shell.body.height)
-        && shell.actions.len() == 3;
-    if dialog.trust.is_some() && !trust_visible {
-        for region in &mut shell.actions {
-            if matches!(region.action.intent, Intent::Trust(_)) {
-                region.action.enabled = false;
-            }
-        }
-    }
+    protect_confirmation(dialog, &mut shell, rows.len());
     let start = start(dialog, &shell, &rows);
     let rows = rows
         .into_iter()
@@ -76,8 +68,20 @@ pub(crate) fn layout(dialog: &Dialog, area: Rect) -> Layout {
         query,
         title,
         selection,
-        #[cfg(test)]
-        trust_visible,
+    }
+}
+
+fn protect_confirmation(dialog: &Dialog, shell: &mut modal::Layout<Intent>, rows: usize) {
+    let fits = shell.body.width > 0 && rows <= usize::from(shell.body.height);
+    let trust_visible = dialog.trust.is_some() && fits && shell.actions.len() == 3;
+    let hide_removal = matches!(dialog.management, Some(Management::Remove(_)))
+        && (!fits || shell.actions.len() < 2);
+    for region in &mut shell.actions {
+        match region.action.intent {
+            Intent::Trust(_) if !trust_visible => region.action.enabled = false,
+            Intent::SaveHost if hide_removal => region.action.enabled = false,
+            _ => {}
+        }
     }
 }
 
@@ -95,7 +99,17 @@ fn action_group(dialog: &Dialog) -> (&'static str, Vec<Action<Intent>>, Option<u
         );
     }
     if dialog.hosts.is_some() {
-        return ("SSH hosts", vec![cancel], None);
+        return host_actions(dialog, cancel);
+    }
+    if let Some(Management::Remove(_)) = &dialog.management {
+        return (
+            "Remove SSH host",
+            vec![
+                Action::custom("Remove", Intent::SaveHost, KeyCode::Enter),
+                cancel,
+            ],
+            Some(dialog.choice),
+        );
     }
     if dialog.picker.is_some() {
         return ("Choose a private key", vec![cancel], None);
@@ -114,14 +128,40 @@ fn action_group(dialog: &Dialog) -> (&'static str, Vec<Action<Intent>>, Option<u
     form_actions(dialog, cancel)
 }
 
+fn host_actions(
+    dialog: &Dialog,
+    cancel: Action<Intent>,
+) -> (&'static str, Vec<Action<Intent>>, Option<usize>) {
+    let enabled = dialog.selected_managed().is_some();
+    let mut edit = Action::custom("F5 Edit", Intent::EditHost, KeyCode::F(5));
+    let mut remove = Action::custom("F8 Remove", Intent::RemoveHost, KeyCode::F(8));
+    edit.enabled = enabled;
+    remove.enabled = enabled;
+    (
+        "SSH hosts",
+        vec![
+            Action::custom("F4 Add", Intent::AddHost, KeyCode::F(4)),
+            edit,
+            remove,
+            cancel,
+        ],
+        None,
+    )
+}
+
 fn form_actions(
     dialog: &Dialog,
     cancel: Action<Intent>,
 ) -> (&'static str, Vec<Action<Intent>>, Option<usize>) {
-    let mut connect = Action::custom("Connect", Intent::Connect, KeyCode::Enter);
+    let editing = matches!(dialog.management, Some(Management::Edit { .. }));
+    let mut connect = if editing {
+        Action::custom("Save", Intent::SaveHost, KeyCode::Enter)
+    } else {
+        Action::custom("Connect", Intent::Connect, KeyCode::Enter)
+    };
     connect.enabled = !dialog.connecting;
     let mut actions = vec![connect];
-    if !dialog.connecting {
+    if !dialog.connecting && !editing {
         actions.push(Action::custom("F3 Hosts", Intent::Hosts, KeyCode::F(3)));
     }
     if !dialog.connecting && matches!(dialog.method, Method::Key) {
@@ -132,7 +172,9 @@ fn form_actions(
         ));
     }
     actions.push(cancel);
-    let title = if dialog.pane == 0 {
+    let title = if editing {
+        "Manage SSH host"
+    } else if dialog.pane == 0 {
         "Connect to SSH · Left pane"
     } else {
         "Connect to SSH · Right pane"
@@ -167,6 +209,13 @@ fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
     }
     if let Some(picker) = &dialog.picker {
         return picker_rows(picker, width);
+    }
+    if let Some(Management::Remove(profile)) = &dialog.management {
+        return prose(
+            &format!("Remove {} from your managed hosts?", profile.name),
+            Role::Warning,
+            width,
+        );
     }
     if dialog.session_menu {
         return match &dialog.connected {
@@ -282,6 +331,12 @@ fn row(dialog: &Dialog, field: Field, width: u16) -> Row<Field> {
             .label_width(if width >= 34 { 19 } else { 0 })
     };
     match field {
+        Field::Name => {
+            let Some(Management::Edit { name, editor, .. }) = &dialog.management else {
+                unreachable!("managed host form")
+            };
+            field_row("Name", name).editor(editor)
+        }
         Field::Endpoint if dialog.endpoint.is_empty() => {
             field_row("SSH host", "user@host[:port]").placeholder()
         }
@@ -387,6 +442,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn removal_cannot_be_confirmed_when_the_host_name_does_not_fit() {
+        let mut dialog = Dialog::default();
+        dialog.management = Some(Management::Remove(crate::ssh::profiles::Profile {
+            name: "long-managed-host".repeat(3),
+            endpoint: "user@host:22".into(),
+            authentication: Method::Agent,
+            identity_file: None,
+        }));
+        let narrow = layout(&dialog, Rect::new(0, 0, 24, 5));
+        assert_eq!(narrow.action(0), None);
+        let ready = layout(&dialog, Rect::new(0, 0, 100, 24));
+        assert_eq!(ready.action(0), Some(Intent::SaveHost));
+    }
+
+    #[test]
     fn mouse_selects_authentication_method_and_exact_search_result() {
         let mut controller = crate::input::Controller::new(
             crate::app::App::new("ssh-dialogue-fixture".into()),
@@ -460,7 +530,7 @@ mod tests {
         let mut dialog = Dialog::default();
         dialog.trust = Some(challenge);
         let narrow = layout(&dialog, Rect::new(0, 0, 45, 30));
-        assert!(narrow.trust_visible);
+        assert_eq!(narrow.action(0), Some(Intent::Trust(false)));
         assert!(
             narrow
                 .rows
@@ -469,7 +539,7 @@ mod tests {
                 .collect::<String>()
                 .contains(fingerprint)
         );
-        assert!(!layout(&dialog, Rect::new(0, 0, 45, 7)).trust_visible);
+        assert_eq!(layout(&dialog, Rect::new(0, 0, 45, 7)).action(0), None);
     }
 
     #[test]

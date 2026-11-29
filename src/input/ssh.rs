@@ -1,7 +1,7 @@
 use super::{Action, Controller};
 use crate::{
     ssh::{
-        dialog::{Dialog, Field, Host, Method, Search},
+        dialog::{Dialog, Field, Host, Management, Method, Search},
         key_picker::Picker,
     },
     ui::{Geometry, ssh::Intent},
@@ -50,26 +50,23 @@ fn apply(controller: &mut Controller, intent: Intent) {
         }
         Intent::Another => dialog.session_menu = false,
         Intent::Browse => dialog.picker = Some(Picker::Requested),
-        Intent::Hosts => {
-            let hosts = controller
-                .app
-                .ssh_profiles
-                .iter()
-                .cloned()
-                .map(Host::Managed)
-                .chain(
-                    controller
-                        .app
-                        .ssh_history
-                        .entries()
-                        .iter()
-                        .cloned()
-                        .map(Host::Recent),
-                )
-                .collect();
-            dialog.hosts = Some(Search::new(hosts, Host::label).fuzzy());
-            dialog.discover_hosts = true;
+        Intent::Hosts => controller.open_ssh_hosts(),
+        Intent::AddHost => dialog.edit_profile(None),
+        Intent::EditHost | Intent::RemoveHost => {
+            if let Some(profile) = dialog.selected_managed().cloned() {
+                if intent == Intent::EditHost {
+                    dialog.edit_profile(Some(profile));
+                } else {
+                    dialog.hosts = None;
+                    dialog.choice = 1;
+                    dialog.management = Some(Management::Remove(profile));
+                }
+            }
         }
+        Intent::SaveHost => match dialog.change() {
+            Ok(change) => controller.ssh_profile_change = Some(change),
+            Err(error) => dialog.error = Some(error),
+        },
         Intent::Trust(remember) => {
             dialog.trust = None;
             controller.ssh_approval = Some(remember);
@@ -79,9 +76,41 @@ fn apply(controller: &mut Controller, intent: Intent) {
     }
 }
 
+impl Controller {
+    pub(crate) fn open_ssh_hosts(&mut self) {
+        let Some(dialog) = &mut self.app.ssh_dialog else {
+            return;
+        };
+        let hosts = self
+            .app
+            .ssh_profiles
+            .iter()
+            .cloned()
+            .map(Host::Managed)
+            .chain(
+                self.app
+                    .ssh_history
+                    .entries()
+                    .iter()
+                    .cloned()
+                    .map(Host::Recent),
+            )
+            .collect();
+        dialog.end_management();
+        dialog.error = None;
+        dialog.hosts = Some(Search::new(hosts, Host::label).fuzzy());
+        dialog.discover_hosts = true;
+    }
+}
+
 fn cancel(controller: &mut Controller) {
     let dialog = controller.app.ssh_dialog.as_mut().expect("SSH dialogue");
-    if dialog.hosts.take().is_none() && dialog.picker.take().is_none() {
+    if dialog.picker.take().is_some() || dialog.hosts.take().is_some() {
+        return;
+    }
+    if dialog.management.is_some() {
+        controller.open_ssh_hosts();
+    } else {
         controller.app.ssh_dialog = None;
     }
 }
@@ -143,11 +172,19 @@ fn key_input(dialog: &mut Dialog, key: KeyEvent, geometry: &Geometry) -> Option<
     if key.code == KeyCode::Esc {
         return Some(Intent::Cancel);
     }
-    if dialog.trust.is_some() || dialog.session_menu {
+    if dialog.trust.is_some()
+        || dialog.session_menu
+        || matches!(dialog.management, Some(Management::Remove(_)))
+    {
         return choose_action(dialog, key, geometry.ssh.as_ref());
     }
     if let Some(search) = &mut dialog.hosts {
-        return search_key(search, key);
+        return match key.code {
+            KeyCode::F(4) => Some(Intent::AddHost),
+            KeyCode::F(5) => Some(Intent::EditHost),
+            KeyCode::F(8) => Some(Intent::RemoveHost),
+            _ => search_key(search, key),
+        };
     }
     if let Some(picker) = &mut dialog.picker {
         return match picker {
@@ -218,10 +255,11 @@ fn form_key(
         KeyCode::Enter if key.kind == KeyEventKind::Press => {
             return match dialog.focus {
                 Field::Button(index) => layout.action(index),
+                _ if dialog.management.is_some() => Some(Intent::SaveHost),
                 _ => Some(Intent::Connect),
             };
         }
-        KeyCode::F(3) => return Some(Intent::Hosts),
+        KeyCode::F(3) if dialog.management.is_none() => return Some(Intent::Hosts),
         KeyCode::F(4) if matches!(dialog.method, Method::Key) => return Some(Intent::Browse),
         _ => form_navigation(dialog, key, layout),
     }
@@ -275,6 +313,7 @@ fn edit(dialog: &mut Dialog, key: KeyEvent) {
 fn insert(dialog: &mut Dialog, text: &str) {
     if dialog.connecting
         || dialog.session_menu
+        || matches!(dialog.management, Some(Management::Remove(_)))
         || text.len() > LIMIT
         || text.chars().any(char::is_control)
     {
@@ -436,6 +475,24 @@ mod tests {
         press(&mut c, KeyCode::Enter, KeyModifiers::NONE);
         assert!(!c.app.ssh_dialog.as_ref().unwrap().session_menu);
         assert!(c.ssh_release.is_none());
+    }
+
+    #[test]
+    fn host_management_is_scoped_to_tfm_hosts_and_uses_shared_help() {
+        let mut c = opener();
+        c.app
+            .ssh_history
+            .record(crate::ssh::endpoint::Endpoint::parse("user@host").unwrap());
+        for key in [KeyCode::F(3), KeyCode::F(5), KeyCode::F(8)] {
+            press(&mut c, key, KeyModifiers::NONE);
+            assert!(c.app.ssh_dialog.as_ref().unwrap().management.is_none());
+        }
+        press(&mut c, KeyCode::F(4), KeyModifiers::NONE);
+        assert_help(&mut c, "Manage SSH host Help");
+        assert_eq!(c.app.ssh_dialog.as_ref().unwrap().focus, Field::Name);
+        press(&mut c, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(c.app.ssh_dialog.as_ref().unwrap().hosts.is_some());
+        assert!(c.ssh_profile_change.is_none());
     }
 
     fn assert_help(c: &mut Controller, title: &str) {

@@ -68,6 +68,9 @@ impl Config {
                 _ => None,
             },
         )?;
+        if host.contains('@') {
+            return Err(invalid("HostName must contain only a host address"));
+        }
         let host = if host.parse::<std::net::Ipv6Addr>().is_ok() {
             format!("[{host}]")
         } else {

@@ -162,7 +162,9 @@ fn drive(
 }
 
 fn collect_io(controller: &mut Controller, pool: &mut Pool, config: &Configuration) -> bool {
-    collect(controller, pool) | config.synchronize_ssh_history(controller)
+    collect(controller, pool)
+        | config.synchronize_ssh_history(controller)
+        | config.synchronize_ssh_profiles(controller)
 }
 
 fn schedule_metadata(

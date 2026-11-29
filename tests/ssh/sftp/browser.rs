@@ -74,6 +74,43 @@ fn broken_openssh_discovery_leaves_recent_hosts_selectable() {
     assert!(transcript.contains("SSH hosts"));
 }
 
+#[test]
+fn manages_ssh_hosts_and_keeps_changes_across_restarts() {
+    let home = Home::new(2222);
+    let definitions = home.history().with_file_name("ssh-hosts.toml");
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("SSH hosts", "\x1bOS"),
+        ("Manage SSH host", "office\tuser@example.com\t\x1b[D\r"),
+        ("office ·", "\x1b"),
+        ("Authentication", "\x1b"),
+        ("local-marker", "q"),
+    ]);
+    let text = fs::read_to_string(&definitions).unwrap();
+    assert!(text.contains("office"));
+    assert!(text.contains("user@example.com:22"));
+    assert!(text.contains("authentication = \"password\""));
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("office ·", "\x1b[15~"),
+        ("Manage SSH host", "\x1b[F-new\r"),
+        ("office-new ·", "\x1b[19~"),
+        ("Remove SSH host", "\r"),
+        ("office-new ·", "\x1b[19~"),
+        ("Remove SSH host", "\x1b[D\r"),
+        ("SSH hosts", "\x1b"),
+        ("Authentication", "\x1b"),
+        ("local-marker", "q"),
+    ]);
+    assert!(
+        fs::read_to_string(definitions)
+            .unwrap()
+            .contains("hosts = []")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stored_ssh_hosts_use_literal_endpoints_and_prompt_for_secrets() {
     let (events, _received) = mpsc::unbounded_channel();

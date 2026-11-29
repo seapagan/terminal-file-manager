@@ -3,7 +3,11 @@ use std::path::PathBuf;
 
 use russh::CryptoVec;
 
-use super::{endpoint::Endpoint, key_picker::Picker, profiles::Profile};
+use super::{
+    endpoint::Endpoint,
+    key_picker::Picker,
+    profiles::{Change, Profile},
+};
 mod search;
 use crate::editor::Editor;
 pub(crate) use search::Search;
@@ -14,6 +18,7 @@ pub(crate) enum Field {
     Endpoint,
     Method,
     Identity,
+    Name,
     Secret,
     Search,
     Result(usize),
@@ -51,6 +56,7 @@ pub(crate) struct Dialog {
     pub connected: Option<Endpoint>,
     pub hosts: Option<Search<Host>>,
     pub discover_hosts: bool,
+    pub management: Option<Management>,
     pub focus: Field,
     pub method: Method,
     pub endpoint: String,
@@ -64,6 +70,15 @@ pub(crate) struct Dialog {
     managed: bool,
     pub error: Option<&'static str>,
     pub connecting: bool,
+}
+
+pub(crate) enum Management {
+    Edit {
+        original: Option<Profile>,
+        name: String,
+        editor: Editor,
+    },
+    Remove(Profile),
 }
 
 #[derive(Clone)]
@@ -109,7 +124,14 @@ pub(crate) enum Auth {
 
 impl Dialog {
     pub fn fields(&self) -> &'static [Field] {
-        use Field::{Endpoint, Identity, Method as AuthMethod, Secret};
+        use Field::{Endpoint, Identity, Method as AuthMethod, Name, Secret};
+        if matches!(self.management, Some(Management::Edit { .. })) {
+            return if self.method == Method::Key {
+                &[Name, Endpoint, AuthMethod, Identity]
+            } else {
+                &[Name, Endpoint, AuthMethod]
+            };
+        }
         match self.method {
             Method::Agent => &[Endpoint, AuthMethod],
             Method::Key => &[Endpoint, AuthMethod, Identity, Secret],
@@ -158,6 +180,12 @@ impl Dialog {
 
     pub fn editor(&mut self) -> Option<(&mut String, &mut Editor)> {
         match self.focus {
+            Field::Name => {
+                let Some(Management::Edit { name, editor, .. }) = &mut self.management else {
+                    return None;
+                };
+                Some((name, editor))
+            }
             Field::Endpoint => Some((&mut self.endpoint, &mut self.editors[0])),
             Field::Identity => Some((&mut self.identity, &mut self.editors[1])),
             _ => None,
@@ -205,6 +233,88 @@ impl Dialog {
                 _ => {}
             }
         }
+    }
+
+    pub(crate) fn selected_managed(&self) -> Option<&Profile> {
+        let search = self.hosts.as_ref()?;
+        match search.matches().nth(search.selected)?.0 {
+            Host::Managed(profile) => Some(profile),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn edit_profile(&mut self, original: Option<Profile>) {
+        let name = original
+            .as_ref()
+            .map(|profile| profile.name.clone())
+            .unwrap_or_default();
+        if let Some(profile) = &original {
+            self.pick_host(Host::Managed(profile.clone()));
+        } else {
+            self.endpoint.clear();
+            self.identity.clear();
+            self.method = Method::Agent;
+            self.picked = None;
+        }
+        self.editors = Default::default();
+        self.hosts = None;
+        self.managed = false;
+        self.secret.clear();
+        self.error = None;
+        self.focus = Field::Name;
+        self.management = Some(Management::Edit {
+            original,
+            name,
+            editor: Editor::default(),
+        });
+    }
+
+    pub(crate) fn end_management(&mut self) {
+        if self.management.is_some() {
+            *self = Self {
+                pane: self.pane,
+                connected: self.connected.take(),
+                ..Self::default()
+            };
+        }
+    }
+
+    pub(crate) fn change(&self) -> Result<Change, &'static str> {
+        let management = self
+            .management
+            .as_ref()
+            .ok_or("No SSH host is being edited")?;
+        Ok(match management {
+            Management::Remove(profile) => Change::Remove(profile.clone()),
+            Management::Edit { name, original, .. } => {
+                let profile = Profile {
+                    name: name.clone(),
+                    endpoint: self.endpoint.clone(),
+                    authentication: self.method,
+                    identity_file: self.profile_identity()?,
+                };
+                match original {
+                    Some(original) => Change::Edit {
+                        original: original.clone(),
+                        replacement: profile,
+                    },
+                    None => Change::Add(profile),
+                }
+            }
+        })
+    }
+
+    fn profile_identity(&self) -> Result<Option<String>, &'static str> {
+        if self.method != Method::Key {
+            return Ok(None);
+        }
+        let path = match self.picked.as_deref() {
+            Some(path) => path
+                .to_str()
+                .ok_or("This key path cannot be saved as Unicode.")?,
+            None => &self.identity,
+        };
+        Ok(Some(path.to_owned()))
     }
 
     pub fn request(&mut self) -> Result<Connect, &'static str> {
