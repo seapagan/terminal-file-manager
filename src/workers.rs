@@ -1,4 +1,7 @@
 //! Bounded I/O lanes for listings, parent identity lookups, metadata and totals.
+mod ssh;
+pub(crate) use ssh::Connected;
+
 use crate::{
     app::{Request, RequestKind},
     fs::{self, Entry, Identity, IgnoreContext, Snapshot, Totals},
@@ -108,7 +111,11 @@ pub struct Pool {
     receiver: mpsc::Receiver<Finished>,
     context: IgnoreContext,
     metrics: Arc<Metrics>,
-    sftp: Option<Arc<crate::ssh::Session>>,
+    sftp: [Option<Arc<crate::ssh::Session>>; PANE_COUNT],
+    owns_sftp: [bool; PANE_COUNT],
+    retiring_ssh: tokio::task::JoinSet<io::Result<()>>,
+    ssh_attempt: Option<ssh::Attempt>,
+    ssh_keys: Option<tokio::task::JoinHandle<io::Result<Vec<PathBuf>>>>,
     #[cfg(test)]
     pub(crate) before_execute: Option<BeforeExecute>,
 }
@@ -125,7 +132,7 @@ impl Pool {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .max_blocking_threads(WORKER_COUNT)
-            .enable_time()
+            .enable_all()
             .build()?;
         let (sender, receiver) = mpsc::sync_channel(WORKER_COUNT);
         Ok(Self {
@@ -135,15 +142,19 @@ impl Pool {
             receiver,
             context,
             metrics: Arc::default(),
-            sftp: None,
+            sftp: Default::default(),
+            owns_sftp: [false; PANE_COUNT],
+            retiring_ssh: tokio::task::JoinSet::new(),
+            ssh_attempt: None,
+            ssh_keys: None,
             #[cfg(test)]
             before_execute: None,
         })
     }
 
-    /// Attach the authenticated SFTP session for remote listing requests.
+    /// Attach the example or test session to the preview pane on the right.
     pub fn attach_sftp(&mut self, session: Arc<crate::ssh::Session>) {
-        self.sftp = Some(session);
+        self.sftp[1] = Some(session);
     }
 
     /// Replace queued work and cooperatively cancel the old read; never block input.
@@ -243,7 +254,7 @@ impl Pool {
             if let Some(path) = request.kind.sftp_path().cloned() {
                 let (signal, cancelled) = oneshot::channel();
                 lane.running[slot] = Some(Cancellation::Sftp(Some(signal)));
-                let sftp = self.sftp.clone();
+                let sftp = self.sftp[request.pane].clone();
                 runtime.spawn(async move {
                     let activate = matches!(request.kind, RequestKind::SftpActivate(_));
                     let value = read_sftp(sftp, &path, activate, cancelled).await;

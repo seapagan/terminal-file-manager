@@ -1,0 +1,132 @@
+use super::{Controller, Pool};
+use crate::{
+    notifications::Severity,
+    ssh::{dialog::Search, key_picker::Picker},
+};
+
+pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
+    let changed = collect_disconnect(controller, pool);
+    let Some(dialog) = &mut controller.app.ssh_dialog else {
+        pool.cancel_ssh();
+        return changed;
+    };
+    if !dialog.connecting {
+        pool.cancel_ssh();
+        return collect_picker(controller, pool) | changed;
+    }
+    if let Some(request) = controller.ssh_request.take() {
+        pool.connect_ssh(request);
+    }
+    if let Some(remember) = controller.ssh_approval.take() {
+        pool.approve_ssh(remember);
+    }
+    if let Some(challenge) = pool.ssh_challenge() {
+        dialog.trust = Some(challenge);
+        dialog.choice = 2;
+        return true;
+    }
+    if let Some(result) = pool.ssh_result() {
+        return complete(controller, pool, result);
+    }
+    changed
+}
+
+fn collect_disconnect(controller: &mut Controller, pool: &mut Pool) -> bool {
+    let mut changed = false;
+    if let Some(pane) = controller.ssh_release.take()
+        && let Some(request) = controller.app.leave_sftp(pane)
+    {
+        pool.release_ssh(pane);
+        pool.submit(request);
+        controller.app.status = "Returned to the local directory".into();
+        changed = true;
+    }
+    if let Some(Err(error)) = pool.retired_ssh() {
+        controller.app.notify(
+            Severity::Error,
+            format!(
+                "SSH disconnect failed: {}",
+                crate::ui::clean(&error.to_string())
+            ),
+        );
+        changed = true;
+    }
+    changed
+}
+
+fn collect_picker(controller: &mut Controller, pool: &mut Pool) -> bool {
+    let dialog = controller.app.ssh_dialog.as_mut().expect("SSH dialogue");
+    match dialog.picker.as_ref() {
+        Some(Picker::Requested) => {
+            pool.scan_ssh_keys();
+            dialog.picker = Some(Picker::Loading);
+            true
+        }
+        Some(Picker::Loading) => {
+            let Some(result) = pool.ssh_keys() else {
+                return false;
+            };
+            match result {
+                Ok(paths) => {
+                    dialog.picker = Some(Picker::Search(Search::new(paths, |path| {
+                        path.file_name()
+                            .expect("scanned key name")
+                            .to_string_lossy()
+                            .into_owned()
+                    })))
+                }
+                Err(error) => {
+                    dialog.picker = None;
+                    controller
+                        .app
+                        .notify(Severity::Error, crate::ui::clean(&error.to_string()));
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn complete(
+    controller: &mut Controller,
+    pool: &mut Pool,
+    result: Result<crate::workers::Connected, String>,
+) -> bool {
+    match result {
+        Ok(connected) => {
+            let pane = controller
+                .app
+                .ssh_dialog
+                .as_ref()
+                .expect("SSH dialogue")
+                .pane;
+            pool.install_ssh(pane, connected.session);
+            controller
+                .app
+                .install_sftp(pane, connected.path, connected.rows);
+            controller
+                .app
+                .identify_sftp(pane, connected.endpoint.clone());
+            controller
+                .app
+                .ssh_history
+                .record(connected.endpoint.clone());
+            controller.ssh_history_update = Some(connected.endpoint);
+            controller.app.ssh_dialog = None;
+            controller.app.context_help = None;
+            controller.app.active = pane;
+            controller.app.sidebar = controller.app.panes[pane].sidebar;
+            controller.app.status = "Connected over SSH".into();
+        }
+        Err(error) => {
+            let dialog = controller.app.ssh_dialog.as_mut().expect("SSH dialogue");
+            dialog.connecting = false;
+            dialog.trust = None;
+            controller
+                .app
+                .notify(Severity::Error, crate::ui::clean(&error));
+        }
+    }
+    true
+}

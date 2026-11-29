@@ -13,11 +13,10 @@ RUN --mount=type=cache,id=tfm-ssh-registry,target=/usr/local/cargo/registry,shar
     --mount=type=cache,id=tfm-ssh-target-${TARGETARCH},target=/cargo-target,sharing=locked \
     find src tests -type f -exec touch {} + \
     && mkdir /out \
-    && timeout -k 5s 1800s cargo build --locked --example ssh_connect \
     && timeout -k 5s 1800s cargo test --locked --no-run --test ssh --message-format=json >/tmp/artifacts \
     && binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "ssh" and .executable != null) | .executable' /tmp/artifacts) \
     && install "$binary" /out/contract \
-    && install "$CARGO_TARGET_DIR/debug/examples/ssh_connect" /out/ssh_connect
+    && install "$CARGO_TARGET_DIR/debug/tfm" /out/tfm
 
 FROM tools
 COPY --from=build /out/ /opt/tfm-ssh/

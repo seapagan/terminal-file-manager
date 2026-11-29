@@ -29,6 +29,7 @@ pub enum Role {
     Cursor,
     InactiveCursor,
     InactivePaneBorder,
+    SshPaneBorder,
     ActivePane,
     Label,
     Muted,
@@ -49,6 +50,7 @@ pub struct Theme {
     vte: bool,
     path_hover: Option<Color>,
     inactive_pane_border: Option<Color>,
+    ssh_pane_border: Option<Color>,
 }
 
 impl Theme {
@@ -63,6 +65,7 @@ impl Theme {
             level,
             path_hover: None,
             inactive_pane_border: None,
+            ssh_pane_border: None,
             evidence: Vec::new(),
             vte: version.is_some_and(|value| {
                 !value.is_empty()
@@ -81,6 +84,21 @@ impl Theme {
         );
         theme.evidence = evidence::startup(version.as_deref());
         theme
+    }
+
+    pub(crate) fn apply_settings(
+        &mut self,
+        settings: &crate::settings::Settings,
+    ) -> Result<(), colored_text::ColorInputError> {
+        self.set_path_hover(settings.path_hover.as_deref())?;
+        self.set_inactive_pane_border(settings.inactive_pane_border.as_deref())?;
+        self.ssh_pane_border = settings
+            .ssh_pane_border
+            .as_deref()
+            .map(|hex| self.resolve(hex))
+            .transpose()?
+            .flatten();
+        Ok(())
     }
 
     /// Resolve a configured hexadecimal accent without copying library internals.
@@ -116,7 +134,9 @@ impl Theme {
             style = style.fg(color);
         }
         match role {
-            Role::PathHover | Role::InactivePaneBorder => self.navigation_style(role),
+            Role::PathHover | Role::InactivePaneBorder | Role::SshPaneBorder => {
+                self.navigation_style(role)
+            }
             Role::SectionHeader => self.section_header_style(),
             Role::ActivePane if self.level >= ColorLevel::Ansi256 => {
                 self.pair((220, 225, 230), (22, 28, 36))
@@ -146,14 +166,21 @@ impl Theme {
     }
 
     fn navigation_style(&self, role: Role) -> Style {
-        if matches!(role, Role::PathHover) {
-            return self.path_hover_style();
-        }
-        Style {
-            fg: self
-                .inactive_pane_border
-                .or_else(|| resolve_rgb(0x76, 0x76, 0x76, self.level).map(map_color)),
-            ..Style::default()
+        match role {
+            Role::PathHover => self.path_hover_style(),
+            Role::SshPaneBorder => Style {
+                fg: self
+                    .ssh_pane_border
+                    .or_else(|| self.accent(AnsiColor::BrightGreen)),
+                ..Style::default()
+            }
+            .add_modifier(Modifier::BOLD),
+            _ => Style {
+                fg: self
+                    .inactive_pane_border
+                    .or_else(|| resolve_rgb(0x76, 0x76, 0x76, self.level).map(map_color)),
+                ..Style::default()
+            },
         }
     }
 

@@ -98,7 +98,6 @@ if ($user -cnotmatch '^[a-zA-Z0-9_.-]+$') { throw 'Use a simple local account na
 $checkout = [IO.Path]::GetFullPath("$PSScriptRoot/../../..")
 Push-Location -LiteralPath $checkout
 try {
-    $example = Get-CargoExecutable -Target ssh_connect -CargoArguments @('build', '--example', 'ssh_connect')
     $contract = Get-CargoExecutable -Target ssh -CargoArguments @('test', '--no-run', '--test', 'ssh')
 }
 finally { Pop-Location }
@@ -208,7 +207,6 @@ Match LocalPort $restrictedPort
         TFM_SSH_INTEROP_PORT = "$port"
         TFM_SSH_INTEROP_RESTRICTED_PORT = "$restrictedPort"
         TFM_SSH_INTEROP_USER = $user
-        TFM_SSH_INTEROP_EXAMPLE = $example
         TFM_SSH_INTEROP_PASSPHRASE = $passphrase
         TFM_SSH_INTEROP_MISSING_METADATA = '0'
         TFM_SSH_INTEROP_PASSWORD = '0'

@@ -272,10 +272,13 @@ requires AMD64 emulation when the Docker engine runs on ARM64.
 [Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/)
 
 The runner builds one Linux TFM client, reuses BuildKit's Cargo caches and
-runs the same SSH/SFTP and pane tests against each server. Containers create
-the credentials, agent and remote files. The runner uses an internal Docker
-network, publishes no ports and removes its containers, network and fixture
-volume on exit. The run log records server versions, image IDs and timings.
+runs the same tests against each server. The browsing test opens an SSH
+connection through the normal TFM dialogue and navigates the remote pane. It
+also checks first-use confirmation, hashed host entries and changed-key refusal.
+Containers create the credentials, agent and remote files. The runner uses an
+internal Docker network, publishes no ports and removes its containers, network
+and fixture volume on exit. The run log records server versions, image IDs and
+timings.
 
 Run the applicable matrix on the candidate revision before committing.
 

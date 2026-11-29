@@ -1,0 +1,327 @@
+//! Connect and fetch the first directory on the existing worker runtime.
+use super::{Arc, Pool};
+use crate::ssh::{
+    Credentials, DISCONNECT_TIMEOUT, Session,
+    dialog::{Auth, Challenge, Connect, secret_text},
+    endpoint::Endpoint,
+    key_picker, trust,
+};
+use russh::keys::HashAlg;
+use russh_sftp::{client::fs::ReadDir, protocol::SftpString};
+use std::{io, path::PathBuf};
+use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
+
+pub(crate) struct Connected {
+    pub session: Session,
+    pub endpoint: Endpoint,
+    pub path: SftpString,
+    pub rows: ReadDir,
+}
+
+type ResultSlot = Option<Result<Connected, String>>;
+
+pub(super) struct Attempt {
+    cancel: Option<oneshot::Sender<()>>,
+    result: JoinHandle<ResultSlot>,
+    challenge: oneshot::Receiver<Challenge>,
+    approve: Option<oneshot::Sender<bool>>,
+}
+
+impl Pool {
+    pub(crate) fn connect_ssh(&mut self, request: Connect) {
+        self.cancel_ssh();
+        let runtime = self.runtime.as_ref().expect("live runtime");
+        let (cancel, cancelled) = oneshot::channel();
+        let (send_challenge, challenge) = oneshot::channel();
+        let (approve, approval) = oneshot::channel();
+        let result = runtime.spawn(open(request, cancelled, send_challenge, approval));
+        self.ssh_attempt = Some(Attempt {
+            cancel: Some(cancel),
+            result,
+            challenge,
+            approve: Some(approve),
+        });
+    }
+
+    pub(crate) fn ssh_challenge(&mut self) -> Option<Challenge> {
+        self.ssh_attempt.as_mut()?.challenge.try_recv().ok()
+    }
+
+    pub(crate) fn approve_ssh(&mut self, remember: bool) {
+        if let Some(send) = self
+            .ssh_attempt
+            .as_mut()
+            .and_then(|attempt| attempt.approve.take())
+        {
+            let _ = send.send(remember);
+        }
+    }
+
+    pub(crate) fn scan_ssh_keys(&mut self) {
+        self.ssh_keys = Some(
+            self.runtime
+                .as_ref()
+                .expect("live runtime")
+                .spawn_blocking(|| key_picker::scan(&key_picker::home()?.join(".ssh"))),
+        );
+    }
+
+    pub(crate) fn ssh_keys(&mut self) -> Option<io::Result<Vec<PathBuf>>> {
+        if !self.ssh_keys.as_ref()?.is_finished() {
+            return None;
+        }
+        let done = self.ssh_keys.take().expect("finished key scan");
+        Some(
+            self.runtime
+                .as_ref()
+                .expect("live runtime")
+                .block_on(done)
+                .map_err(io::Error::other)
+                .and_then(|result| result),
+        )
+    }
+
+    pub(crate) fn cancel_ssh(&mut self) {
+        if let Some(mut attempt) = self.ssh_attempt.take() {
+            attempt.cancel.take();
+            let runtime = self.runtime.as_ref().expect("live runtime");
+            self.retiring_ssh
+                .spawn_on(discard(attempt), runtime.handle());
+        }
+    }
+
+    pub(crate) fn ssh_result(&mut self) -> ResultSlot {
+        if !self.ssh_attempt.as_ref()?.result.is_finished() {
+            return None;
+        }
+        let attempt = self.ssh_attempt.take().expect("finished SSH connection");
+        let runtime = self.runtime.as_ref().expect("live runtime");
+        runtime
+            .block_on(attempt.result)
+            .unwrap_or_else(|error| Some(Err(format!("SSH connection worker failed: {error}"))))
+    }
+
+    pub(crate) fn install_ssh(&mut self, pane: usize, session: Session) {
+        self.release_ssh(pane);
+        self.sftp[pane] = Some(Arc::new(session));
+        self.owns_sftp[pane] = true;
+    }
+
+    pub(crate) fn release_ssh(&mut self, pane: usize) {
+        self.cancel(pane, crate::app::RequestKind::Listing);
+        if let Some(session) = self.sftp[pane].take() {
+            let runtime = self.runtime.as_ref().expect("live runtime");
+            self.retiring_ssh
+                .spawn_on(retire(session), runtime.handle());
+        }
+        self.owns_sftp[pane] = false;
+    }
+
+    pub(crate) fn retired_ssh(&mut self) -> Option<io::Result<()>> {
+        self.retiring_ssh
+            .try_join_next()
+            .map(|result| result.map_err(io::Error::other).and_then(|result| result))
+    }
+
+    pub(crate) fn shutdown_ssh(&mut self) -> io::Result<()> {
+        self.cancel_ssh();
+        for pane in 0..self.sftp.len() {
+            self.cancel(pane, crate::app::RequestKind::Listing);
+        }
+        self.wait_for_ssh_readers();
+        for pane in 0..self.sftp.len() {
+            if self.owns_sftp[pane] {
+                self.release_ssh(pane);
+            }
+        }
+        let runtime = self.runtime.as_ref().expect("live runtime");
+        runtime.block_on(async {
+            timeout(DISCONNECT_TIMEOUT, finish_retiring(&mut self.retiring_ssh))
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SSH disconnect timed out"))?
+        })
+    }
+
+    fn wait_for_ssh_readers(&mut self) {
+        // Cancelled listing workers drop their references before sending completion.
+        let started = std::time::Instant::now();
+        while self
+            .sftp
+            .iter()
+            .zip(self.owns_sftp)
+            .any(|(session, owned)| {
+                owned
+                    && session
+                        .as_ref()
+                        .is_some_and(|session| Arc::strong_count(session) > 1)
+            })
+        {
+            let remaining = DISCONNECT_TIMEOUT.saturating_sub(started.elapsed());
+            if remaining.is_zero() || self.next(remaining).is_none() {
+                break;
+            }
+        }
+    }
+}
+
+async fn finish_retiring(retiring: &mut tokio::task::JoinSet<io::Result<()>>) -> io::Result<()> {
+    let mut result = Ok(());
+    while let Some(done) = retiring.join_next().await {
+        result = result.and(done.map_err(io::Error::other).and_then(|done| done));
+    }
+    result
+}
+
+async fn discard(attempt: Attempt) -> io::Result<()> {
+    if let Ok(Some(Ok(connected))) = attempt.result.await {
+        let _ = connected.session.disconnect().await;
+    }
+    Ok(())
+}
+
+async fn retire(session: Arc<Session>) -> io::Result<()> {
+    if session.is_closed() {
+        return Ok(());
+    }
+    match Arc::try_unwrap(session) {
+        Ok(session) => session.disconnect().await,
+        Err(session) => timeout(DISCONNECT_TIMEOUT, session.send_disconnect())
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SSH disconnect timed out"))?,
+    }
+}
+
+async fn open(
+    request: Connect,
+    mut cancelled: oneshot::Receiver<()>,
+    challenge: oneshot::Sender<Challenge>,
+    approval: oneshot::Receiver<bool>,
+) -> ResultSlot {
+    let endpoint = request.endpoint.clone();
+    let session = tokio::select! {
+        biased;
+        _ = &mut cancelled => return None,
+        result = authenticate(request, challenge, approval) => match result {
+            Ok(session) => session,
+            Err(error) => return Some(Err(error)),
+        },
+    };
+    let result = tokio::select! {
+        biased;
+        _ = &mut cancelled => None,
+        result = session.list_sftp(None) => Some(result),
+    };
+    match result {
+        Some(Ok((path, rows))) => Some(Ok(Connected {
+            session,
+            endpoint,
+            path,
+            rows,
+        })),
+        failure => {
+            let _ = session.disconnect().await;
+            failure
+                .and_then(Result::err)
+                .map(|error| Err(error.to_string()))
+        }
+    }
+}
+
+async fn authenticate(
+    request: Connect,
+    challenge: oneshot::Sender<Challenge>,
+    approval: oneshot::Receiver<bool>,
+) -> Result<Session, String> {
+    let home = key_picker::home().map_err(|error| error.to_string())?;
+    let mut session = verify(&request, &home, challenge, approval)
+        .await
+        .map_err(|error| error.to_string())?;
+    let identity;
+    let credentials = match &request.auth {
+        Auth::Agent => Credentials::Agent,
+        Auth::Key(path, passphrase) => {
+            identity = key_picker::expand(path, &home);
+            Credentials::PrivateKey {
+                path: &identity,
+                passphrase: (!passphrase.is_empty()).then(|| secret_text(passphrase)),
+            }
+        }
+        Auth::Password(password) => Credentials::Password(secret_text(password)),
+    };
+    session
+        .login(&request.endpoint.user, credentials)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(session)
+}
+
+async fn verify(
+    request: &Connect,
+    home: &std::path::Path,
+    challenge: oneshot::Sender<Challenge>,
+    approval: oneshot::Receiver<bool>,
+) -> io::Result<Session> {
+    let files = Arc::new(trust::Files::for_home(home));
+    let (host, port) = (request.endpoint.host.as_str(), request.endpoint.port);
+    match trust::negotiate(host, port, files.clone()).await? {
+        trust::Verified::Known(session) => Ok(session),
+        trust::Verified::FirstUse(key) => {
+            challenge
+                .send(Challenge {
+                    identity: trust::identity(host, port),
+                    endpoint: request.endpoint.to_string(),
+                    algorithm: key.algorithm().to_string(),
+                    fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+                })
+                .map_err(|_| io::Error::other("SSH connection cancelled"))?;
+            let remember = approval
+                .await
+                .map_err(|_| io::Error::other("SSH connection cancelled"))?;
+            trust::confirmed(host, port, files, key, remember).await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::IgnoreContext;
+
+    fn queue_challenge(pool: &mut Pool, name: &str) {
+        let (cancel, cancelled) = oneshot::channel();
+        let (offer, challenge) = oneshot::channel();
+        let (approve, approval) = oneshot::channel();
+        let result = pool.runtime.as_ref().unwrap().spawn(async {
+            let _approval = approval;
+            let _ = cancelled.await;
+            None
+        });
+        pool.ssh_attempt = Some(Attempt {
+            cancel: Some(cancel),
+            result,
+            challenge,
+            approve: Some(approve),
+        });
+        assert!(
+            offer
+                .send(Challenge {
+                    identity: name.into(),
+                    endpoint: name.into(),
+                    fingerprint: "fixture".into(),
+                    algorithm: "ssh-ed25519".into(),
+                })
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn cancelled_attempt_cannot_supply_a_buffered_challenge_to_the_next_dialogue() {
+        let mut pool = Pool::new(IgnoreContext::isolated()).unwrap();
+        queue_challenge(&mut pool, "abandoned");
+        pool.cancel_ssh();
+        assert!(pool.ssh_challenge().is_none());
+        queue_challenge(&mut pool, "current");
+        assert_eq!(pool.ssh_challenge().unwrap().identity, "current");
+        pool.shutdown_ssh().unwrap();
+    }
+}

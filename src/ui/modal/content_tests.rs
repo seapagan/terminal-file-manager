@@ -149,3 +149,14 @@ fn rendered_editor(row: &Row<()>, bounds: Rect) -> (Rect, String) {
         .collect();
     (layout.body, text)
 }
+
+#[test]
+fn shared_placeholder_value_is_muted_and_ordinary_input_is_not() {
+    let theme = Theme::new(colored_text::ColorLevel::TrueColor);
+    let placeholder = Row::field("Host", "user@host", (), true)
+        .placeholder()
+        .line(40, &theme);
+    let entered = Row::field("Host", "user@host", (), true).line(40, &theme);
+    assert_eq!(placeholder.spans[1].style, theme.style(Role::Muted));
+    assert_eq!(entered.spans[1].style, theme.style(Role::Value));
+}

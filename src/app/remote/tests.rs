@@ -74,7 +74,7 @@ fn remote_and_local_rows_render_identical_cells_for_equivalent_metadata() {
         group: "43".into(),
     });
     app.panes[0].refilter();
-    app.install_remote_rows(REMOTE_PATH.into(), vec![remote]);
+    app.install_remote_rows(1, REMOTE_PATH.into(), vec![remote]);
     app.dual = false;
     let local_row = row(&app);
     app.active = 1;
@@ -87,7 +87,7 @@ fn remote_and_local_rows_render_identical_cells_for_equivalent_metadata() {
 fn missing_remote_metadata_uses_the_shared_unavailable_cells() {
     let mut app = App::new("/local".into());
     let remote = entry(b"unknown", FileAttributes::default(), 0);
-    app.install_remote_rows(REMOTE_PATH.into(), vec![remote]);
+    app.install_remote_rows(1, REMOTE_PATH.into(), vec![remote]);
     app.dual = false;
     app.active = 1;
     let entry = app.panes[1].current().unwrap();
@@ -104,6 +104,7 @@ fn missing_remote_metadata_uses_the_shared_unavailable_cells() {
 fn raw_remote_names_distinguish_equal_display_text_through_sort_and_filter() {
     let mut app = App::new("/local".into());
     app.install_remote_rows(
+        1,
         REMOTE_PATH.into(),
         vec![
             entry(b"name-\xff", FileAttributes::default(), 0),
@@ -138,6 +139,7 @@ fn remote_rows_cannot_dispatch_native_work_and_local_navigation_still_works() {
     std::fs::create_dir(&child).unwrap();
     let mut app = local_app(root.path());
     app.install_remote_rows(
+        1,
         REMOTE_PATH.into(),
         vec![entry(
             b"subdir",
@@ -197,7 +199,7 @@ fn assert_remote_actions_blocked(controller: &mut Controller, geometry: &ui::Geo
 
 fn remote_app() -> App {
     let mut app = App::new("/local".into());
-    app.install_remote_rows(b"/".as_slice().into(), vec![directory()]);
+    app.install_remote_rows(1, b"/".as_slice().into(), vec![directory()]);
     app.active = 1;
     app
 }
@@ -352,4 +354,111 @@ fn latest_listing_installs_after_two_requests_are_superseded() {
     assert_eq!(c.app.panes[1].remote_path(), Some(b"/name-\xff".as_slice()));
     assert!(c.app.panes[1].entries.is_empty());
     assert!(c.app.notifications.history.is_empty());
+}
+
+#[test]
+fn leaving_a_replaced_ssh_pane_restores_its_own_local_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let left = root.path().join("left");
+    let right = root.path().join("right");
+    let mut app = App::with_locations([left.clone(), right]);
+    app.panes[0].set_filter("local filter".into());
+
+    app.install_remote_rows(0, b"/first".as_slice().into(), vec![]);
+    app.install_remote_rows(1, b"/opposite".as_slice().into(), vec![]);
+    app.install_remote_rows(0, b"/replacement".as_slice().into(), vec![]);
+    let obsolete = app.request_remote_entry(0, b"/obsolete".as_slice().into());
+    let opposite = app.request_remote_entry(1, b"/still-open".as_slice().into());
+
+    let refresh = app.leave_sftp(0).unwrap();
+    assert_eq!(refresh.pane, 0);
+    assert_eq!(refresh.native_path(), Some(&left));
+    assert_eq!(app.panes[0].local_path(), &left);
+    assert_eq!(app.panes[0].filter, "local filter");
+    assert!(refresh.generation > obsolete.generation);
+    assert!(!app.complete_sftp(&obsolete, Ok(Vec::new())));
+    assert!(app.complete_sftp(&opposite, Ok(Vec::new())));
+    assert_eq!(app.panes[1].remote_path(), Some(b"/still-open".as_slice()));
+}
+
+#[test]
+fn ssh_pane_borders_and_footer_follow_focus_at_each_colour_depth() {
+    use crate::color::Role;
+    use colored_text::ColorLevel;
+    use ratatui::style::Color;
+
+    let mut app = App::new("/local".into());
+    app.install_remote_rows(1, REMOTE_PATH.into(), Vec::new());
+    app.panes[1].error = Some("SSH listing error".into());
+    let configured = Settings::parse("ssh_pane_border = '#c060d0'").unwrap();
+    for level in [
+        ColorLevel::NoColor,
+        ColorLevel::Ansi16,
+        ColorLevel::Ansi256,
+        ColorLevel::TrueColor,
+    ] {
+        let default = Theme::new(level);
+        let mut theme = Theme::new(level);
+        theme.apply_settings(&configured).unwrap();
+        let default_ssh = (level != ColorLevel::NoColor).then_some(Color::LightGreen);
+        assert_eq!(default.style(Role::SshPaneBorder).fg, default_ssh);
+        assert_eq!(
+            theme.style(Role::SshPaneBorder).fg,
+            theme.resolve("#c060d0").unwrap()
+        );
+        for role in [Role::Status, Role::Header, Role::InactivePaneBorder] {
+            assert_eq!(theme.style(role), default.style(role));
+        }
+        for active in [0, 1] {
+            app.active = active;
+            assert_pane_chrome(&app, &theme);
+        }
+    }
+}
+
+fn assert_pane_chrome(app: &App, theme: &Theme) {
+    use crate::color::Role;
+    use ratatui::style::Color;
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
+    let mut panes = [None, None];
+    terminal
+        .draw(|frame| panes = ui::render(frame, app, theme).panes)
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let [left, right] = panes.map(Option::unwrap);
+    let inactive = Role::InactivePaneBorder;
+    let (local, ssh) = if app.active == 0 {
+        (Role::Header, inactive)
+    } else {
+        (inactive, Role::SshPaneBorder)
+    };
+    for (area, glyph, role) in [(left, "┌", local), (right, "╔", ssh)] {
+        let corner = &buffer[(area.x, area.y)];
+        assert_eq!(corner.symbol(), glyph);
+        assert_eq!(corner.fg, theme.style(role).fg.unwrap_or(Color::Reset));
+    }
+    let line = |area: Rect, y| -> String {
+        (area.x..area.right())
+            .map(|x| buffer[(x, y)].symbol())
+            .collect()
+    };
+    assert!(line(right, right.bottom() - 1).contains("SSH · Alt+s Manage"));
+    assert!(line(right, right.bottom() - 2).contains("SSH listing error"));
+    assert!(!line(left, left.bottom() - 1).contains("SSH ·"));
+}
+
+#[test]
+fn ssh_pane_border_setting_validates_and_round_trips() {
+    assert!(
+        Settings::parse("ssh_pane_border = 'invalid'")
+            .unwrap_err()
+            .contains("ssh_pane_border")
+    );
+    let settings = Settings::parse("ssh_pane_border = '#c060d0'").unwrap();
+    let saved = toml::to_string(&settings).unwrap();
+    assert_eq!(
+        Settings::parse(&saved).unwrap().ssh_pane_border,
+        settings.ssh_pane_border
+    );
 }

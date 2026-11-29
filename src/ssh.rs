@@ -1,8 +1,19 @@
 //! Direct SSH connections authenticated against a caller-supplied host public key.
 
+pub(crate) mod dialog;
+pub(crate) mod endpoint;
+mod handshake;
+pub(crate) mod history;
+pub(crate) mod key_picker;
 mod sftp;
+pub(crate) mod trust;
 
-use std::{io, path::Path, sync::Arc, time::Duration};
+use std::{
+    io,
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use russh::{
     Disconnect, client,
@@ -15,7 +26,7 @@ use russh::{
 use tokio::time::timeout;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A single authentication method for a direct SSH connection.
 pub enum Credentials<'a> {
@@ -50,21 +61,34 @@ impl Session {
         trusted_key: PublicKey,
         credentials: Credentials<'_>,
     ) -> io::Result<Self> {
-        let config = pinned_host_config(&trusted_key)?;
-        let mut handle = timeout(
+        let mut session = Self::negotiate(host, port, PinnedHost::Pinned(trusted_key)).await?;
+        session.login(user, credentials).await?;
+        Ok(session)
+    }
+
+    async fn negotiate(host: &str, port: u16, check: PinnedHost) -> io::Result<Self> {
+        let config = check.config()?;
+        timeout(
             CONNECT_TIMEOUT,
-            client::connect(Arc::new(config), (host, port), PinnedHost(trusted_key)),
+            handshake::connect(config, (host, port), check),
         )
         .await
         .map_err(|_| timed_out("SSH connection timed out"))?
-        .map_err(connection_error)?;
+        .map(Self)
+        .map_err(connection_error)
+    }
+
+    pub(crate) async fn login(
+        &mut self,
+        user: &str,
+        credentials: Credentials<'_>,
+    ) -> io::Result<()> {
         timeout(
             CONNECT_TIMEOUT,
-            authenticate(&mut handle, user, credentials),
+            authenticate(&mut self.0, user, credentials),
         )
         .await
-        .map_err(|_| timed_out("SSH authentication timed out"))??;
-        Ok(Self(handle))
+        .map_err(|_| timed_out("SSH authentication timed out"))?
     }
 
     /// Send SSH disconnect and wait for the local SSH transport to close.
@@ -76,9 +100,22 @@ impl Session {
             .await
             .map_err(|_| timed_out("SSH disconnect timed out"))?
     }
+    pub(crate) fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+
+    pub(crate) async fn send_disconnect(&self) -> io::Result<()> {
+        send_disconnect(&self.0).await
+    }
 }
 
-struct PinnedHost(PublicKey);
+enum PinnedHost {
+    Pinned(PublicKey),
+    Known(
+        trust::Records,
+        Arc<OnceLock<Result<PublicKey, trust::Verdict>>>,
+    ),
+}
 
 impl client::Handler for PinnedHost {
     type Error = russh::Error;
@@ -87,28 +124,63 @@ impl client::Handler for PinnedHost {
         &mut self,
         presented: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        Ok(
-            matches!(presented, PublicKeyOrCertificate::PublicKey { key, .. }
-            if self.0.key_data() == key.key_data()),
-        )
+        let PublicKeyOrCertificate::PublicKey { key, .. } = presented else {
+            return Ok(false);
+        };
+        match self {
+            Self::Pinned(trusted) => Ok(trusted.key_data() == key.key_data()),
+            Self::Known(records, observation) => {
+                use trust::Verdict::{Known, Unknown};
+                match records.verify(key) {
+                    Known => Ok(true),
+                    verdict => {
+                        let _ = observation.set(if verdict == Unknown {
+                            Ok(key.clone())
+                        } else {
+                            Err(verdict)
+                        });
+                        Ok(false)
+                    }
+                }
+            }
+        }
     }
 }
 
-fn pinned_host_config(trusted_key: &PublicKey) -> io::Result<client::Config> {
-    let mut config = client::Config::default();
-    let pinned = trusted_key.algorithm();
-    config
-        .preferred
-        .key
-        .to_mut()
-        .retain(|candidate| match candidate {
-            Algorithm::Rsa { hash } => matches!(pinned, Algorithm::Rsa { .. }) && hash.is_some(),
-            _ => &pinned == candidate,
-        });
-    if config.preferred.key.is_empty() {
-        return Err(io::Error::other("unsupported trusted SSH host key type"));
+impl PinnedHost {
+    fn config(&self) -> io::Result<client::Config> {
+        let mut config = client::Config::default();
+        let preferred = config.preferred.key.to_mut();
+        preferred.retain(modern_host_key);
+        match self {
+            Self::Pinned(key) => preferred.retain(|candidate| agrees(key, candidate)),
+            Self::Known(records, _) => {
+                preferred.sort_by_key(|candidate| {
+                    !records.keys().iter().any(|key| agrees(key, candidate))
+                });
+            }
+        }
+        if preferred.is_empty() {
+            return Err(io::Error::other("unsupported trusted SSH host key type"));
+        }
+        Ok(config)
     }
-    Ok(config)
+}
+
+fn modern_host_key(candidate: &Algorithm) -> bool {
+    matches!(
+        candidate,
+        Algorithm::Ed25519
+            | Algorithm::Ecdsa { .. }
+            | Algorithm::Rsa { hash: Some(_) }
+            | Algorithm::SkEd25519
+            | Algorithm::SkEcdsaSha2NistP256
+    )
+}
+
+fn agrees(key: &PublicKey, candidate: &Algorithm) -> bool {
+    key.algorithm() == *candidate
+        || key.algorithm().is_rsa() && matches!(candidate, Algorithm::Rsa { .. })
 }
 
 fn connection_error(error: russh::Error) -> io::Error {
@@ -152,12 +224,19 @@ async fn private_key(
     path: &Path,
     passphrase: Option<&str>,
 ) -> io::Result<client::AuthResult> {
-    let key = load_secret_key(path, passphrase).map_err(|e| {
-        io::Error::other(format!(
-            "Could not load SSH private key {}: {e}",
-            path.display()
-        ))
-    })?;
+    let path = path.to_path_buf();
+    let passphrase = passphrase.map(russh::CryptoVec::from);
+    let key = tokio::task::spawn_blocking(move || {
+        let passphrase = passphrase.as_ref().map(dialog::secret_text);
+        load_secret_key(&path, passphrase).map_err(|error| {
+            io::Error::other(format!(
+                "Could not load SSH private key {}: {error}",
+                path.display()
+            ))
+        })
+    })
+    .await
+    .map_err(io::Error::other)??;
     let hash = if key.algorithm().is_rsa() {
         Some(rsa_hash(handle).await?.ok_or_else(|| {
             io::Error::other("SSH server offers no RSA/SHA-2 signature algorithm")
@@ -229,11 +308,15 @@ fn plain_agent_key(identity: AgentIdentity) -> Option<PublicKey> {
     }
 }
 
-async fn close(handle: client::Handle<PinnedHost>) -> io::Result<()> {
+async fn send_disconnect(handle: &client::Handle<PinnedHost>) -> io::Result<()> {
     handle
         .disconnect(Disconnect::ByApplication, "Client finished", "")
         .await
-        .map_err(|e| io::Error::other(format!("Could not send SSH disconnect: {e}")))?;
+        .map_err(|e| io::Error::other(format!("Could not send SSH disconnect: {e}")))
+}
+
+async fn close(handle: client::Handle<PinnedHost>) -> io::Result<()> {
+    send_disconnect(&handle).await?;
     match handle.await {
         // Russh reports Disconnect when its local disconnect loop has finished.
         Ok(()) | Err(russh::Error::Disconnect) => Ok(()),

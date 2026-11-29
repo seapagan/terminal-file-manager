@@ -21,6 +21,7 @@ pub use policy_menu::PolicyMenu;
 mod profiles;
 mod remote;
 mod scroll;
+mod ssh;
 pub(crate) mod view;
 pub(crate) use bindings::normalize_chord;
 pub use bindings::{Bindings, chord};
@@ -117,6 +118,7 @@ pub enum Action {
     Zoxide,
     OppositeZoxide,
     ExitDirectory,
+    ConnectSsh,
 }
 
 impl Action {

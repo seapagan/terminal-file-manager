@@ -1,6 +1,6 @@
 //! Runtime configuration owns storage and nonfatal save policy.
 use super::{Settings, Store};
-use crate::{input::Controller, notifications::Severity};
+use crate::{input::Controller, notifications::Severity, ssh::history::History};
 use std::path::PathBuf;
 
 /// The application requests configuration operations without managing files or recovery.
@@ -44,6 +44,37 @@ impl Configuration {
         self.settings.clone()
     }
 
+    pub(crate) fn load_ssh_history(&self, controller: &mut Controller) {
+        let Some(path) = self.ssh_history_path() else {
+            return;
+        };
+        match History::load(&path) {
+            Ok(history) => controller.app.ssh_history = history,
+            Err(error) => report_history(controller, "read", &error),
+        }
+    }
+
+    pub(crate) fn synchronize_ssh_history(&self, controller: &mut Controller) -> bool {
+        let Some(endpoint) = controller.ssh_history_update.take() else {
+            return false;
+        };
+        let result = self
+            .ssh_history_path()
+            .ok_or_else(|| std::io::Error::other("no user config directory"))
+            .and_then(|path| History::save_recent(&path, endpoint));
+        if let Err(error) = result {
+            report_history(controller, "save", &error);
+            return true;
+        }
+        false
+    }
+
+    fn ssh_history_path(&self) -> Option<PathBuf> {
+        self.path
+            .as_ref()
+            .map(|path| path.with_file_name("ssh-history"))
+    }
+
     /// Persist creation, preference changes and completed compatibility checks together.
     /// Consume each change request once; unrelated input never retries a failed write.
     pub fn synchronize(&mut self, controller: &mut Controller) {
@@ -68,6 +99,16 @@ impl Configuration {
             );
         }
     }
+}
+
+fn report_history(controller: &mut Controller, action: &str, error: &std::io::Error) {
+    controller.app.notify(
+        Severity::Warning,
+        format!(
+            "Could not {action} recent SSH hosts: {}",
+            crate::ui::clean(&error.to_string())
+        ),
+    );
 }
 
 #[cfg(test)]

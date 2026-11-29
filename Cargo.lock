@@ -2531,6 +2531,7 @@ dependencies = [
  "portable-pty",
  "ratatui",
  "regex",
+ "ring",
  "russh",
  "russh-sftp",
  "rustix",

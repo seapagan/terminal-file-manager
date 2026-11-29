@@ -40,7 +40,7 @@ run_contract() {
         if ssh_ready 2>/dev/null; then
             TFM_SSH_INTEROP_HOST=server TFM_SSH_INTEROP_PORT=2022 TFM_SSH_INTEROP_ROOT="$root" \
                 TFM_SSH_INTEROP_PASSPHRASE="$(cat "$root/passphrase")" TFM_SSH_INTEROP_MISSING_METADATA="$missing" \
-                TFM_SSH_INTEROP_EXAMPLE=/opt/tfm-ssh/ssh_connect \
+                TFM_SSH_INTEROP_CLIENT=/opt/tfm-ssh/tfm \
                 timeout -k 5s 90s /opt/tfm-ssh/contract interoperability:: --ignored --test-threads=1
             return
         fi

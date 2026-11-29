@@ -240,16 +240,147 @@ fn listing_metadata(entries: ReadDir) {
 #[ignore = "requires an independently provisioned server; use a tests/fixtures/ssh launcher"]
 fn browsing() {
     let fixture = Fixture::from_env();
-    let mut command = CommandBuilder::new(env::var_os("TFM_SSH_INTEROP_EXAMPLE").unwrap());
-    command.args([&fixture.host, &fixture.port.to_string(), &fixture.user]);
-    command.arg(fixture.root.join("fixture/host.pub"));
-    command.arg("key");
-    command.arg(fixture.root.join("client"));
-    command.args(["--pane", "suite"]);
-    let home = fixture.root.join("local");
-    command.cwd(&home);
-    command.env("HOME", &home);
-    command.env("USERPROFILE", &home);
+    // The Docker client is reused across rows. Give each server fresh host-trust state.
+    let browser_home = tempfile::tempdir_in(&fixture.root).unwrap();
+    let home = browser_home.path();
+    fs::write(home.join("local-marker"), "").unwrap();
+    fs::create_dir(home.join("other")).unwrap();
+    fs::write(home.join("other/other-local"), "").unwrap();
+    let ssh = home.join(".ssh");
+    fs::create_dir(&ssh).unwrap();
+    fs::copy(fixture.root.join("client"), ssh.join("fixture-identity")).unwrap();
+    let endpoint = format!("{}@{}:{}", fixture.user, fixture.host, fixture.port);
+    let form = format!("{endpoint}\t\x1b[C\t~/.ssh/fixture-identity\r");
+    let steps = [
+        ("local-marker", "\x1bs"),
+        ("Authentication", form.as_str()),
+        ("Verify SSH host", "\x1b[D\r"),
+        ("suite/", "\r"),
+        ("plain-file", "\x1b[B\r"),
+        ("child-marker", "\u{7f}"),
+        ("plain-file", "\x1bs"),
+        (&format!("Connected to {endpoint}"), "\t\t\r"),
+        ("local-marker", "q"),
+    ];
+    let output = drive_browsing(browsing_command(home), &steps);
+    assert!(output.contains("SSH read-only"));
+    assert!(output.contains("local-marker"));
+    assert!(output.contains("other-local"));
+    let history = home.join("config/tfm/ssh-history");
+    assert_eq!(
+        fs::read_to_string(&history).unwrap(),
+        format!("{endpoint}\n")
+    );
+    let known = ssh.join("known_hosts");
+    let identity = format!("[{}]:{}", fixture.host, fixture.port);
+    assert!(fs::read_to_string(&known).unwrap().contains(&identity));
+    hashed_and_changed_browsing(&fixture, home, &known, &endpoint, &identity, &form);
+}
+
+fn hashed_and_changed_browsing(
+    fixture: &Fixture,
+    home: &Path,
+    known: &Path,
+    endpoint: &str,
+    identity: &str,
+    form: &str,
+) {
+    write_hashed_host(known, identity, &fixture.host_key);
+    let recent = format!("{}\r", fixture.host);
+    let search = picker_search(fixture, home);
+    let steps = [
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1b[13~"),
+        ("Recent SSH hosts", recent.as_str()),
+        (endpoint, "\t\x1b[C\x1b[14~"),
+        ("Search:", search),
+        ("suite/", "\t\x1bs"),
+        ("Authentication", form),
+        ("suite/", "\x1bs"),
+        ("SSH connection", "\x1b[D\r"),
+        ("other-local", "\t\r"),
+        ("plain-file", "q"),
+    ];
+    let output = drive_browsing(browsing_command(home), &steps);
+    assert!(
+        !output.contains("Verify SSH host"),
+        "hashed host prompted for trust"
+    );
+    rejected_endpoint(fixture, home, known, endpoint, identity, form);
+}
+
+fn rejected_endpoint(
+    fixture: &Fixture,
+    home: &Path,
+    known: &Path,
+    endpoint: &str,
+    identity: &str,
+    form: &str,
+) {
+    let wrong = load_public_key(fixture.root.join("wrong.pub")).unwrap();
+    write_hashed_host(known, identity, &wrong);
+    let rejected_form = format!("other-{}", form);
+    let steps = [
+        ("local-marker", "\x1bs"),
+        ("Authentication", rejected_form.as_str()),
+        ("SSH host key changed", "\x1b"),
+        ("local-marker", "q"),
+    ];
+    let output = drive_browsing(browsing_command(home), &steps);
+    assert!(
+        !output.contains("Verify SSH host"),
+        "changed host prompted for trust"
+    );
+    assert!(
+        !output.contains("SSH read-only"),
+        "changed host installed a pane"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("config/tfm/ssh-history")).unwrap(),
+        format!("{endpoint}\n"),
+    );
+}
+
+fn picker_search(fixture: &Fixture, home: &Path) -> &'static str {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(fixture.root.join("client"), home.join(".ssh/linked-key"))
+            .unwrap();
+        "linked\r\r"
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (fixture, home);
+        "identity\r\r"
+    }
+}
+
+fn write_hashed_host(path: &Path, identity: &str, key: &PublicKey) {
+    use russh::keys::ssh_key::encoding::base64::{Base64, Encoding};
+    let salt = [7; 20];
+    let hmac = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &salt);
+    let hash = ring::hmac::sign(&hmac, identity.as_bytes());
+    fs::write(
+        path,
+        format!(
+            "|1|{}|{} {}\n",
+            Base64::encode_string(&salt),
+            Base64::encode_string(hash.as_ref()),
+            key.to_openssh().unwrap(),
+        ),
+    )
+    .unwrap();
+}
+
+fn browsing_command(home: &Path) -> CommandBuilder {
+    let program =
+        env::var_os("TFM_SSH_INTEROP_CLIENT").unwrap_or_else(|| env!("CARGO_BIN_EXE_tfm").into());
+    let mut command = CommandBuilder::new(program);
+    command.cwd(home);
+    command.arg(home);
+    command.arg(home.join("other"));
+    command.env("HOME", home);
+    command.env("USERPROFILE", home);
     command.env("APPDATA", home.join("config"));
     command.env("LOCALAPPDATA", home.join("data"));
     command.env("XDG_CONFIG_HOME", home.join("config"));
@@ -260,14 +391,7 @@ fn browsing() {
     command.env("TERM", "xterm-256color");
     command.env("NO_COLOR", "1");
     command.env_remove("VTE_VERSION");
-    let steps = [
-        ("plain-file", "\t\r"),
-        ("child-marker", "\u{7f}"),
-        ("plain-file", "q"),
-    ];
-    let output = drive_browsing(command, &steps);
-    assert!(output.contains("local-marker"));
-    assert!(output.contains("Disconnected."));
+    command
 }
 
 fn drive_browsing(mut command: CommandBuilder, steps: &[(&str, &str)]) -> String {

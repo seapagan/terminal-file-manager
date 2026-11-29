@@ -4,6 +4,8 @@ use crate::fs::{Entry, EntryKind};
 use russh_sftp::{client::fs::ReadDir, protocol::SftpString};
 
 pub(super) struct Location {
+    local: Box<Pane>,
+    endpoint: Option<crate::ssh::endpoint::Endpoint>,
     path: SftpString,
     pub cursor: Option<SftpString>,
     back: Vec<Visit>,
@@ -25,30 +27,72 @@ struct Navigation {
 }
 
 impl App {
-    /// Install the initial listing in the read-only right pane.
-    pub(crate) fn install_sftp(&mut self, path: SftpString, entries: ReadDir) {
-        self.install_remote_rows(path, remote_entries(entries));
+    /// Install the initial listing in the selected pane.
+    pub(crate) fn install_sftp(&mut self, id: usize, path: SftpString, entries: ReadDir) {
+        self.install_remote_rows(id, path, remote_entries(entries));
     }
 
-    fn install_remote_rows(&mut self, path: SftpString, entries: Vec<Entry>) {
-        let right = &mut self.panes[1];
+    fn install_remote_rows(&mut self, id: usize, path: SftpString, entries: Vec<Entry>) {
+        let previous = &mut self.panes[id];
         let mut pane = Pane::new(None);
-        pane.profile.clone_from(&right.profile);
-        pane.profile_modified = right.profile_modified;
-        pane.remote = Some(Location {
+        pane.generation = previous.generation + 1;
+        pane.profile.clone_from(&previous.profile);
+        pane.profile_modified = previous.profile_modified;
+        pane.listing = false;
+        pane.listing_installs = 1;
+        pane.entries = entries;
+        let view = crate::view::ViewSettings::capture(previous);
+        let mut previous = std::mem::replace(previous, pane);
+        let local = previous
+            .remote
+            .take()
+            .map_or_else(|| Box::new(previous), |remote| remote.local);
+        self.panes[id].remote = Some(Location {
+            local,
+            endpoint: None,
             path,
             cursor: None,
             back: Vec::new(),
             forward: Vec::new(),
             pending: None,
         });
-        pane.listing = false;
-        pane.listing_installs = 1;
-        pane.entries = entries;
-        crate::view::ViewSettings::capture(right).apply(&mut pane);
-        *right = pane;
+        view.apply(&mut self.panes[id]);
+        self.clear_replaced_details(id);
         self.dual = true;
         self.maximized = false;
+    }
+
+    pub(crate) fn identify_sftp(&mut self, id: usize, endpoint: crate::ssh::endpoint::Endpoint) {
+        self.panes[id].remote.as_mut().expect("SSH pane").endpoint = Some(endpoint);
+    }
+
+    pub(crate) fn leave_sftp(&mut self, id: usize) -> Option<Request> {
+        let pane = &mut self.panes[id];
+        let mut local = *pane.remote.take()?.local;
+        local.generation = pane.generation + 1;
+        if local.context != 0 {
+            local.context += 1;
+        }
+        local.pending = None;
+        local.restoring = None;
+        local.parent_restoring = None;
+        local.creation = None;
+        local.listing = false;
+        self.panes[id] = local;
+        self.clear_replaced_details(id);
+        if self.active == id {
+            self.sidebar = self.panes[id].sidebar;
+        }
+        self.request_reconciliation(id)
+    }
+
+    fn clear_replaced_details(&mut self, id: usize) {
+        let detail = &mut self.details[id];
+        *detail = super::Detail {
+            generation: detail.generation + 1,
+            totals_generation: detail.totals_generation + 1,
+            ..Default::default()
+        };
     }
 
     pub(crate) fn request_remote_entry(&mut self, pane: usize, path: SftpString) -> Request {
@@ -184,6 +228,10 @@ impl App {
 }
 
 impl Pane {
+    pub(crate) fn ssh_endpoint(&self) -> Option<&crate::ssh::endpoint::Endpoint> {
+        self.remote.as_ref()?.endpoint.as_ref()
+    }
+
     /// Whether this pane contains a read-only SFTP listing.
     pub fn is_remote(&self) -> bool {
         self.remote.is_some()

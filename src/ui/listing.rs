@@ -4,6 +4,7 @@ use crate::{
     app::{App, IgnoreMode, Pane},
     color::{Role, Theme},
     fs::{Entry, EntryKind},
+    input::Action,
 };
 pub(super) use focus::surfaces as mute_browser_surfaces;
 use ratatui::{
@@ -11,7 +12,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, Borders, Cell, Paragraph, Row, Table},
+    widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table},
 };
 
 pub(super) fn render(
@@ -24,18 +25,7 @@ pub(super) fn render(
 ) {
     let pane = &app.panes[id];
     let area = geometry.panes[id].expect("visible pane");
-    let block = Block::default()
-        .style(theme.style(if id == app.active {
-            Role::ActivePane
-        } else {
-            Role::Normal
-        }))
-        .borders(Borders::ALL)
-        .border_style(theme.style(if id == app.active {
-            Role::Header
-        } else {
-            Role::InactivePaneBorder
-        }));
+    let block = pane_block(app, pane, id == app.active, theme);
     let inner = block.inner(area);
     let title = super::path_title::title(pane, id, id == app.active, inner.width);
     frame.render_widget(block.title(title), area);
@@ -54,6 +44,34 @@ pub(super) fn render(
     render_summary(frame, summary, inner);
     render_status(frame, pane, inner, theme);
     focus::dim(frame, pane, area, rows_area, theme, preserve);
+}
+
+pub(super) fn border_role(pane: &Pane, active: bool) -> Role {
+    match (active, pane.is_remote()) {
+        (true, true) => Role::SshPaneBorder,
+        (true, false) => Role::Header,
+        (false, _) => Role::InactivePaneBorder,
+    }
+}
+
+fn pane_block(app: &App, pane: &Pane, active: bool, theme: &Theme) -> Block<'static> {
+    let border = theme.style(border_role(pane, active));
+    let block = Block::default()
+        .style(theme.style(if active {
+            Role::ActivePane
+        } else {
+            Role::Normal
+        }))
+        .borders(Borders::ALL)
+        .border_style(border);
+    if pane.is_remote() {
+        let key = app.shortcut(Action::ConnectSsh, "Alt+s");
+        block
+            .border_type(BorderType::Double)
+            .title_bottom(Line::styled(format!(" SSH · {key} Manage "), border))
+    } else {
+        block
+    }
 }
 
 fn render_summary(frame: &mut Frame, lines: Vec<Line<'static>>, inner: Rect) {

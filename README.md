@@ -4,8 +4,8 @@
 Browse in one or two panes, copy and move files, rename entries, filter and mark
 selections, and inspect file information without leaving the terminal.
 
-SSH/SFTP access, a file viewer and an editor are planned. Enter opens
-directories; it does not open or execute files.
+Browse remote directories over SSH/SFTP in a read-only pane. Enter opens
+directories. A file viewer and editor are planned.
 
 ## Installation
 
@@ -42,6 +42,29 @@ Press `?` or F1 for Help. In the file list, you can search Help; in a dialog,
 you see instructions for that dialog. Use F1 while editing a text field, where
 `?` stays part of the text.
 
+## Browse an SSH server
+
+Press Alt+s in a local pane and enter `user@host[:port]` in the SSH host field. TFM checks the server key against
+the default OpenSSH `known_hosts` files before sending credentials. For a new
+host, compare the SHA256 fingerprint with one from your administrator or another
+trusted source. Choose **Trust once** or **Trust and remember**. TFM refuses
+changed or revoked keys.
+
+On the Authentication row, use Left or Right to choose **SSH agent**,
+**Private key**, or **Password**. In Private key mode, press F4 to search
+`~/.ssh`, or enter a key path such as `~/.ssh/id_ed25519`. Enter the passphrase
+if the key is encrypted. Press F3 to search recent successful endpoints.
+The history keeps up to 24 entries with the username, host and port.
+
+Use Tab or Shift+Tab to move between fields and buttons. Press Enter to
+connect or activate the focused button. Press `?` for dialogue help, or F1
+while typing a key path or secret.
+
+The active pane opens the server's initial directory in read-only mode.
+Use Alt+s in an SSH pane to disconnect or connect to another host.
+Disconnecting returns that pane to its previous local directory.
+Press Esc to cancel a connection attempt.
+
 ## Keyboard shortcuts
 
 Customise these default shortcuts in `config.toml`. The tables show uppercase
@@ -59,6 +82,7 @@ Going up selects the directory you left; back and forward restore saved focus.
 | Enter / Backspace (or Alt+Up) | Enter a directory / go to its parent |
 | Alt+Left / Alt+Right | Go back / forward in directory history |
 | Alt+l | Open Go to directory |
+| Alt+s | Connect or disconnect SSH in the active pane |
 | Alt+p | Toggle one or two panes |
 | Tab / Shift+Tab | Switch active pane |
 | Ctrl+Left / Ctrl+Right | Adjust the pane split |
@@ -383,6 +407,7 @@ ignore = "dim" # "dim", "hide" or "off"
 mouse = true
 # path_hover = "#b4f5ff"
 # inactive_pane_border = "#767676"
+# ssh_pane_border = "#70e080" # Active SSH border, defaults to terminal bright green
 toast_placement = "bottom-right" # top-left, top-right, bottom-left, bottom-right
 toast_expiry_seconds = 5 # Range: 1–60
 

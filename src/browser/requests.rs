@@ -2,7 +2,20 @@
 use super::{App, Configuration, Controller, Instant, Pool, Request, RequestKind, io, ui};
 use crate::{clipboard::runtime::Runtime, operations::Queue};
 
-pub(super) fn initial_listings(app: &App, pool: &mut Pool) {
+pub(super) fn initialize(
+    controller: &mut Controller,
+    pool: &mut Pool,
+    config: &Configuration,
+    sftp: Option<crate::ssh::Session>,
+) {
+    config.load_ssh_history(controller);
+    if let Some(session) = sftp {
+        pool.install_ssh(1, session);
+    }
+    initial_listings(&controller.app, pool);
+}
+
+fn initial_listings(app: &App, pool: &mut Pool) {
     for (pane, state) in app
         .panes
         .iter()

@@ -187,6 +187,7 @@ const DEFAULT_BINDINGS: &[(&str, Action)] = &[
     ("Alt+PageUp", DiagnosticsUp),
     ("Alt+PageDown", DiagnosticsDown),
     ("Alt+p", TogglePanes),
+    ("Alt+s", ConnectSsh),
     ("Alt+m", Maximise),
     ("Tab", FocusPane),
     ("Shift+Tab", FocusPane),

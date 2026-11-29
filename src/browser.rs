@@ -4,6 +4,7 @@ mod operations;
 mod refresh;
 mod requests;
 mod sftp_preview;
+mod ssh;
 use crate::{
     app::{App, Request, RequestKind},
     color::Theme,
@@ -59,26 +60,20 @@ fn browse(
     app: App,
     settings: Settings,
     config: &mut Configuration,
-    sftp: Option<std::sync::Arc<crate::ssh::Session>>,
+    sftp: Option<crate::ssh::Session>,
 ) -> Result<(), String> {
     let bindings = Bindings::new(&settings.bindings)?;
     let mut controller = Controller::new(app, bindings, settings.clone());
     controller.check_compound_extensions(env!("CARGO_PKG_VERSION"))?;
     config.synchronize(&mut controller);
     let mut theme = Theme::for_stdout();
-    theme
-        .set_path_hover(settings.path_hover.as_deref())
-        .map_err(|e| e.to_string())?;
-    theme
-        .set_inactive_pane_border(settings.inactive_pane_border.as_deref())
-        .map_err(|e| e.to_string())?;
+    theme.apply_settings(&settings).map_err(|e| e.to_string())?;
     let mut pool = Pool::new(IgnoreContext::default()).map_err(|e| e.to_string())?;
     let mut jobs = crate::operations::Queue::new().map_err(|error| error.to_string())?;
-    if let Some(session) = sftp {
-        pool.attach_sftp(session);
-    }
-    requests::initial_listings(&controller.app, &mut pool);
-    run_terminal(&mut controller, &mut pool, &mut jobs, &theme, config)?;
+    requests::initialize(&mut controller, &mut pool, config, sftp);
+    let result = run_terminal(&mut controller, &mut pool, &mut jobs, &theme, config);
+    let closed = pool.shutdown_ssh().map_err(|error| error.to_string());
+    result.and(closed)?;
     save_state(controller)
 }
 
@@ -135,7 +130,7 @@ fn drive(
         dirty |= controller.app.notifications.advance(started.elapsed());
         dirty |= tick(&mut controller.app, renderer.geometry.footer.width);
         dirty |= ui::animate_preview(&mut controller.app, started.elapsed());
-        dirty |= collect(controller, pool);
+        dirty |= collect_io(controller, pool, config);
         dirty |= operations::collect(controller, jobs, pool);
         dirty |= watches.poll(&mut controller.app, pool, started.elapsed());
         dirty |= controller.reconcile_footer();
@@ -164,6 +159,10 @@ fn drive(
         }
     }
     clipboard::shutdown(controller, &mut clipboard)
+}
+
+fn collect_io(controller: &mut Controller, pool: &mut Pool, config: &Configuration) -> bool {
+    collect(controller, pool) | config.synchronize_ssh_history(controller)
 }
 
 fn schedule_metadata(

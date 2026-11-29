@@ -12,6 +12,10 @@ use std::time::Duration;
 pub struct Controller {
     pub path_base_request: Option<crate::path_copy::BaseRequest>,
     pub path_copy_request: Option<crate::path_copy::CopyRequest>,
+    pub(crate) ssh_history_update: Option<crate::ssh::endpoint::Endpoint>,
+    pub(crate) ssh_release: Option<usize>,
+    pub(crate) ssh_approval: Option<bool>,
+    pub(crate) ssh_request: Option<crate::ssh::dialog::Connect>,
     pub app: App,
     pub quit: bool,
     pub save_session: bool,
@@ -34,6 +38,10 @@ impl Controller {
         app.profile_names = preferences.profiles.keys().cloned().collect();
         Self {
             pattern_preferences: (preferences.pattern_mode, preferences.pattern_case_sensitive),
+            ssh_history_update: None,
+            ssh_release: None,
+            ssh_approval: None,
+            ssh_request: None,
             path_copy_request: None,
             path_base_request: None,
             app,
@@ -169,7 +177,7 @@ impl Controller {
             TogglePanes | Maximise | FocusPane | ToggleSidebar | Metadata | Help | FullPath => {
                 self.layout(action, geometry)
             }
-            _ => return false,
+            _ => return super::ssh::action(self, action),
         }
         true
     }
@@ -197,7 +205,7 @@ impl Controller {
             | FullPath | Zoxide | OppositeZoxide | ExitDirectory | Copy | Move | Mkdir
             | CreateFile | Trash | Delete | Rename | Attributes | Jobs | Notifications
             | DismissToast | DismissToasts | CopyQuick | MoveQuick | PathCopy | SortMenu
-            | GroupMenu | HiddenMenu | IgnoreMenu => {}
+            | GroupMenu | HiddenMenu | IgnoreMenu | ConnectSsh => {}
         }
         Vec::new()
     }

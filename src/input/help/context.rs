@@ -15,6 +15,7 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HelpTopic {
+    Ssh(SshHelpTopic),
     FullPath,
     PathCopy,
     Pattern,
@@ -26,6 +27,41 @@ pub enum HelpTopic {
     Metadata,
     Exit,
     Incident,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SshHelpTopic {
+    Connect,
+    Session,
+    Trust,
+    Keys,
+    Recent,
+}
+
+impl SshHelpTopic {
+    fn current(dialog: &crate::ssh::dialog::Dialog) -> Self {
+        if dialog.trust.is_some() {
+            Self::Trust
+        } else if dialog.recent.is_some() {
+            Self::Recent
+        } else if dialog.picker.is_some() {
+            Self::Keys
+        } else if dialog.session_menu {
+            Self::Session
+        } else {
+            Self::Connect
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Connect => "Connect to SSH Help",
+            Self::Session => "SSH connection Help",
+            Self::Trust => "SSH host verification Help",
+            Self::Keys => "SSH private key Help",
+            Self::Recent => "Recent SSH hosts Help",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,6 +89,9 @@ pub struct ContextHelp {
 
 impl HelpTopic {
     pub fn current(app: &App) -> Option<Self> {
+        if let Some(dialog) = &app.ssh_dialog {
+            return Some(Self::Ssh(SshHelpTopic::current(dialog)));
+        }
         if app.help || app.diagnostics {
             return None;
         }
@@ -107,17 +146,28 @@ impl HelpTopic {
     }
 
     pub fn title(self) -> &'static str {
+        if let Some(title) = self.dialog_title() {
+            return title;
+        }
         match self {
             Self::FullPath | Self::PathCopy => path_title(self),
             Self::View(view) => view.title(),
-            Self::Operation(operation) => operation_title(operation),
             Self::Pattern => "Pattern Help",
             Self::Policy(action) => super::policy_text::title(action),
             Self::Conflict => "Conflict Help",
             Self::Jobs => "Jobs Help",
             Self::Metadata => "Metadata Help",
-            Self::Exit => "Safe Exit Help",
-            Self::Incident => "Incident Help",
+            _ => unreachable!("dialog title already resolved"),
+        }
+    }
+
+    fn dialog_title(self) -> Option<&'static str> {
+        match self {
+            Self::Ssh(topic) => Some(topic.title()),
+            Self::Operation(operation) => Some(operation_title(operation)),
+            Self::Exit => Some("Safe Exit Help"),
+            Self::Incident => Some("Incident Help"),
+            _ => None,
         }
     }
 
@@ -198,6 +248,11 @@ fn question_key(key: KeyEvent) -> bool {
 
 fn editing(app: &App, topic: HelpTopic) -> bool {
     match topic {
+        HelpTopic::Ssh(SshHelpTopic::Connect) => app.ssh_dialog.as_ref().is_some_and(|dialog| {
+            use crate::ssh::dialog::Field;
+            matches!(dialog.focus, Field::Identity | Field::Secret)
+        }),
+        HelpTopic::Ssh(SshHelpTopic::Keys | SshHelpTopic::Recent) => true,
         HelpTopic::Pattern => app
             .pattern
             .as_ref()

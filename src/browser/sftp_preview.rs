@@ -1,13 +1,12 @@
 use crate::{settings::Configuration, ssh::Session, startup::Startup};
 use russh_sftp::{client::fs::ReadDir, protocol::SftpString};
-use std::sync::Arc;
 
 /// Open the browser on the current local directory and a live read-only SFTP pane.
 ///
 /// # Errors
 /// Reports local startup, terminal, or configuration errors.
 pub fn run_sftp_preview(
-    session: Arc<Session>,
+    session: Session,
     path: SftpString,
     entries: ReadDir,
 ) -> Result<(), String> {
@@ -20,6 +19,6 @@ pub fn run_sftp_preview(
     };
     let mut app = local.prepare(&settings)?;
     super::require_terminal()?;
-    app.install_sftp(path, entries);
+    app.install_sftp(1, path, entries);
     super::browse(app, settings, &mut config, Some(session))
 }

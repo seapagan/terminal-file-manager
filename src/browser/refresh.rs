@@ -23,7 +23,7 @@ pub(super) fn tick(app: &mut App, width: u16) -> bool {
 }
 
 pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
-    let mut changed = false;
+    let mut changed = super::ssh::collect(controller, pool);
     for _ in 0..6 {
         let Some(completion) = pool.next(Duration::ZERO) else {
             break;

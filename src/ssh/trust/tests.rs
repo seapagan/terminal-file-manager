@@ -1,0 +1,95 @@
+use super::*;
+use russh::keys::{PrivateKey, ssh_key::private::Ed25519Keypair};
+
+fn key(seed: u8) -> PublicKey {
+    PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]))
+        .public_key()
+        .clone()
+}
+
+fn owned_files(root: &Path) -> Files {
+    let user = root.join(".ssh/known_hosts");
+    Files {
+        paths: vec![user.clone(), root.join("global_known_hosts")],
+        user,
+    }
+}
+
+#[test]
+fn recognizes_an_openssh_hash_and_keeps_ports_separate() {
+    let line = "|1|O33ESRMWPVkMYIwJ1Uw+n877jTo=|nuuC5vEqXlEZ/8BXQR7m619W6Ak= ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILIG2T/B0l0gaqj3puu510tu9N1OkQ4znY3LYuEm5zCF";
+    assert!(
+        entry_for(line, &identity("EXAMPLE.COM", 22))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        entry_for(line, &identity("EXAMPLE.COM", 2222))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn uses_all_files_and_rejects_revocation_even_after_a_match() {
+    let root = tempfile::tempdir().unwrap();
+    let files = owned_files(root.path());
+    fs::create_dir(files.user.parent().unwrap()).unwrap();
+    let accepted = key(1);
+    let encoded = accepted.to_openssh().unwrap();
+    fs::write(
+        &files.user,
+        format!("*.example.com,!skip.example.com\t{encoded}"),
+    )
+    .unwrap();
+    assert_eq!(
+        files.load("test.example.com").unwrap().verify(&accepted),
+        Verdict::Known
+    );
+    assert_eq!(
+        files.load("skip.example.com").unwrap().verify(&accepted),
+        Verdict::Unknown
+    );
+    assert_eq!(
+        files.load("test.example.com").unwrap().verify(&key(2)),
+        Verdict::Changed
+    );
+    fs::write(
+        &files.paths[1],
+        format!("@revoked test.example.com {encoded}"),
+    )
+    .unwrap();
+    assert_eq!(
+        files.load("test.example.com").unwrap().verify(&accepted),
+        Verdict::Revoked
+    );
+}
+
+#[test]
+fn remembers_only_after_consent_without_overwriting_or_replacing_existing_trust() {
+    let root = tempfile::tempdir().unwrap();
+    let files = owned_files(root.path());
+    let accepted = key(1);
+    let host = "[test.example.com]:2222";
+    files.confirm(host, &accepted, false).unwrap();
+    assert!(!files.user.exists());
+    files.confirm(host, &accepted, true).unwrap();
+    assert_eq!(files.load(host).unwrap().verify(&accepted), Verdict::Known);
+    assert!(files.confirm(host, &key(2), true).is_err());
+    assert_eq!(files.load(host).unwrap().verify(&accepted), Verdict::Known);
+    assert!(!files.paths[1].exists());
+}
+
+#[test]
+fn appends_after_an_unterminated_line_and_refuses_shared_global_files() {
+    let root = tempfile::tempdir().unwrap();
+    let files = owned_files(root.path());
+    fs::create_dir(files.user.parent().unwrap()).unwrap();
+    fs::write(&files.user, "# existing comment").unwrap();
+    files.confirm("first.example.com", &key(1), true).unwrap();
+    let before = fs::read_to_string(&files.user).unwrap();
+    assert!(before.starts_with("# existing comment\nfirst.example.com "));
+    fs::hard_link(&files.user, &files.paths[1]).unwrap();
+    assert!(files.confirm("second.example.com", &key(2), true).is_err());
+    assert_eq!(fs::read_to_string(&files.paths[1]).unwrap(), before);
+}

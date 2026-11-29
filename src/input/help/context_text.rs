@@ -1,23 +1,33 @@
 //! Context prose identifies shortcut fragments before any theme or wrapping.
-use super::{HelpTopic, ViewHelpTopic};
+use super::{HelpTopic, ViewHelpTopic, context::SshHelpTopic};
 use crate::{app::App, input::Action, operations::Operation};
 
 use super::fragments::{HelpParagraph, paragraph};
 
 pub(super) fn text(topic: HelpTopic, app: &App) -> Vec<HelpParagraph> {
-    let (action, lines) = match topic {
+    match topic {
+        HelpTopic::Metadata => metadata(app),
+        HelpTopic::Policy(action) => policy(app, action),
+        _ => {
+            let (action, lines) = action_text(topic);
+            action_paragraphs(app, action, lines)
+        }
+    }
+}
+
+fn action_text(topic: HelpTopic) -> (Action, &'static [&'static str]) {
+    match topic {
+        HelpTopic::Ssh(topic) => (Action::ConnectSsh, ssh_text(topic)),
         HelpTopic::FullPath | HelpTopic::PathCopy => path_text(topic),
         HelpTopic::View(view) => view_text(view),
-        HelpTopic::Metadata => return metadata(app),
         HelpTopic::Pattern => (Action::PatternSelection, PATTERN),
-        HelpTopic::Policy(action) => return policy(app, action),
         HelpTopic::Conflict => (Action::Jobs, CONFLICT),
         HelpTopic::Jobs => (Action::Jobs, JOBS),
         HelpTopic::Exit => (Action::Quit, EXIT),
         HelpTopic::Incident => (Action::Quit, INCIDENT),
         HelpTopic::Operation(operation) => operation_text(operation),
-    };
-    action_paragraphs(app, action, lines)
+        HelpTopic::Metadata | HelpTopic::Policy(_) => unreachable!("dynamic help text"),
+    }
 }
 
 fn policy(app: &App, action: Action) -> Vec<HelpParagraph> {
@@ -75,6 +85,30 @@ fn operation_text(operation: Operation) -> (Action, &'static [&'static str]) {
         Operation::Trash => (Action::Trash, TRASH),
         Operation::Delete => (Action::Delete, DELETE),
         Operation::Permissions(_) | Operation::ReadOnly(_) => (Action::Attributes, ATTRIBUTES),
+    }
+}
+
+fn ssh_text(topic: SshHelpTopic) -> &'static [&'static str] {
+    match topic {
+        SshHelpTopic::Connect => &[
+            "Enter user@host[:port], or press `F3` to search recent successful endpoints. The history stores the host, port and username.",
+            "Use `Tab` / `Shift+Tab` to move between fields and buttons. Use `Left` / `Right` on Authentication. In Private key mode, `F4` searches ~/.ssh.",
+            "Press `Enter` to connect or activate the focused button. Press `Esc` to cancel. Use `F1` for Help while editing a key path or secret.",
+        ],
+        SshHelpTopic::Session => &[
+            "Use `Tab` / `Shift+Tab` or the arrow keys to choose a button. Press `Enter` to activate it.",
+            "Disconnect restores this pane's previous local directory. Connect to another host keeps this session until the new connection succeeds.",
+        ],
+        SshHelpTopic::Trust => &[
+            "Compare the SHA256 fingerprint with one from a trusted source before choosing Trust once or Trust and remember.",
+            "Use `Tab` / `Shift+Tab` to choose an action. Cancel leaves the pane and the trust files unchanged.",
+        ],
+        SshHelpTopic::Keys => &[
+            "Type part of a key name. Use `Up` / `Down` to choose a result, then press `Enter`. Press `Esc` to return to the connection form.",
+        ],
+        SshHelpTopic::Recent => &[
+            "Type part of a username, hostname or port. Use `Up` / `Down` to choose a result, then press `Enter` to fill the SSH host field.",
+        ],
     }
 }
 
