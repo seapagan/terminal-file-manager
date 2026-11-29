@@ -64,7 +64,8 @@ The active pane opens the server's initial directory in read-only mode.
 Click a path segment to open that directory. Click the ellipsis or press Alt+l
 to choose an ancestor from the full path. You can mark entries, inspect
 listing metadata and copy paths from the SSH pane.
-You can also type a literal alias from your OpenSSH client config. TFM reads
+Press F3 to search OpenSSH aliases and recent manual connections. You can
+also type an alias directly. TFM reads
 `~/.ssh/config` and the platform's system SSH config, including matching
 `Include` files. It uses the resolved host, port and user, tries configured
 identity files before the agent, and honours `HostKeyAlias`,

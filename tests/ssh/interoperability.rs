@@ -292,7 +292,7 @@ fn hashed_and_changed_browsing(
     let steps = [
         ("local-marker", "\x1bs"),
         ("Authentication", "\x1bOR"),
-        ("Recent SSH hosts", recent.as_str()),
+        ("SSH hosts", recent.as_str()),
         (endpoint, "\t\x1b[C\x1bOS"),
         ("Search:", search),
         ("suite/", "\t\x1bs"),

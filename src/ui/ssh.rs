@@ -24,7 +24,7 @@ pub(crate) enum Intent {
     Disconnect,
     Cancel,
     Browse,
-    Recent,
+    Hosts,
     Pick(usize),
     Trust(bool),
 }
@@ -94,8 +94,8 @@ fn action_group(dialog: &Dialog) -> (&'static str, Vec<Action<Intent>>, Option<u
             Some(dialog.choice),
         );
     }
-    if dialog.recent.is_some() {
-        return ("Recent SSH hosts", vec![cancel], None);
+    if dialog.hosts.is_some() {
+        return ("SSH hosts", vec![cancel], None);
     }
     if dialog.picker.is_some() {
         return ("Choose a private key", vec![cancel], None);
@@ -122,11 +122,7 @@ fn form_actions(
     connect.enabled = !dialog.connecting;
     let mut actions = vec![connect];
     if !dialog.connecting {
-        actions.push(Action::custom(
-            "F3 Recent hosts",
-            Intent::Recent,
-            KeyCode::F(3),
-        ));
+        actions.push(Action::custom("F3 Hosts", Intent::Hosts, KeyCode::F(3)));
     }
     if !dialog.connecting && matches!(dialog.method, Method::Key) {
         actions.push(Action::custom(
@@ -149,7 +145,7 @@ fn form_actions(
 }
 
 fn search_field(dialog: &Dialog) -> Option<Row<Field>> {
-    if let Some(search) = &dialog.recent {
+    if let Some(search) = &dialog.hosts {
         return Some(query_row(search));
     }
     match &dialog.picker {
@@ -166,8 +162,8 @@ fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
     if let Some(trust) = &dialog.trust {
         return trust_rows(trust, width);
     }
-    if let Some(search) = &dialog.recent {
-        return result_rows(search, "No matching recent hosts.", width);
+    if let Some(search) = &dialog.hosts {
+        return result_rows(search, "No matching SSH hosts.", width);
     }
     if let Some(picker) = &dialog.picker {
         return picker_rows(picker, width);
@@ -267,7 +263,7 @@ fn start(dialog: &Dialog, shell: &modal::Layout<Intent>, rows: &[Row<Field>]) ->
     let focused = match &dialog.picker {
         Some(Picker::Search(search)) => Field::Result(search.selected),
         _ => dialog
-            .recent
+            .hosts
             .as_ref()
             .map_or(dialog.focus, |search| Field::Result(search.selected)),
     };

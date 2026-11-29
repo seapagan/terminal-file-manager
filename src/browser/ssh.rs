@@ -1,7 +1,10 @@
 use super::{Controller, Pool};
 use crate::{
     notifications::Severity,
-    ssh::{dialog::Search, key_picker::Picker},
+    ssh::{
+        dialog::{Host, Search},
+        key_picker::Picker,
+    },
 };
 
 pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
@@ -12,7 +15,7 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
     };
     if !dialog.connecting {
         pool.cancel_ssh();
-        return collect_picker(controller, pool) | changed;
+        return collect_hosts(controller, pool) | collect_picker(controller, pool) | changed;
     }
     if let Some(request) = controller.ssh_request.take() {
         pool.connect_ssh(request);
@@ -52,6 +55,30 @@ fn collect_disconnect(controller: &mut Controller, pool: &mut Pool) -> bool {
         changed = true;
     }
     changed
+}
+
+fn collect_hosts(controller: &mut Controller, pool: &mut Pool) -> bool {
+    let dialog = controller.app.ssh_dialog.as_mut().expect("SSH dialogue");
+    let Some(search) = &mut dialog.hosts else {
+        return false;
+    };
+    if std::mem::take(&mut dialog.discover_hosts) {
+        pool.scan_ssh_hosts();
+    }
+    let Some(result) = pool.ssh_hosts() else {
+        return false;
+    };
+    match result {
+        Ok(aliases) => search.extend(aliases.into_iter().map(Host::OpenSsh), Host::label),
+        Err(error) => controller.app.notify(
+            Severity::Error,
+            format!(
+                "Could not discover OpenSSH hosts: {}",
+                crate::ui::clean(&error.to_string())
+            ),
+        ),
+    }
+    true
 }
 
 fn collect_picker(controller: &mut Controller, pool: &mut Pool) -> bool {

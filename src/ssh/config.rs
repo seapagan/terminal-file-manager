@@ -47,7 +47,6 @@ impl Config {
         Ok(reader)
     }
 
-    #[cfg(test)]
     pub(crate) fn aliases(&self) -> io::Result<Vec<String>> {
         Ok(self.read(None)?.aliases.into_iter().collect())
     }

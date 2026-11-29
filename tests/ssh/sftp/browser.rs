@@ -58,6 +58,22 @@ impl Home {
     }
 }
 
+#[test]
+fn broken_openssh_discovery_leaves_recent_hosts_selectable() {
+    let home = Home::new(2222);
+    fs::write(home.root.path().join(".ssh/config"), "Include config\n").unwrap();
+    fs::create_dir_all(home.history().parent().unwrap()).unwrap();
+    fs::write(home.history(), format!("{}\n", home.endpoint)).unwrap();
+    let transcript = home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("Could not discover OpenSSH hosts", "127.0.0.1\r"),
+        (&home.endpoint, "\x1b"),
+        ("local-marker", "q"),
+    ]);
+    assert!(transcript.contains("SSH hosts"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openssh_alias_uses_an_included_identity_and_its_own_known_hosts() {
     let (events, _received) = mpsc::unbounded_channel();
@@ -82,8 +98,13 @@ async fn openssh_alias_uses_an_included_identity_and_its_own_known_hosts() {
     assert!(remembered.trim().starts_with("lab-key ssh-ed25519 "));
     assert!(!home.known_hosts().exists());
     assert!(!home.history().exists());
-    let mut again = steps.to_vec();
-    again.push(("SSH read-only", "q"));
+    let again = [
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("lab · OpenSSH", "lb\r"),
+        ("Authentication", "\r"),
+        ("SSH read-only", "q"),
+    ];
     assert!(!home.run(&again).contains("Verify SSH host"));
     peer.server_finished().await.unwrap();
 }
@@ -133,7 +154,7 @@ fn assert_hashed_reconnect(home: &Home) {
     let steps = [
         ("local-marker", "\x1bs"),
         ("Authentication", "\x1bOR"),
-        ("Recent SSH hosts", "127.0.0.1\r"),
+        ("SSH hosts", "127.0.0.1\r"),
         (&home.endpoint, "\t\x1b[C\x1bOS"),
         ("Search:", "fixture\r\r"),
         ("SSH read-only", "ys"),

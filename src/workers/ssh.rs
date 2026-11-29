@@ -58,6 +58,27 @@ impl Pool {
         }
     }
 
+    pub(crate) fn scan_ssh_hosts(&mut self) {
+        let runtime = self.runtime.as_ref().expect("live runtime");
+        self.ssh_hosts =
+            Some(runtime.spawn_blocking(|| config::Config::local(&key_picker::home()?)?.aliases()));
+    }
+
+    pub(crate) fn ssh_hosts(&mut self) -> Option<io::Result<Vec<String>>> {
+        if !self.ssh_hosts.as_ref()?.is_finished() {
+            return None;
+        }
+        let finished = self.ssh_hosts.take().expect("finished host scan");
+        Some(
+            self.runtime
+                .as_ref()
+                .expect("live runtime")
+                .block_on(finished)
+                .map_err(io::Error::other)
+                .and_then(|result| result),
+        )
+    }
+
     pub(crate) fn scan_ssh_keys(&mut self) {
         self.ssh_keys = Some(
             self.runtime

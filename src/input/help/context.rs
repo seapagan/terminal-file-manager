@@ -35,15 +35,15 @@ pub enum SshHelpTopic {
     Session,
     Trust,
     Keys,
-    Recent,
+    Hosts,
 }
 
 impl SshHelpTopic {
     fn current(dialog: &crate::ssh::dialog::Dialog) -> Self {
         if dialog.trust.is_some() {
             Self::Trust
-        } else if dialog.recent.is_some() {
-            Self::Recent
+        } else if dialog.hosts.is_some() {
+            Self::Hosts
         } else if dialog.picker.is_some() {
             Self::Keys
         } else if dialog.session_menu {
@@ -59,7 +59,7 @@ impl SshHelpTopic {
             Self::Session => "SSH connection Help",
             Self::Trust => "SSH host verification Help",
             Self::Keys => "SSH private key Help",
-            Self::Recent => "Recent SSH hosts Help",
+            Self::Hosts => "SSH hosts Help",
         }
     }
 }
@@ -252,7 +252,7 @@ fn editing(app: &App, topic: HelpTopic) -> bool {
             use crate::ssh::dialog::Field;
             matches!(dialog.focus, Field::Identity | Field::Secret)
         }),
-        HelpTopic::Ssh(SshHelpTopic::Keys | SshHelpTopic::Recent) => true,
+        HelpTopic::Ssh(SshHelpTopic::Keys | SshHelpTopic::Hosts) => true,
         HelpTopic::Pattern => app
             .pattern
             .as_ref()

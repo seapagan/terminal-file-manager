@@ -47,7 +47,8 @@ pub(crate) struct Dialog {
     pub pane: usize,
     pub session_menu: bool,
     pub connected: Option<Endpoint>,
-    pub recent: Option<Search<Endpoint>>,
+    pub hosts: Option<Search<Host>>,
+    pub discover_hosts: bool,
     pub focus: Field,
     pub method: Method,
     pub endpoint: String,
@@ -60,6 +61,21 @@ pub(crate) struct Dialog {
     picked: Option<PathBuf>,
     pub error: Option<&'static str>,
     pub connecting: bool,
+}
+
+#[derive(Clone)]
+pub(crate) enum Host {
+    OpenSsh(String),
+    Recent(Endpoint),
+}
+
+impl Host {
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::OpenSsh(alias) => format!("{alias} · OpenSSH"),
+            Self::Recent(endpoint) => format!("{endpoint} · Recent"),
+        }
+    }
 }
 
 pub(crate) struct Challenge {
@@ -149,13 +165,18 @@ impl Dialog {
         self.picker = None;
     }
 
-    pub fn pick_endpoint(&mut self, endpoint: Endpoint) {
-        if Endpoint::parse(&self.endpoint).as_ref() != Some(&endpoint) {
+    pub fn pick_host(&mut self, host: Host) {
+        let endpoint = match host {
+            Host::OpenSsh(alias) => alias,
+            Host::Recent(endpoint) => endpoint.to_string(),
+        };
+        if self.endpoint != endpoint {
             self.secret.clear();
+            self.editors[0] = Editor::default();
         }
-        self.endpoint = endpoint.to_string();
+        self.endpoint = endpoint;
         self.focus = Field::Endpoint;
-        self.recent = None;
+        self.hosts = None;
     }
 
     pub fn field_edited(&mut self, edit: crate::editor::Edit) {
@@ -207,7 +228,7 @@ mod tests {
             ..Default::default()
         };
         dialog.append_secret("first-host-password", 40);
-        dialog.pick_endpoint(Endpoint::parse("user@second").unwrap());
+        dialog.pick_host(Host::Recent(Endpoint::parse("user@second").unwrap()));
         assert_eq!(dialog.endpoint, "user@second:22");
         assert!(dialog.secret_text().is_empty());
         assert_eq!(dialog.focus, Field::Endpoint);

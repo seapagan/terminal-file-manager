@@ -115,6 +115,7 @@ pub struct Pool {
     owns_sftp: [bool; PANE_COUNT],
     retiring_ssh: tokio::task::JoinSet<io::Result<()>>,
     ssh_attempt: Option<ssh::Attempt>,
+    ssh_hosts: Option<tokio::task::JoinHandle<io::Result<Vec<String>>>>,
     ssh_keys: Option<tokio::task::JoinHandle<io::Result<Vec<PathBuf>>>>,
     #[cfg(test)]
     pub(crate) before_execute: Option<BeforeExecute>,
@@ -146,6 +147,7 @@ impl Pool {
             owns_sftp: [false; PANE_COUNT],
             retiring_ssh: tokio::task::JoinSet::new(),
             ssh_attempt: None,
+            ssh_hosts: None,
             ssh_keys: None,
             #[cfg(test)]
             before_execute: None,

@@ -106,8 +106,8 @@ fn ssh_text(topic: SshHelpTopic) -> &'static [&'static str] {
         SshHelpTopic::Keys => &[
             "Type part of a key name. Use `Up` / `Down` to choose a result, then press `Enter`. Press `Esc` to return to the connection form.",
         ],
-        SshHelpTopic::Recent => &[
-            "Type part of a username, hostname or port. Use `Up` / `Down` to choose a result, then press `Enter` to fill the SSH host field.",
+        SshHelpTopic::Hosts => &[
+            "Search OpenSSH aliases and recent manual endpoints. Use `Up` / `Down` to choose a result, then press `Enter` to fill the SSH host field.",
         ],
     }
 }
