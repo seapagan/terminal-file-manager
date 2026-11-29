@@ -93,3 +93,17 @@ fn appends_after_an_unterminated_line_and_refuses_shared_global_files() {
     assert!(files.confirm("second.example.com", &key(2), true).is_err());
     assert_eq!(fs::read_to_string(&files.paths[1]).unwrap(), before);
 }
+
+#[test]
+fn malformed_matching_key_is_reported_and_never_treated_as_unknown() {
+    let root = tempfile::tempdir().unwrap();
+    let files = owned_files(root.path());
+    fs::create_dir(files.user.parent().unwrap()).unwrap();
+    let contents = "# comment\ntest.example.com ssh-ed25519 not-a-key\n";
+    fs::write(&files.user, contents).unwrap();
+    let error = files
+        .confirm("test.example.com", &key(1), true)
+        .unwrap_err();
+    assert!(error.to_string().contains("line 2: invalid host key entry"));
+    assert_eq!(fs::read_to_string(&files.user).unwrap(), contents);
+}

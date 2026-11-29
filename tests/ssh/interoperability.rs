@@ -10,7 +10,7 @@ use russh_sftp::{client::fs::ReadDir, protocol::FileType};
 use terminal_file_manager::ssh::{Credentials, Session};
 
 #[path = "../terminal_driver.rs"]
-mod terminal_driver;
+pub(super) mod terminal_driver;
 
 struct Fixture {
     root: PathBuf,
@@ -356,7 +356,7 @@ fn picker_search(fixture: &Fixture, home: &Path) -> &'static str {
     }
 }
 
-fn write_hashed_host(path: &Path, identity: &str, key: &PublicKey) {
+pub(super) fn write_hashed_host(path: &Path, identity: &str, key: &PublicKey) {
     use russh::keys::ssh_key::encoding::base64::{Base64, Encoding};
     let salt = [7; 20];
     let hmac = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &salt);
@@ -373,10 +373,8 @@ fn write_hashed_host(path: &Path, identity: &str, key: &PublicKey) {
     .unwrap();
 }
 
-fn browsing_command(home: &Path) -> CommandBuilder {
-    let program =
-        env::var_os("TFM_SSH_INTEROP_CLIENT").unwrap_or_else(|| env!("CARGO_BIN_EXE_tfm").into());
-    let mut command = CommandBuilder::new(program);
+pub(super) fn browsing_command(home: &Path) -> CommandBuilder {
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_tfm"));
     command.cwd(home);
     command.arg(home);
     command.arg(home.join("other"));
@@ -396,6 +394,9 @@ fn browsing_command(home: &Path) -> CommandBuilder {
 }
 
 fn drive_browsing(mut command: CommandBuilder, steps: &[(&str, &str)]) -> String {
+    if let Some(program) = env::var_os("TFM_SSH_INTEROP_CLIENT") {
+        command.get_argv_mut()[0] = program;
+    }
     if cfg!(windows) {
         let probe = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/ssh/verify-console-restoration.ps1");

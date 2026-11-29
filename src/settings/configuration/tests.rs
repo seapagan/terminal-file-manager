@@ -11,6 +11,32 @@ fn controller(settings: Settings) -> Controller {
 }
 
 #[test]
+fn unreadable_ssh_history_is_reported_without_replacing_it_or_retrying() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("ssh-history");
+    std::fs::create_dir(&path).unwrap();
+    let conf = Configuration::load(Some(root.path().join("config.toml"))).unwrap();
+    let mut c = controller(conf.preferences());
+    conf.load_ssh_history(&mut c);
+    assert!(c.app.ssh_history.entries().is_empty());
+    assert!(
+        c.app.notifications.history[0]
+            .text
+            .contains("read recent SSH hosts")
+    );
+    c.ssh_history_update = crate::ssh::endpoint::Endpoint::parse("user@host");
+    assert!(conf.synchronize_ssh_history(&mut c));
+    assert!(!conf.synchronize_ssh_history(&mut c));
+    assert!(
+        c.app.notifications.history[1]
+            .text
+            .contains("save recent SSH hosts")
+    );
+    assert!(path.is_dir());
+    assert_eq!(std::fs::read_dir(path).unwrap().count(), 0);
+}
+
+#[test]
 fn completed_no_popup_checks_create_config_and_preserve_omitted_replacement() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("nested/config.toml");

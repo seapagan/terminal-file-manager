@@ -1,0 +1,281 @@
+//! Exercise the instrumented application against the owned loopback SSH fixture.
+use super::{Event, LIMIT, PASSWORD, Peer, Subsystem, expect_event};
+use crate::{
+    USER, fixture_key,
+    interoperability::{browsing_command, terminal_driver, write_hashed_host},
+};
+use portable_pty::CommandBuilder;
+use russh::keys::ssh_key::LineEnding;
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+use tokio::sync::{mpsc, oneshot};
+
+struct Home {
+    root: TempDir,
+    endpoint: String,
+}
+
+impl Home {
+    fn new(port: u16) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        for path in ["other", ".ssh"] {
+            fs::create_dir(root.path().join(path)).unwrap();
+        }
+        fs::write(root.path().join("local-marker"), "").unwrap();
+        fs::write(root.path().join("other/other-local"), "").unwrap();
+        fixture_key(2)
+            .write_openssh_file(root.path().join(".ssh/fixture-identity"), LineEnding::LF)
+            .unwrap();
+        Self {
+            root,
+            endpoint: format!("{USER}@127.0.0.1:{port}"),
+        }
+    }
+
+    fn command(&self) -> CommandBuilder {
+        let mut command = browsing_command(self.root.path());
+        command.env("ProgramData", self.root.path().join("data"));
+        command
+    }
+
+    fn run(&self, steps: &[(&str, &str)]) -> String {
+        terminal_driver::drive(self.command(), steps, false)
+    }
+
+    fn password(&self) -> String {
+        format!("{}\t\x1b[D\t{PASSWORD}\r", self.endpoint)
+    }
+
+    fn history(&self) -> std::path::PathBuf {
+        self.root.path().join("config/tfm/ssh-history")
+    }
+
+    fn known_hosts(&self) -> std::path::PathBuf {
+        self.root.path().join(".ssh/known_hosts")
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_use_approval_persists_trust_and_history_for_a_verified_reconnect() {
+    let (events, mut received) = mpsc::unbounded_channel();
+    let listings = || Subsystem {
+        events: Some(events.clone()),
+        ..Subsystem::default()
+    };
+    let peer = Peer::start_sequence([Subsystem::default(), listings(), listings()]).await;
+    let home = Home::new(peer.port);
+    let transcript = home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", &home.password()),
+        ("Verify SSH host", "\x1b[D\r"),
+        ("SSH read-only", "\x1bs"),
+        ("Connected to", "\t\t\r"),
+        ("Returned to the local directory", "q"),
+    ]);
+    assert!(transcript.contains("other-local"));
+    expect_event(&mut received, Event::HandleClosed).await;
+    assert_eq!(
+        fs::read_to_string(home.history()).unwrap(),
+        format!("{}\n", home.endpoint)
+    );
+    let identity = format!("[127.0.0.1]:{}", peer.port);
+    let remembered = fs::read_to_string(home.known_hosts()).unwrap();
+    let (host, key) = remembered.trim().split_once(' ').unwrap();
+    assert_eq!(host, identity);
+    assert_eq!(
+        russh::keys::PublicKey::from_openssh(key)
+            .unwrap()
+            .key_data(),
+        peer.host_key.key_data(),
+    );
+    write_hashed_host(&home.known_hosts(), &identity, &peer.host_key);
+    assert_hashed_reconnect(&home);
+    peer.server_finished().await.unwrap();
+}
+
+fn assert_hashed_reconnect(home: &Home) {
+    let transcript = home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("Recent SSH hosts", "127.0.0.1\r"),
+        (&home.endpoint, "\t\x1b[C\x1bOS"),
+        ("Search:", "fixture\r\r"),
+        ("SSH read-only", "q"),
+    ]);
+    assert!(!transcript.contains("Verify SSH host"));
+    assert_eq!(
+        fs::read_to_string(home.history()).unwrap(),
+        format!("{}\n", home.endpoint)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_first_use_challenge_sends_no_credentials_and_writes_no_trust() {
+    let peer = Peer::start().await;
+    let home = Home::new(peer.port);
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", &home.password()),
+        ("Verify SSH host", "\rq"),
+    ]);
+    assert_eq!(peer.attempts.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(!home.history().exists());
+    assert!(!home.known_hosts().exists());
+    let _ = peer.server_finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_first_listing_keeps_local_panes_and_does_not_record_the_endpoint() {
+    let peer = Peer::start_sequence([Subsystem::default(), Subsystem::default()]).await;
+    let home = Home::new(peer.port);
+    let transcript = home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", &home.password()),
+        // Select Trust once from the initial Cancel focus.
+        ("Verify SSH host", "\t\r"),
+        ("SFTP subsystem", "\t\t\t\rq"),
+    ]);
+    assert!(!transcript.contains("SSH read-only"));
+    assert!(transcript.contains("other-local"));
+    assert!(!home.history().exists());
+    assert!(!home.known_hosts().exists());
+    peer.server_finished().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_stalled_first_listing_closes_ssh_without_installing_the_pane() {
+    let (events, mut received) = mpsc::unbounded_channel();
+    let (release, gate) = oneshot::channel();
+    let peer = Peer::start_with(Subsystem {
+        events: Some(events),
+        list_gates: [gate].into(),
+        ..Subsystem::default()
+    })
+    .await;
+    let home = Home::new(peer.port);
+    write_hashed_host(
+        &home.known_hosts(),
+        &format!("[127.0.0.1]:{}", peer.port),
+        &peer.host_key,
+    );
+    abort_pending_dialogue(&home, &mut received);
+    peer.server_finished().await.unwrap();
+    drop(release);
+    assert!(!home.history().exists());
+}
+
+fn abort_pending_dialogue(home: &Home, received: &mut mpsc::UnboundedReceiver<Event>) {
+    let mut tty = terminal_driver::Session::open(home.command()).unwrap();
+    let mut script = tty.script();
+    let deadline = Instant::now() + LIMIT;
+    let mut transcript = Vec::new();
+    let password = home.password();
+    let steps = [
+        ("local-marker", "\x1bs"),
+        ("Authentication", password.as_str()),
+    ];
+    loop {
+        match received.try_recv() {
+            Ok(Event::ListingBlocked) => break,
+            Err(mpsc::error::TryRecvError::Empty) => {}
+            other => panic!("expected the listing to block, got {other:?}"),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "server never received the first listing"
+        );
+        assert!(
+            !tty.read_step(
+                Duration::from_millis(20),
+                &mut script,
+                &steps,
+                &mut transcript,
+                false
+            )
+            .unwrap()
+        );
+    }
+    let writer = tty.writer.as_mut().unwrap();
+    writer.write_all(b"\t\rq").unwrap();
+    writer.flush().unwrap();
+    tty.drive(&[], deadline, &mut transcript, false).unwrap();
+    assert!(!String::from_utf8_lossy(&transcript).contains("SSH read-only"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn known_hosts_refusals_stop_the_browser_before_password_authentication() {
+    for (marker, seed, reason) in [
+        ("@revoked ", 1, "SSH host key is revoked"),
+        (
+            "@cert-authority ",
+            1,
+            "SSH host certificate trust is unsupported",
+        ),
+        ("", 3, "SSH host key changed"),
+    ] {
+        assert_host_refusal(marker, seed, reason).await;
+    }
+}
+
+async fn assert_host_refusal(marker: &str, seed: u8, reason: &str) {
+    let peer = Peer::start().await;
+    let home = Home::new(peer.port);
+    fs::write(
+        home.known_hosts(),
+        format!(
+            "{marker}[127.0.0.1]:{} {}\n",
+            peer.port,
+            fixture_key(seed).public_key().to_openssh().unwrap()
+        ),
+    )
+    .unwrap();
+    let transcript = home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", &home.password()),
+        (reason, "\t\t\t\rq"),
+    ]);
+    assert!(!transcript.contains("Verify SSH host"));
+    assert!(!home.history().exists());
+    assert_eq!(peer.attempts.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let _ = peer.server_finished().await;
+}
+
+#[test]
+fn key_picker_reports_an_unreadable_directory_and_leaves_the_form_usable() {
+    let home = Home::new(22);
+    let ssh = home.root.path().join(".ssh");
+    fs::rename(&ssh, ssh.with_extension("old")).unwrap();
+    fs::write(&ssh, "preserve this file").unwrap();
+    let error = fs::read_dir(&ssh).unwrap_err().to_string();
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\t\x1b[C\x1bOS"),
+        (&error, "\t\t\t\t\t\t\rq"),
+    ]);
+    assert_eq!(fs::read_to_string(&ssh).unwrap(), "preserve this file");
+    assert!(!home.history().exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_private_key_is_reported_after_host_verification_without_recording_history() {
+    let peer = Peer::start().await;
+    let home = Home::new(peer.port);
+    write_hashed_host(
+        &home.known_hosts(),
+        &format!("[127.0.0.1]:{}", peer.port),
+        &peer.host_key,
+    );
+    let form = format!("{}\t\x1b[C\t~/.ssh/missing\r", home.endpoint);
+    let transcript = home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", &form),
+        ("Could not load SSH private key", "\t\t\t\t\t\rq"),
+    ]);
+    assert!(!transcript.contains("Verify SSH host"));
+    assert!(!transcript.contains("SSH read-only"));
+    assert!(!home.history().exists());
+    let _ = peer.server_finished().await;
+}

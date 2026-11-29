@@ -101,6 +101,10 @@ impl Peer {
     }
 
     async fn start_with(sftp: sftp::Subsystem) -> Self {
+        Self::start_sequence([sftp]).await
+    }
+
+    async fn start_sequence<const N: usize>(subsystems: [sftp::Subsystem; N]) -> Self {
         let key = fixture_key(1);
         let host_key = key.public_key().clone();
         let config = Arc::new(server::Config {
@@ -112,14 +116,22 @@ impl Peer {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let attempts = Arc::new(AtomicUsize::new(0));
-        let handler = Server {
-            attempts: attempts.clone(),
-            client_key: fixture_key(2).public_key().clone(),
-            sftp,
-        };
+        let counter = attempts.clone();
         let task = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            server::run_stream(config, socket, handler).await?.await
+            let mut result = Ok(());
+            for sftp in subsystems {
+                let (socket, _) = listener.accept().await.unwrap();
+                let handler = Server {
+                    attempts: counter.clone(),
+                    client_key: fixture_key(2).public_key().clone(),
+                    sftp,
+                };
+                result = match server::run_stream(config.clone(), socket, handler).await {
+                    Ok(session) => session.await,
+                    Err(error) => Err(error),
+                };
+            }
+            result
         });
         Self {
             port,
@@ -294,21 +306,34 @@ mod agent {
     async fn agent_child() {
         let socket = env::var_os(OWNED_SOCKET).expect("run the SSH agent regression parent");
         assert_eq!(env::var_os("SSH_AUTH_SOCK").as_ref(), Some(&socket));
-        timeout(LIMIT, load_fixture_key(Path::new(&socket)))
+        let mut agent = timeout(LIMIT, open_fixture_agent(Path::new(&socket)))
             .await
-            .expect("fixture agent did not become ready and accept the test key")
+            .expect("fixture agent did not become ready")
             .unwrap();
 
+        assert_agent_error("no plain public keys").await;
+        agent.add_identity(&fixture_key(3), &[]).await.unwrap();
+        assert_agent_error("rejected").await;
+        agent.add_identity(&fixture_key(2), &[]).await.unwrap();
         let peer = Peer::start().await;
         let session = peer.connect(Credentials::Agent).await.unwrap();
         session.disconnect().await.unwrap();
         peer.server_finished().await.unwrap();
     }
 
-    async fn load_fixture_key(path: &Path) -> Result<(), russh::keys::Error> {
+    async fn assert_agent_error(expected: &str) {
+        let peer = Peer::start().await;
+        let error = peer.connect(Credentials::Agent).await.err().unwrap();
+        assert!(error.to_string().contains(expected), "{error}");
+        let _ = peer.server_finished().await;
+    }
+
+    async fn open_fixture_agent(
+        path: &Path,
+    ) -> Result<AgentClient<tokio::net::UnixStream>, russh::keys::Error> {
         loop {
             match AgentClient::connect_uds(path).await {
-                Ok(mut agent) => return agent.add_identity(&fixture_key(2), &[]).await,
+                Ok(agent) => return Ok(agent),
                 Err(russh::keys::Error::IO(error))
                     if matches!(
                         error.kind(),

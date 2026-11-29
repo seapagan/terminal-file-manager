@@ -18,6 +18,9 @@ use tokio::{
 
 use super::{Credentials, LIMIT, PASSWORD, Peer, timeout};
 
+#[path = "sftp/browser.rs"]
+mod browser;
+
 const HOME: &[u8] = b"/home/user-\xff";
 const HANDLE: &[u8] = b"\xff-dir";
 
