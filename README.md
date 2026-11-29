@@ -315,19 +315,21 @@ TFM copies plain, unquoted text, with one line per marked entry.
 
 Full path copies the plain absolute path in either pane. In an SSH pane,
 choose `u` SFTP URL to include the username, host and port, or to copy a path
-whose bytes cannot be represented as plain text. Relative paths and base-folder
-controls apply to local panes.
+whose bytes cannot be represented as plain text.
 
 While you choose, marked and highlighted entries keep their normal colours.
 Other entries and browser controls in both panes use muted grey, or faint text
 without colour. After choosing Marked or Highlighted, only that source stays
 fully styled. Finishing or cancelling restores the browser.
 
-The base folder for relative paths stays the same as you browse. It starts at
-the first directory argument or the folder you launched TFM from. At **From**,
-use `s` to set the base to this pane's folder, or `Shift+s` for the other pane's
-folder in two-pane mode. These choices change the base without copying. Wait
-for confirmation before using the new base.
+The base folder for relative paths stays the same as you browse. The local base
+starts at the first directory argument or the folder you launched TFM from.
+Each SSH pane starts with its initial remote directory as its base and keeps it
+until disconnect or replacement. At **From**, use `s` to set the base to this
+pane's folder, or `Shift+s` for the other pane's folder in two-pane mode.
+SSH panes can use **Other base** when both connections use the same endpoint,
+verified host key and authentication identity. Wait for confirmation before
+copying relative paths from the new base.
 
 TFM must be able to access the base folder, including after restoring a
 session. If it cannot, it leaves the base and clipboard unchanged. Choose

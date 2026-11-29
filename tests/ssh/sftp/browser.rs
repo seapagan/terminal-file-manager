@@ -97,16 +97,23 @@ async fn first_use_approval_persists_trust_and_history_for_a_verified_reconnect(
 }
 
 fn assert_hashed_reconnect(home: &Home) {
-    let transcript = home.run(&[
+    let mut command = home.command();
+    command.env("SSH_CONNECTION", "fixture");
+    command.env_remove("STY");
+    let steps = [
         ("local-marker", "\x1bs"),
         ("Authentication", "\x1bOR"),
         ("Recent SSH hosts", "127.0.0.1\r"),
         (&home.endpoint, "\t\x1b[C\x1bOS"),
         ("Search:", "fixture\r\r"),
-        ("SSH read-only", "\x1bl"),
+        ("SSH read-only", "ys"),
+        ("Relative-path base set", "\x1bl"),
         ("Go to directory", "\x1b[H\r"),
-        ("root-marker", "q"),
-    ]);
+        ("root-marker", "\x1b[Byhr"),
+        ("Sent 1 relative path via OSC 52", "q"),
+    ];
+    let transcript = terminal_driver::drive(command, &steps, false);
+    assert!(transcript.contains("\x1b]52;c;Li4vLi4vcm9vdC1tYXJrZXI=\x1b\\"));
     assert!(!transcript.contains("Verify SSH host"));
     assert_eq!(
         fs::read_to_string(home.history()).unwrap(),

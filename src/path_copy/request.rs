@@ -1,9 +1,6 @@
 //! Frozen work queued by input handling; native I/O and text generation belong to workers.
 use super::{Directory, Entry, Format, Snapshot, Source, SourceIdentity, paths};
-use crate::{
-    app::{App, NavigationTarget},
-    ssh::endpoint::Endpoint,
-};
+use crate::app::{App, NavigationTarget};
 use russh_sftp::protocol::SftpString;
 use std::path::{Path, PathBuf};
 
@@ -17,6 +14,7 @@ pub struct CopyRequest {
 enum Work {
     Native(Box<Native>),
     Sftp {
+        pane: usize,
         values: Vec<SftpString>,
         format: paths::RemoteFormat,
     },
@@ -54,25 +52,17 @@ impl CopyRequest {
 
     pub(super) fn remote(
         entries: Vec<Entry>,
-        directory: NavigationTarget,
-        endpoint: Option<Endpoint>,
+        snapshot: Snapshot,
         source: Source,
-        format: Format,
+        format: paths::RemoteFormat,
         scope: String,
     ) -> Result<Self, String> {
-        let NavigationTarget::Sftp(path) = directory else {
+        let NavigationTarget::Sftp(path) = snapshot.path else {
             return Err("SSH directory is unavailable".into());
         };
-        let remote_format = match format {
-            Format::Name => paths::RemoteFormat::Name,
-            Format::Full => paths::RemoteFormat::Full,
-            Format::SftpUrl => {
-                paths::RemoteFormat::Url(endpoint.ok_or("SSH endpoint is unavailable")?)
-            }
-            Format::Relative => return Err("Relative paths use a local directory base".into()),
-        };
+        let name = matches!(format, paths::RemoteFormat::Name);
         let values = if source == Source::Current {
-            vec![if format == Format::Name {
+            vec![if name {
                 let raw = path.as_bytes();
                 raw.rsplit(|byte| *byte == b'/')
                     .find(|part| !part.is_empty())
@@ -85,7 +75,7 @@ impl CopyRequest {
             entries
                 .iter()
                 .map(|entry| {
-                    let path = if format == Format::Name {
+                    let path = if name {
                         entry.remote_name()
                     } else {
                         entry.remote_path()
@@ -97,10 +87,22 @@ impl CopyRequest {
         Ok(Self {
             scope,
             work: Work::Sftp {
+                pane: snapshot.pane,
                 values,
-                format: remote_format,
+                format,
             },
         })
+    }
+
+    pub(crate) fn sftp_validation_pane(&self) -> Option<usize> {
+        match &self.work {
+            Work::Sftp {
+                pane,
+                format: paths::RemoteFormat::Relative(_),
+                ..
+            } => Some(*pane),
+            _ => None,
+        }
     }
 
     /// Revalidate the entire frozen batch before producing any clipboard text. Run off the UI thread.
@@ -110,7 +112,15 @@ impl CopyRequest {
 
     pub(crate) fn prepare_using(
         self,
+        inspect: impl FnMut(&Path) -> Entry,
+    ) -> Result<String, String> {
+        self.prepare_checked(inspect, missing_sftp)
+    }
+
+    pub(crate) fn prepare_checked(
+        self,
         mut inspect: impl FnMut(&Path) -> Entry,
+        check: impl FnOnce(&[u8]) -> Result<(), String>,
     ) -> Result<String, String> {
         match self.work {
             Work::Native(work) => {
@@ -123,7 +133,10 @@ impl CopyRequest {
                     )
                 }))
             }
-            Work::Sftp { values, format } => {
+            Work::Sftp { values, format, .. } => {
+                if let paths::RemoteFormat::Relative(base) = &format {
+                    validate_sftp_base(base, check)?;
+                }
                 batch(values.iter().map(|path| format.text(path.as_bytes())))
             }
         }
@@ -175,14 +188,32 @@ impl Native {
     }
 }
 
+fn missing_sftp(_: &[u8]) -> Result<(), String> {
+    Err("SSH session is unavailable".into())
+}
+
+fn validate_sftp_base(
+    path: &SftpString,
+    check: impl FnOnce(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    if !path.as_bytes().starts_with(b"/") {
+        return Err("The SSH server did not provide an absolute path".into());
+    }
+    check(path.as_bytes()).map_err(|error| {
+        let shown = crate::ui::clean(&String::from_utf8_lossy(path.as_bytes()));
+        let error = crate::ui::clean(&error);
+        format!("Cannot read SSH relative-path base '{shown}': {error}. Choose an accessible directory with Set base or Other base")
+    })
+}
+
 pub struct BaseRequest {
     snapshot: Box<Snapshot>,
     id: &'static str,
-    path: PathBuf,
+    path: NavigationTarget,
 }
 
 impl BaseRequest {
-    pub(super) fn new(snapshot: Snapshot, id: &'static str, path: PathBuf) -> Self {
+    pub(super) fn new(snapshot: Snapshot, id: &'static str, path: NavigationTarget) -> Self {
         Self {
             snapshot: Box::new(snapshot),
             id,
@@ -190,30 +221,43 @@ impl BaseRequest {
         }
     }
 
-    /// Validate captured native directories off the UI thread before applying the result.
+    pub(crate) fn sftp_validation_pane(&self) -> Option<usize> {
+        matches!(self.path, NavigationTarget::Sftp(_)).then_some(self.snapshot.pane)
+    }
+
+    /// Validate captured directories off the UI thread before applying the result.
     pub fn prepare(self) -> Result<ValidatedBase, String> {
         self.prepare_using(crate::fs::inspect_identity)
     }
 
     pub(crate) fn prepare_using(
         self,
-        mut inspect: impl FnMut(&Path) -> Entry,
+        inspect: impl FnMut(&Path) -> Entry,
     ) -> Result<ValidatedBase, String> {
-        self.snapshot
-            .directory
-            .as_ref()
-            .ok_or("Relative paths use a local directory base")?
-            .validate(&mut inspect)?;
-        self.snapshot
-            .bases
-            .as_ref()
-            .ok_or("Relative paths use a local directory base")?
-            .validate_native(self.id, &mut inspect)?;
+        self.prepare_checked(inspect, missing_sftp)
+    }
+
+    pub(crate) fn prepare_checked(
+        self,
+        mut inspect: impl FnMut(&Path) -> Entry,
+        check: impl FnOnce(&[u8]) -> Result<(), String>,
+    ) -> Result<ValidatedBase, String> {
+        match &self.path {
+            NavigationTarget::Sftp(path) => validate_sftp_base(path, check)?,
+            NavigationTarget::Native(_) => {
+                self.snapshot
+                    .directory
+                    .as_ref()
+                    .ok_or("Native directory is unavailable")?
+                    .validate(&mut inspect)?;
+                self.snapshot.bases.validate_native(self.id, &mut inspect)?;
+            }
+        }
         Ok(ValidatedBase(self))
     }
 }
 
-/// Native validation has succeeded; only cached app-state checks remain.
+/// Directory validation succeeded; only cached app-state checks remain.
 pub struct ValidatedBase(BaseRequest);
 
 impl ValidatedBase {
@@ -221,19 +265,22 @@ impl ValidatedBase {
     pub fn apply(self, app: &mut App) -> Result<String, String> {
         let request = self.0;
         request.snapshot.validate_context(app)?;
-        let path = request
-            .snapshot
-            .bases
-            .as_ref()
-            .ok_or("Relative paths use a local directory base")?
-            .select(request.id, app)?;
+        let path = request.snapshot.bases.select(request.id, app)?;
         if path != request.path {
             return Err("Relative-path base context changed; start again".into());
         }
-        app.relative_path_base = path;
-        Ok(format!(
-            "Relative-path base set: {}",
-            request.path.display()
-        ))
+        let shown = match path {
+            NavigationTarget::Native(path) => {
+                let shown = path.display().to_string();
+                app.relative_path_base = path;
+                shown
+            }
+            NavigationTarget::Sftp(path) => {
+                let shown = crate::ui::clean(&String::from_utf8_lossy(path.as_bytes()));
+                app.panes[request.snapshot.pane].set_sftp_relative_base(path);
+                shown
+            }
+        };
+        Ok(format!("Relative-path base set: {shown}"))
     }
 }

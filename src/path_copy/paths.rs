@@ -1,28 +1,68 @@
 use super::{Format, SourceIdentity};
-use crate::ssh::endpoint::Endpoint;
+use crate::{app::NavigationTarget, ssh::endpoint::Endpoint};
+use russh_sftp::protocol::SftpString;
 use std::path::{Component, Path, PathBuf};
 
 /// Lexical native relative paths; incomparable volumes never become absolute fallbacks.
 pub fn relative(target: &Path, base: &Path) -> Result<PathBuf, String> {
     let target = components(target)?;
     let base = components(base)?;
-    let common = target
-        .iter()
-        .zip(&base)
-        .take_while(|(a, b)| equivalent(**a, **b))
-        .count();
+    let common = common_prefix(&target, &base, |a, b| equivalent(*a, *b));
     if common == 0 || contains_root(&target[common..]) || contains_root(&base[common..]) {
         return Err("Relative paths require comparable native roots or volumes".into());
     }
     let mut result = PathBuf::new();
-    for _ in &base[common..] {
-        result.push("..");
-    }
-    for part in &target[common..] {
+    for part in relative_steps(&target, &base, common, Component::ParentDir) {
         result.push(part.as_os_str());
     }
     if result.as_os_str().is_empty() {
         result.push(".");
+    }
+    Ok(result)
+}
+
+fn common_prefix<T>(target: &[T], base: &[T], equivalent: impl Fn(&T, &T) -> bool) -> usize {
+    target
+        .iter()
+        .zip(base)
+        .take_while(|(a, b)| equivalent(a, b))
+        .count()
+}
+
+fn relative_steps<'a, T: Copy + 'a>(
+    target: &'a [T],
+    base: &[T],
+    common: usize,
+    parent: T,
+) -> impl Iterator<Item = T> + 'a {
+    std::iter::repeat_n(parent, base.len() - common).chain(target[common..].iter().copied())
+}
+
+pub(super) fn relative_sftp(target: &[u8], base: &[u8]) -> Result<Vec<u8>, String> {
+    let target = sftp_components(target)?;
+    let base = sftp_components(base)?;
+    let common = common_prefix(&target, &base, |a, b| a == b);
+    let steps: Vec<_> = relative_steps(&target, &base, common, b"..").collect();
+    Ok(if steps.is_empty() {
+        b".".to_vec()
+    } else {
+        steps.join(&b'/')
+    })
+}
+
+fn sftp_components(path: &[u8]) -> Result<Vec<&[u8]>, String> {
+    if !path.starts_with(b"/") {
+        return Err("The SSH server did not provide an absolute path".into());
+    }
+    let mut result = Vec::new();
+    for component in path.split(|byte| *byte == b'/') {
+        match component {
+            b"" | b"." => {}
+            b".." => {
+                result.pop();
+            }
+            _ => result.push(component),
+        }
     }
     Ok(result)
 }
@@ -102,22 +142,44 @@ fn literal(text: Option<&str>) -> Result<String, String> {
 pub(super) enum RemoteFormat {
     Name,
     Full,
+    Relative(SftpString),
     Url(Endpoint),
 }
 
 impl RemoteFormat {
+    pub(super) fn capture(
+        format: Format,
+        endpoint: Option<Endpoint>,
+        base: Option<NavigationTarget>,
+    ) -> Result<Self, String> {
+        Ok(match format {
+            Format::Name => Self::Name,
+            Format::Full => Self::Full,
+            Format::SftpUrl => Self::Url(endpoint.ok_or("SSH endpoint is unavailable")?),
+            Format::Relative => match base {
+                Some(NavigationTarget::Sftp(path)) => Self::Relative(path),
+                _ => return Err("SSH relative base is unavailable".into()),
+            },
+        })
+    }
+
     pub(super) fn text(&self, path: &[u8]) -> Result<String, String> {
         if !matches!(self, Self::Name) && !path.starts_with(b"/") {
             return Err("The SSH server did not provide an absolute path".into());
         }
         match self {
             Self::Name => literal(std::str::from_utf8(path).ok()),
-            Self::Full => literal(std::str::from_utf8(path).ok()).map_err(|_| {
-                "SSH path cannot be copied losslessly as plain text. Choose u (SFTP URL) to preserve its bytes.".into()
-            }),
+            Self::Full => remote_literal(path),
+            Self::Relative(base) => remote_literal(&relative_sftp(path, base.as_bytes())?),
             Self::Url(endpoint) => Ok(sftp_url(path, endpoint)),
         }
     }
+}
+
+fn remote_literal(path: &[u8]) -> Result<String, String> {
+    literal(std::str::from_utf8(path).ok()).map_err(|_| {
+        "SSH path cannot be copied losslessly as plain text. Choose u (SFTP URL) to preserve its bytes.".into()
+    })
 }
 
 fn sftp_url(path: &[u8], endpoint: &Endpoint) -> String {
@@ -163,6 +225,18 @@ mod tests {
             RemoteFormat::Url(endpoint).text(path).unwrap(),
             "sftp://user@host:22/line%0Abreak"
         );
+    }
+
+    #[test]
+    fn sftp_relative_components_use_exact_bytes_and_slashes() {
+        assert_eq!(
+            relative_sftp(b"/home-\xff/./Case/a\\\xfe", b"/home-\xff/case/sub/..").unwrap(),
+            b"../Case/a\\\xfe"
+        );
+        assert_eq!(relative_sftp(b"/../../", b"/").unwrap(), b".");
+        assert_eq!(relative_sftp(b"/x", b"/").unwrap(), b"x");
+        assert!(relative_sftp(b"relative", b"/").is_err());
+        assert!(relative_sftp(b"/", b"relative").is_err());
     }
 
     #[cfg(unix)]

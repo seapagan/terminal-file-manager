@@ -137,7 +137,7 @@ async fn open_channel(
         return Err(interrupted());
     }
     // russh requires the open confirmation to obtain a Channel we can close.
-    let mut channel = timeout(CONNECT_TIMEOUT, ssh.0.channel_open_session())
+    let mut channel = timeout(CONNECT_TIMEOUT, ssh.handle.channel_open_session())
         .await
         .map_err(|_| timed_out("Opening the SSH channel for SFTP timed out"))?
         .map_err(|error| {

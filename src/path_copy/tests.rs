@@ -82,7 +82,7 @@ fn activation_uses_frozen_cached_directories_without_touching_the_filesystem() {
     let parent = tempfile::tempdir().unwrap();
     std::fs::rename(root.path(), parent.path().join("moved-root")).unwrap();
     let snapshot = Snapshot::capture(&app).expect("activation only captures cached state");
-    assert!(snapshot.bases.unwrap().choices()[1].disabled.is_none());
+    assert!(snapshot.bases.choices()[1].disabled.is_none());
 }
 
 #[test]

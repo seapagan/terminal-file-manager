@@ -652,26 +652,25 @@ The renderer reserves the Esc mouse target when at least three cells are availab
 and Backspace plus Esc when a non-root stage has at least thirteen cells.
 
 The path-copy consumer presents Copy Path / From and captures the originating
-pane, native highlighted and
-visible marked identities, current directory and relative reference. Startup
-captures the first explicit CLI directory (or process cwd without arguments) as
-an absolute native startup base. The selected relative base is session state.
+pane, highlighted and visible marked entries, current directory and relative
+base. Startup captures the first explicit CLI directory (or process cwd without
+arguments) as an absolute native startup base. The selected relative base is session state.
 From offers Marked, Highlighted and Current folder sources followed by the Format stage.
 Each format completes immediately, including Relative using the captured session
 base. Set base and Other base complete directly from From with a distinct
-base-set outcome: they validate and capture a native directory path, confirm the
-change and do not queue clipboard text. Other base requires a valid logical
-opposite pane and revalidates its snapshot before setting the base.
+base-set outcome. They validate the captured directory and confirm without
+copying. Other base requires a compatible logical opposite pane and rechecks
+its snapshot before setting the base.
 
 Activation captures cached directory identities and waits for a valid listing
 when identity evidence is unavailable. Completion checks current pane/selection
 state using a visible-path index, then queues frozen work. The existing clipboard
-worker revalidates lexical and physical directories and selected entries without
+worker revalidates native directories and selected entry identities without
 owner/group resolution, constructs the bounded Unicode payload and invokes a
-provider only after the whole batch passes. Relative copies also open the selected
-base directory in that worker to check existence, directory type and read access;
-failures preserve the selected base and clipboard. The lexical calculation retains
-the original native spelling, including directory links. Name and Full path do
+provider only after the whole batch passes. Native relative copies open the
+selected base directory in the worker to check existence, directory type and read
+access. A failed check preserves the selected base and clipboard. The lexical
+calculation retains the original native spelling, including directory links. Name and Full path do
 not validate the relative base. Base actions use the same worker;
 the UI rechecks pane context before applying a validated base result. Lexical
 relative paths never follow symlinks or cross incomparable roots. Capturing the
@@ -686,8 +685,13 @@ on case-insensitive filesystems. Windows drive-prefix comparison remains unchang
 Existing session saves persist native path units; explicit/automatic restoration
 uses that path, with the first restored pane as the fallback for older sessions.
 Ordinary exit does not save it.
-Remote source identity and host-qualified output require a separate future
-consumer; local paths never masquerade as remote references.
+
+Each SSH pane starts with its initial server directory as its base and keeps it
+until disconnect or replacement. SSH Other base requires a matching endpoint,
+verified host key and authentication identity. The clipboard worker validates
+the base by listing it over the active SSH connection. The calculation compares
+raw slash-delimited components before producing clipboard text. SFTP URL
+preserves exact bytes when plain text cannot carry them.
 
 The clipboard router adapts git-diff-out's provider and fallback implementation
 and tests. External providers use literal stdin and bounded command/output I/O.

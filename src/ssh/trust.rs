@@ -236,9 +236,9 @@ pub(crate) async fn negotiate(
     match super::Session::negotiate(host, port, check).await {
         Ok(session) => Ok(Verified::Known(session)),
         Err(error) => match observation.get() {
-            Some(Ok(key)) => Ok(Verified::FirstUse(key.clone())),
-            Some(Err(verdict)) => Err(refusal(*verdict, &name)),
-            None => Err(error),
+            Some(super::HostObservation::FirstUse(key)) => Ok(Verified::FirstUse(key.clone())),
+            Some(super::HostObservation::Refused(verdict)) => Err(refusal(*verdict, &name)),
+            _ => Err(error),
         },
     }
 }

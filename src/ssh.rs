@@ -44,7 +44,23 @@ pub enum Credentials<'a> {
 }
 
 /// An authenticated SSH session.
-pub struct Session(client::Handle<PinnedHost>);
+pub struct Session {
+    handle: client::Handle<PinnedHost>,
+    host_key: PublicKey,
+    authentication: Option<Authentication>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Authentication {
+    Password,
+    Key(russh::keys::ssh_key::Fingerprint),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct FilesystemIdentity {
+    pub host_key: russh::keys::ssh_key::Fingerprint,
+    pub authentication: Authentication,
+}
 
 impl Session {
     /// Connect to the explicit endpoint, verify the server key and authenticate.
@@ -68,14 +84,29 @@ impl Session {
 
     async fn negotiate(host: &str, port: u16, check: PinnedHost) -> io::Result<Self> {
         let config = check.config()?;
-        timeout(
+        let proof = match &check {
+            PinnedHost::Pinned(key) => Ok(key.clone()),
+            PinnedHost::Known(_, observation) => Err(observation.clone()),
+        };
+        let handle = timeout(
             CONNECT_TIMEOUT,
             handshake::connect(config, (host, port), check),
         )
         .await
         .map_err(|_| timed_out("SSH connection timed out"))?
-        .map(Self)
-        .map_err(connection_error)
+        .map_err(connection_error)?;
+        let host_key = match proof {
+            Ok(key) => key,
+            Err(observation) => match observation.get() {
+                Some(HostObservation::Accepted(key)) => key.clone(),
+                _ => return Err(io::Error::other("Verified SSH host key is unavailable")),
+            },
+        };
+        Ok(Self {
+            handle,
+            host_key,
+            authentication: None,
+        })
     }
 
     pub(crate) async fn login(
@@ -83,12 +114,24 @@ impl Session {
         user: &str,
         credentials: Credentials<'_>,
     ) -> io::Result<()> {
-        timeout(
+        let authentication = timeout(
             CONNECT_TIMEOUT,
-            authenticate(&mut self.0, user, credentials),
+            authenticate(&mut self.handle, user, credentials),
         )
         .await
-        .map_err(|_| timed_out("SSH authentication timed out"))?
+        .map_err(|_| timed_out("SSH authentication timed out"))??;
+        self.authentication = Some(authentication);
+        Ok(())
+    }
+
+    pub(crate) fn filesystem_identity(&self) -> FilesystemIdentity {
+        FilesystemIdentity {
+            host_key: self.host_key.fingerprint(HashAlg::Sha256),
+            authentication: self
+                .authentication
+                .clone()
+                .expect("authenticated SSH session"),
+        }
     }
 
     /// Send SSH disconnect and wait for the local SSH transport to close.
@@ -96,25 +139,28 @@ impl Session {
     /// # Errors
     /// Returns an error if disconnect cannot be sent or the transport fails to close.
     pub async fn disconnect(self) -> io::Result<()> {
-        timeout(DISCONNECT_TIMEOUT, close(self.0))
+        timeout(DISCONNECT_TIMEOUT, close(self.handle))
             .await
             .map_err(|_| timed_out("SSH disconnect timed out"))?
     }
     pub(crate) fn is_closed(&self) -> bool {
-        self.0.is_closed()
+        self.handle.is_closed()
     }
 
     pub(crate) async fn send_disconnect(&self) -> io::Result<()> {
-        send_disconnect(&self.0).await
+        send_disconnect(&self.handle).await
     }
+}
+
+enum HostObservation {
+    Accepted(PublicKey),
+    FirstUse(PublicKey),
+    Refused(trust::Verdict),
 }
 
 enum PinnedHost {
     Pinned(PublicKey),
-    Known(
-        trust::Records,
-        Arc<OnceLock<Result<PublicKey, trust::Verdict>>>,
-    ),
+    Known(trust::Records, Arc<OnceLock<HostObservation>>),
 }
 
 impl client::Handler for PinnedHost {
@@ -131,17 +177,14 @@ impl client::Handler for PinnedHost {
             Self::Pinned(trusted) => Ok(trusted.key_data() == key.key_data()),
             Self::Known(records, observation) => {
                 use trust::Verdict::{Known, Unknown};
-                match records.verify(key) {
-                    Known => Ok(true),
-                    verdict => {
-                        let _ = observation.set(if verdict == Unknown {
-                            Ok(key.clone())
-                        } else {
-                            Err(verdict)
-                        });
-                        Ok(false)
-                    }
-                }
+                let observed = match records.verify(key) {
+                    Known => HostObservation::Accepted(key.clone()),
+                    Unknown => HostObservation::FirstUse(key.clone()),
+                    verdict => HostObservation::Refused(verdict),
+                };
+                let accepted = matches!(observed, HostObservation::Accepted(_));
+                let _ = observation.set(observed);
+                Ok(accepted)
             }
         }
     }
@@ -196,20 +239,21 @@ async fn authenticate(
     handle: &mut client::Handle<PinnedHost>,
     user: &str,
     credentials: Credentials<'_>,
-) -> io::Result<()> {
+) -> io::Result<Authentication> {
     let accepted = match credentials {
         Credentials::PrivateKey { path, passphrase } => {
-            private_key(handle, user, path, passphrase).await?.success()
+            private_key(handle, user, path, passphrase).await?
         }
         Credentials::Password(password) => handle
             .authenticate_password(user, password)
             .await
             .map_err(|e| io::Error::other(format!("SSH password authentication failed: {e}")))?
-            .success(),
+            .success()
+            .then_some(Authentication::Password),
         Credentials::Agent => agent(handle, user).await?,
     };
-    if accepted {
-        Ok(())
+    if let Some(authentication) = accepted {
+        Ok(authentication)
     } else {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -223,7 +267,7 @@ async fn private_key(
     user: &str,
     path: &Path,
     passphrase: Option<&str>,
-) -> io::Result<client::AuthResult> {
+) -> io::Result<Option<Authentication>> {
     let path = path.to_path_buf();
     let passphrase = passphrase.map(russh::CryptoVec::from);
     let key = tokio::task::spawn_blocking(move || {
@@ -244,10 +288,12 @@ async fn private_key(
     } else {
         None
     };
+    let identity = Authentication::Key(key.public_key().fingerprint(HashAlg::Sha256));
     handle
         .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
         .await
         .map_err(|e| io::Error::other(format!("SSH private-key authentication failed: {e}")))
+        .map(|result| result.success().then_some(identity))
 }
 
 async fn rsa_hash(handle: &client::Handle<PinnedHost>) -> io::Result<Option<HashAlg>> {
@@ -260,7 +306,10 @@ async fn rsa_hash(handle: &client::Handle<PinnedHost>) -> io::Result<Option<Hash
     Ok(supported.unwrap_or(Some(HashAlg::Sha256)))
 }
 
-async fn agent(handle: &mut client::Handle<PinnedHost>, user: &str) -> io::Result<bool> {
+async fn agent(
+    handle: &mut client::Handle<PinnedHost>,
+    user: &str,
+) -> io::Result<Option<Authentication>> {
     #[cfg(unix)]
     let agent = AgentClient::connect_env().await;
     #[cfg(windows)]
@@ -290,15 +339,16 @@ async fn agent(handle: &mut client::Handle<PinnedHost>, user: &str) -> io::Resul
         } else {
             None
         };
+        let identity = Authentication::Key(key.fingerprint(HashAlg::Sha256));
         let result = handle
             .authenticate_publickey_with(user, key, hash, &mut agent)
             .await
             .map_err(|e| io::Error::other(format!("SSH agent authentication failed: {e}")))?;
         if result.success() {
-            return Ok(true);
+            return Ok(Some(identity));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 fn plain_agent_key(identity: AgentIdentity) -> Option<PublicKey> {

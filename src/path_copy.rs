@@ -14,14 +14,14 @@ pub const HELP: &[&str] = &[
     "`Enter` accepts the highlighted choice. ‘From’ defaults to visible marks, then a real highlighted entry, then the current folder. ‘Format’ defaults to ‘Full path’. The .. row is navigation only; ‘Current folder’ means the directory you are browsing.",
     "In ‘From’, marked and highlighted entries keep their normal appearance. After choosing ‘Marked’ or ‘Highlighted’, only that source stays bright. The rest of the browser uses muted grey, including headers, borders, errors and warnings. Without colour, it uses faint text. Finishing or cancelling restores the browser.",
     "Press a choice's letter or click it to continue. `Backspace` returns to ‘From’, or cancels if you are there. `Esc` cancels at either stage. Arrow keys and `Tab` leave the choice unchanged. There is no timeout.",
-    "‘From’ also offers `s` ‘Set base’ and `Shift+s` ‘Other base’. Choose one to use the active or other pane's directory as the relative-path base. Wait for confirmation; this exits without copying. ‘Other base’ requires a valid directory in two-pane mode. ‘Relative’ copies from this session base; paths on incomparable roots are disabled.",
-    "The initial base is the first directory argument, or the working directory if none is given. Restoring a session restores its base; older sessions use the first pane. Save and quit or --save-session saves the base; ordinary quit does not. The base belongs to the navigation session, not configuration.",
+    "‘From’ also offers `s` ‘Set base’ and `Shift+s` ‘Other base’. Choose one to use the active or other pane's directory as the relative-path base. Wait for confirmation; this exits without copying. ‘Other base’ requires a directory in the same filesystem context. In SSH panes, both connections must use the same endpoint, verified host key and authentication identity.",
+    "The local base starts at the first directory argument or the working directory. Save and quit or --save-session saves it. Each SSH pane starts with its initial remote directory as its base. Its base lasts until disconnect or replacement.",
     "The ‘Relative’ choice requires an accessible directory as its base. If the base was deleted, became unreadable or is no longer a directory, copying fails and leaves the clipboard and base unchanged. Choose ‘Set base’ or ‘Other base’ to replace it. ‘Name’ and ‘Full path’ remain available.",
     "Wait for a valid directory listing before starting Copy Path. After setting a base, wait for confirmation before copying relative paths.",
     "Copy Path consumes `Ctrl+c`, `F5` and `F6` while open. More than 1,024 recorded inputs cancels the workflow with an error; start it again to continue.",
-    "Copy Path uses visible marks from the active pane in display order, one path per line (LF). Directories copy their own path without listing their contents. Text is literal and unquoted. Non-Unicode paths or paths containing control characters fail without changing the clipboard.",
+    "Copy Path uses visible marks from the active pane in display order, one path per line (LF). Directories copy their own path. Text is literal and unquoted. Non-Unicode paths or paths containing control characters fail without changing the clipboard.",
     "Local clipboard support: wl-copy on Wayland, xclip/xsel on X11, pbcopy on macOS and the native Windows clipboard. Clipboard commands time out after three seconds. Text limit: 16 MiB.",
-    "Full path copies the plain absolute path in either pane. In an SSH pane, choose `u` ‘SFTP URL’ to include the server and preserve path bytes that plain text cannot carry. Relative paths and base-folder controls apply to local panes.",
+    "Full path copies the plain absolute path in either pane. In an SSH pane, choose `u` ‘SFTP URL’ to include the server and preserve path bytes that plain text cannot carry.",
     "When TFM itself runs over SSH, Copy Path sends OSC 52 to the terminal-side clipboard. For local OSC 52 fallback, set clipboard.osc52_fallback = true. The terminal may refuse the text even after tfm sends it. Limit: 74,991 UTF-8 bytes. Zellij uses standard framing; tmux needs set-clipboard on and outer terminal support. GNU screen and dumb/unknown terminals are unsupported.",
 ];
 use crate::{
@@ -30,7 +30,7 @@ use crate::{
     workflow::{Choice, Completion, Flow, Input, Stage},
 };
 pub use paths::relative;
-use std::{collections::HashMap, path::PathBuf};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -66,7 +66,7 @@ pub struct Snapshot {
     directory: Option<Directory>,
     highlighted: Option<Entry>,
     marked: Vec<Entry>,
-    bases: Option<base::Bases>,
+    bases: base::Bases,
 }
 
 pub type Workflow = Flow<Snapshot, Completion<Snapshot>>;
@@ -107,9 +107,7 @@ fn from_stage(snapshot: &Snapshot) -> Stage {
         highlighted,
         Choice::new("current", 'c', ["Current folder"; 3]),
     ];
-    if let Some(bases) = &snapshot.bases {
-        choices.extend(bases.choices());
-    }
+    choices.extend(snapshot.bases.choices());
     Stage::new("From", choices, default)
 }
 
@@ -152,13 +150,10 @@ impl Snapshot {
         {
             return Err("Wait for a valid directory before copying paths".into());
         }
-        let (directory, bases) = if pane.is_remote() {
-            (None, None)
+        let directory = if pane.is_remote() {
+            None
         } else {
-            (
-                Some(Directory::capture(pane)?),
-                Some(base::Bases::capture(app)),
-            )
+            Some(Directory::capture(pane)?)
         };
         let marked = pane
             .visible
@@ -177,15 +172,12 @@ impl Snapshot {
                 .filter(|entry| entry.identity.is_some() || entry.remote_path().is_some())
                 .cloned(),
             marked,
-            bases,
+            bases: base::Bases::capture(app),
         })
     }
 
-    fn copy_base(&self) -> Result<&PathBuf, String> {
-        self.bases
-            .as_ref()
-            .ok_or("Relative paths use a local directory base")?
-            .copy_base()
+    fn copy_base(&self) -> Result<&NavigationTarget, String> {
+        self.bases.copy_base()
     }
 
     fn validate(&self, app: &App, source: Source) -> Result<Vec<Entry>, String> {
@@ -248,12 +240,7 @@ pub fn complete(done: Completion<Snapshot>, app: &mut App) -> Result<Outcome, St
     match ids.as_slice() {
         ["path-copy", base] => {
             done.context.validate_context(app)?;
-            let path = done
-                .context
-                .bases
-                .as_ref()
-                .ok_or("Relative paths use a local directory base")?
-                .select(base, app)?;
+            let path = done.context.bases.select(base, app)?;
             Ok(Outcome::BaseSet(BaseRequest::new(done.context, base, path)))
         }
         ["path-copy", source, format] => copy_request(
@@ -282,10 +269,16 @@ fn copy_request(
     let scope = scope(source, format, entries.len());
     let Some(directory) = snapshot.directory else {
         let endpoint = app.panes[snapshot.pane].ssh_endpoint().cloned();
-        return CopyRequest::remote(entries, snapshot.path, endpoint, source, format, scope);
+        let format = paths::RemoteFormat::capture(format, endpoint, base)?;
+        return CopyRequest::remote(entries, snapshot, source, format, scope);
     };
     Ok(CopyRequest::new(
-        entries, directory, source, format, base, scope,
+        entries,
+        directory,
+        source,
+        format,
+        base.map(|path| path.native_path().expect("native relative base").clone()),
+        scope,
     ))
 }
 

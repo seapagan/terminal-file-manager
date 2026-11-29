@@ -54,6 +54,6 @@ pub(super) fn dispatch_event(
     }
     config.synchronize(controller);
     super::operations::submit(controller, jobs);
-    super::clipboard::submit(controller, clipboard);
+    super::clipboard::submit(controller, clipboard, pool);
     Ok(())
 }

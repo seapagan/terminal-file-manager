@@ -9,6 +9,8 @@ use russh_sftp::{client::fs::ReadDir, protocol::SftpString};
 pub(super) struct Location {
     local: Box<Pane>,
     endpoint: Option<crate::ssh::endpoint::Endpoint>,
+    identity: Option<crate::ssh::FilesystemIdentity>,
+    relative_base: SftpString,
     path: SftpString,
     pub cursor: Option<SftpString>,
     back: Vec<Visit>,
@@ -54,6 +56,8 @@ impl App {
         self.panes[id].remote = Some(Location {
             local,
             endpoint: None,
+            identity: None,
+            relative_base: path.clone(),
             path,
             cursor: None,
             back: Vec::new(),
@@ -67,8 +71,15 @@ impl App {
         self.maximized = false;
     }
 
-    pub(crate) fn identify_sftp(&mut self, id: usize, endpoint: crate::ssh::endpoint::Endpoint) {
-        self.panes[id].remote.as_mut().expect("SSH pane").endpoint = Some(endpoint);
+    pub(crate) fn identify_sftp(
+        &mut self,
+        id: usize,
+        endpoint: crate::ssh::endpoint::Endpoint,
+        identity: crate::ssh::FilesystemIdentity,
+    ) {
+        let location = self.panes[id].remote.as_mut().expect("SSH pane");
+        location.endpoint = Some(endpoint);
+        location.identity = Some(identity);
     }
 
     pub(crate) fn leave_sftp(&mut self, id: usize) -> Option<Request> {
@@ -254,6 +265,26 @@ impl App {
 impl Pane {
     pub(crate) fn ssh_endpoint(&self) -> Option<&crate::ssh::endpoint::Endpoint> {
         self.remote.as_ref()?.endpoint.as_ref()
+    }
+
+    pub(crate) fn shares_sftp_context(&self, other: &Self) -> bool {
+        self.remote
+            .as_ref()
+            .zip(other.remote.as_ref())
+            .is_some_and(|(left, right)| {
+                left.endpoint.is_some()
+                    && left.endpoint == right.endpoint
+                    && left.identity.is_some()
+                    && left.identity == right.identity
+            })
+    }
+
+    pub(crate) fn sftp_relative_base(&self) -> Option<&SftpString> {
+        Some(&self.remote.as_ref()?.relative_base)
+    }
+
+    pub(crate) fn set_sftp_relative_base(&mut self, path: SftpString) {
+        self.remote.as_mut().expect("SSH pane").relative_base = path;
     }
 
     /// Whether this pane contains a read-only SFTP listing.

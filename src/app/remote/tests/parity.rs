@@ -1,3 +1,5 @@
+mod relative;
+
 use super::*;
 use crate::app::{NavigationTarget, PatternMode, PatternOperation, PatternSelection};
 use crossterm::event::{
@@ -127,14 +129,28 @@ fn clipboard_app() -> App {
     app.identify_sftp(
         1,
         crate::ssh::endpoint::Endpoint::parse("user@domain@[::1]:2222").unwrap(),
+        ssh_identity(),
     );
     app
 }
 
-fn copy(c: &mut Controller, keys: &str) -> Result<String, String> {
+fn ssh_identity() -> crate::ssh::FilesystemIdentity {
+    crate::ssh::FilesystemIdentity {
+        host_key: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            .parse()
+            .unwrap(),
+        authentication: crate::ssh::Authentication::Password,
+    }
+}
+
+fn press(c: &mut Controller, keys: &str) {
     for ch in keys.chars() {
         assert!(key(c, KeyCode::Char(ch)).is_empty());
     }
+}
+
+fn copy(c: &mut Controller, keys: &str) -> Result<String, String> {
+    press(c, keys);
     c.path_copy_request.take().unwrap().prepare()
 }
 
@@ -192,7 +208,7 @@ fn ssh_full_path_and_default_copy_literal_absolute_paths() {
     assert!(
         choices
             .iter()
-            .any(|choice| choice.id == "relative" && choice.disabled.is_some())
+            .any(|choice| choice.id == "relative" && choice.disabled.is_none())
     );
     key(&mut c, KeyCode::Enter);
     assert_eq!(

@@ -107,6 +107,26 @@ impl Pool {
         self.owns_sftp[pane] = true;
     }
 
+    pub(crate) fn sftp_directory_check(
+        &self,
+        pane: usize,
+    ) -> impl FnOnce(&[u8]) -> Result<(), String> + Send + use<> {
+        let session = self.sftp[pane].clone();
+        let handle = self
+            .runtime
+            .as_ref()
+            .expect("live runtime")
+            .handle()
+            .clone();
+        move |path| {
+            let session = session.ok_or("SSH session is unavailable")?;
+            handle
+                .block_on(session.list_sftp(Some(path)))
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+    }
+
     pub(crate) fn release_ssh(&mut self, pane: usize) {
         self.cancel(pane, crate::app::RequestKind::Listing);
         if let Some(session) = self.sftp[pane].take() {

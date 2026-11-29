@@ -101,13 +101,14 @@ fn complete(
                 .as_ref()
                 .expect("SSH dialogue")
                 .pane;
+            let identity = connected.session.filesystem_identity();
             pool.install_ssh(pane, connected.session);
             controller
                 .app
                 .install_sftp(pane, connected.path, connected.rows);
             controller
                 .app
-                .identify_sftp(pane, connected.endpoint.clone());
+                .identify_sftp(pane, connected.endpoint.clone(), identity);
             controller
                 .app
                 .ssh_history
