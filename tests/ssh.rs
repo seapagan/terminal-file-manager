@@ -105,10 +105,18 @@ impl Peer {
     }
 
     async fn start_sequence<const N: usize>(subsystems: [sftp::Subsystem; N]) -> Self {
+        Self::start_with_preferences(subsystems, russh::Preferred::DEFAULT).await
+    }
+
+    async fn start_with_preferences<const N: usize>(
+        subsystems: [sftp::Subsystem; N],
+        preferred: russh::Preferred,
+    ) -> Self {
         let key = fixture_key(1);
         let host_key = key.public_key().clone();
         let config = Arc::new(server::Config {
             keys: vec![key],
+            preferred,
             auth_rejection_time: Duration::ZERO,
             inactivity_timeout: Some(LIMIT),
             ..Default::default()
@@ -208,7 +216,11 @@ async fn authenticates_with_private_key_file() {
 #[tokio::test]
 async fn authenticates_with_encrypted_private_key_file() {
     let passphrase = "fixture-key-passphrase";
-    let encrypted = fixture_key(2)
+    authenticate_key(encrypted_fixture_key(passphrase), Some(passphrase)).await;
+}
+
+fn encrypted_fixture_key(passphrase: &str) -> PrivateKey {
+    fixture_key(2)
         .encrypt_with(
             Cipher::Aes256Ctr,
             Kdf::Bcrypt {
@@ -218,8 +230,7 @@ async fn authenticates_with_encrypted_private_key_file() {
             2,
             passphrase,
         )
-        .unwrap();
-    authenticate_key(encrypted, Some(passphrase)).await;
+        .unwrap()
 }
 
 async fn authenticate_key(key: PrivateKey, passphrase: Option<&str>) {
@@ -301,7 +312,7 @@ mod agent {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "Owned child entry point; exercised by agent_authenticates_and_disconnects"]
     async fn agent_child() {
         let socket = env::var_os(OWNED_SOCKET).expect("run the SSH agent regression parent");
@@ -315,6 +326,7 @@ mod agent {
         agent.add_identity(&fixture_key(3), &[]).await.unwrap();
         assert_agent_error("rejected").await;
         agent.add_identity(&fixture_key(2), &[]).await.unwrap();
+        super::sftp::browser::hosts::restricted_agent_uses_only_the_configured_public_key().await;
         let peer = Peer::start().await;
         let session = peer.connect(Credentials::Agent).await.unwrap();
         session.disconnect().await.unwrap();

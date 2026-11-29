@@ -53,10 +53,21 @@ fn rejects_active_routes_and_authentication_requirements() {
         ("PreferredAuthentications keyboard-interactive", "disabled"),
         ("PubkeyAuthentication no", "disabled"),
         ("Match exec \"never execute\"", "Match"),
-        ("KexAlgorithms -trusted", "kexalgorithms"),
+        ("KexAlgorithms rsa-sha1", "KexAlgorithms"),
         ("HostKeyAlias @lab", "HostKeyAlias"),
         ("HostName other@lab", "HostName"),
         ("Include ~other/config", "Include path"),
+        ("User", "needs a value"),
+        (
+            "IdentityFile none\nIdentityFile key",
+            "only 'none' or paths",
+        ),
+        ("IdentityFile ~another/key", "filename expansion"),
+        (
+            "UserKnownHostsFile known-%C",
+            "Unsupported SSH expansion token",
+        ),
+        ("Ciphers -aes*,,", "Empty SSH algorithm pattern"),
     ] {
         let (_root, config) = fixture(&format!("Host lab\n{value}\n"));
         let error = config.resolve("lab", &Auth::Agent).err().unwrap();
@@ -87,7 +98,7 @@ fn resolves_literal_trust_identity_and_paths_for_nondefault_port() {
     let direct = config.resolve("lab", &Auth::Agent).unwrap();
     assert_eq!(direct.endpoint.to_string(), "local@[::1]:2222");
     assert_eq!(direct.trust_name, "lab-key");
-    assert!(!direct.agent);
+    assert!(direct.agent && direct.identities_only);
     assert!(direct.require_known);
     assert!(direct.identities.is_empty());
     let key = russh::keys::PrivateKey::from(
@@ -123,4 +134,18 @@ fn duplicates_supported_fields_and_reports_omitted_routing_and_trust() {
         assert!(notice.contains(setting), "{setting}: {notice}");
     }
     assert!(config.resolve("lab", &Auth::Agent).is_err());
+}
+
+#[test]
+fn retains_first_transport_preferences_across_matching_sections() {
+    let (_root, config) = fixture(
+        "# Client policy\nHost=lab\n MACs ^hmac-sha2-256\nMatch all\n MACs hmac-sha2-512\n StrictHostKeyChecking yes\n",
+    );
+    let direct = config.resolve("lab", &Auth::Agent).unwrap();
+    assert!(direct.require_known);
+    assert_eq!(direct.preferred.mac[0], russh::mac::HMAC_SHA256);
+    assert_eq!(
+        direct.preferred.mac.len(),
+        russh::Preferred::DEFAULT.mac.len()
+    );
 }

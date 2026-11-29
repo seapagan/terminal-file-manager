@@ -51,45 +51,53 @@ impl<'a> Reader<'a> {
     }
 
     fn line(&mut self, text: &str, base: &Path, active: &mut bool) -> io::Result<()> {
-        let text = text.trim();
-        if text.is_empty() || text.starts_with('#') {
+        let Some((keyword, tail)) = directive(text) else {
             return Ok(());
-        }
-        let end = text
-            .find(|c: char| c.is_ascii_whitespace() || c == '=')
-            .unwrap_or(text.len());
-        let keyword = text[..end].to_ascii_lowercase();
-        let tail = text[end..].trim_start();
-        let tail = tail.strip_prefix('=').unwrap_or(tail).trim_start();
+        };
         if matches!(keyword.as_str(), "proxyjump" | "proxycommand") {
-            return if *active && self.host.is_some() {
-                let result = self.options.route(&keyword, tail);
-                self.previewable(&keyword, result)
-            } else {
-                Ok(())
-            };
+            return self.routing(&keyword, tail, *active);
         }
-        let words = words(tail)?;
-        if words.is_empty() {
-            return Err(invalid("SSH directive needs a value"));
-        }
+        let words = required_words(tail)?;
         match keyword.as_str() {
             "host" => *active = self.host(&words),
-            "match" if self.host.is_none() => *active = false,
-            "match" if words == ["all"] => *active = true,
-            "match" if self.draft => {
-                self.omitted.insert("Match".into());
-                *active = false;
-            }
-            "match" => return Err(invalid("SSH Match supports only 'all'")),
-            "include" if *active => self.include(words, base)?,
-            _ if *active && self.host.is_some() => {
-                let result = self.options.apply(keyword.clone(), words);
-                self.previewable(&keyword, result)?;
-            }
+            "match" => *active = self.match_section(&words)?,
+            _ if *active => self.setting(keyword, words, base)?,
             _ => {}
         }
         Ok(())
+    }
+
+    fn match_section(&mut self, words: &[String]) -> io::Result<bool> {
+        if self.host.is_none() {
+            return Ok(false);
+        }
+        if words == ["all"] {
+            return Ok(true);
+        }
+        if self.draft {
+            self.omitted.insert("Match".into());
+            return Ok(false);
+        }
+        Err(invalid("SSH Match supports only 'all'"))
+    }
+
+    fn routing(&mut self, keyword: &str, tail: &str, active: bool) -> io::Result<()> {
+        if !active || self.host.is_none() {
+            return Ok(());
+        }
+        let result = self.options.route(keyword, tail);
+        self.previewable(keyword, result)
+    }
+
+    fn setting(&mut self, keyword: String, words: Vec<String>, base: &Path) -> io::Result<()> {
+        if keyword == "include" {
+            return self.include(words, base);
+        }
+        if self.host.is_none() {
+            return Ok(());
+        }
+        let result = self.options.apply(keyword.clone(), words);
+        self.previewable(&keyword, result)
     }
 
     fn previewable(&mut self, keyword: &str, result: io::Result<()>) -> io::Result<()> {
@@ -132,6 +140,29 @@ impl<'a> Reader<'a> {
         }
         Ok(())
     }
+}
+
+fn directive(text: &str) -> Option<(String, &str)> {
+    let text = text.trim();
+    if text.is_empty() || text.starts_with('#') {
+        return None;
+    }
+    let end = text
+        .find(|c: char| c.is_ascii_whitespace() || c == '=')
+        .unwrap_or(text.len());
+    let tail = text[end..].trim_start();
+    Some((
+        text[..end].to_ascii_lowercase(),
+        tail.strip_prefix('=').unwrap_or(tail).trim_start(),
+    ))
+}
+
+fn required_words(tail: &str) -> io::Result<Vec<String>> {
+    let words = words(tail)?;
+    if words.is_empty() {
+        return Err(invalid("SSH directive needs a value"));
+    }
+    Ok(words)
 }
 
 fn at(path: &Path, error: impl std::fmt::Display) -> io::Error {
@@ -209,7 +240,7 @@ impl Options {
             | "updatehostkeys"
             | "requesttty"
             | "gssapidelegatecredentials" => value == "no",
-            "ciphers" | "kexalgorithms" | "macs" => value.starts_with('^'),
+            "ciphers" | "kexalgorithms" | "macs" => true,
             _ => false,
         };
         if !supported {

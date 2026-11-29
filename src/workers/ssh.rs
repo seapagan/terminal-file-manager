@@ -323,6 +323,8 @@ fn resolve(request: Connect) -> io::Result<(config::Direct, PathBuf, Auth)> {
             require_known: false,
             identities: Vec::new(),
             agent: true,
+            identities_only: false,
+            preferred: russh::Preferred::DEFAULT,
         },
     };
     Ok((direct, home, request.auth))
@@ -352,6 +354,15 @@ async fn login(
 
 async fn configured_keys(session: &mut Session, host: &config::Direct) -> io::Result<()> {
     let mut last = None;
+    if host.agent && host.identities_only {
+        match session
+            .login_configured_agent(&host.endpoint.user, &host.identities)
+            .await
+        {
+            Ok(()) => return Ok(()),
+            Err(error) => last = Some(error),
+        }
+    }
     for path in &host.identities {
         let result = session
             .login(
@@ -364,10 +375,12 @@ async fn configured_keys(session: &mut Session, host: &config::Direct) -> io::Re
             .await;
         match result {
             Ok(()) => return Ok(()),
-            Err(error) => last = Some(error),
+            Err(error) => {
+                last.get_or_insert(error);
+            }
         }
     }
-    if host.agent {
+    if host.agent && !host.identities_only {
         return session.login(&host.endpoint.user, Credentials::Agent).await;
     }
     Err(last.unwrap_or_else(|| {
@@ -382,14 +395,9 @@ async fn verify(
     challenge: oneshot::Sender<Challenge>,
     approval: oneshot::Receiver<bool>,
 ) -> io::Result<Session> {
-    let files = Arc::new(direct.files.clone());
     let endpoint = &direct.endpoint;
-    let (host, port, name) = (
-        endpoint.host.as_str(),
-        endpoint.port,
-        direct.trust_name.as_str(),
-    );
-    match trust::negotiate(host, port, name, files.clone()).await? {
+    let name = &direct.trust_name;
+    match trust::negotiate(direct).await? {
         trust::Verified::Known(session) => Ok(session),
         trust::Verified::FirstUse(_) if direct.require_known => Err(io::Error::other(
             "StrictHostKeyChecking requires a known SSH host key",
@@ -397,7 +405,7 @@ async fn verify(
         trust::Verified::FirstUse(key) => {
             challenge
                 .send(Challenge {
-                    identity: name.into(),
+                    identity: name.to_owned(),
                     endpoint: endpoint.to_string(),
                     algorithm: key.algorithm().to_string(),
                     fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
@@ -406,7 +414,7 @@ async fn verify(
             let remember = approval
                 .await
                 .map_err(|_| io::Error::other("SSH connection cancelled"))?;
-            trust::confirmed(host, port, name, files, key, remember).await
+            trust::confirmed(direct, key, remember).await
         }
     }
 }

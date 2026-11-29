@@ -63,15 +63,18 @@ The active pane opens the server's initial directory in read-only mode.
 Click a path segment to open that directory. Click the ellipsis or press Alt+l
 to choose an ancestor from the full path. You can mark entries, inspect
 listing metadata and copy paths from the SSH pane.
-Press F3 to search OpenSSH aliases and recent manual connections. You can
-also type an alias on its own to use OpenSSH settings. TFM reads
+Type a configured alias on its own to use OpenSSH settings. TFM reads
 `~/.ssh/config` and the system SSH config, including matching `Include` files.
-An explicit `user@host[:port]` uses a direct connection. It uses the resolved host, port and user, tries configured
-identity files before the agent, and honours `HostKeyAlias`,
+A literal `user@host[:port]` uses the entered address. An alias resolves to
+its configured host, port and user. Both connect directly. For aliases, TFM
+uses configured identity files and the agent, and honours `HostKeyAlias`,
 `UserKnownHostsFile` and `GlobalKnownHostsFile`. Select Private key to enter
 a passphrase for an encrypted key. TFM rejects settings that require
 unsupported routing, authentication or trust. Jump hosts and
 keyboard-interactive authentication are separate M3 follow-ups.
+`IdentitiesOnly yes` limits the agent to keys matching configured identity
+files. `Ciphers`, `KexAlgorithms` and `MACs` accept replacement lists and
+the `+`, `-` and `^` modifiers within TFM’s supported transport algorithms.
 
 The F3 picker groups recently used connections, TFM saved hosts and OpenSSH
 aliases. Use F3 New for an empty editor, F4 Save to promote a recent manual

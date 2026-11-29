@@ -243,19 +243,23 @@ pub(crate) enum Verified {
     FirstUse(PublicKey),
 }
 
-pub(crate) async fn negotiate(
-    host: &str,
-    port: u16,
-    name: &str,
-    files: std::sync::Arc<Files>,
-) -> io::Result<Verified> {
-    let lookup = name.to_owned();
+pub(crate) async fn negotiate(direct: &super::config::Direct) -> io::Result<Verified> {
+    let name = &direct.trust_name;
+    let lookup = name.clone();
+    let files = direct.files.clone();
     let records = tokio::task::spawn_blocking(move || files.load(&lookup))
         .await
         .map_err(io::Error::other)??;
     let observation = std::sync::Arc::new(std::sync::OnceLock::new());
     let check = super::PinnedHost::Known(records, observation.clone());
-    match super::Session::negotiate(host, port, check).await {
+    match super::Session::negotiate(
+        &direct.endpoint.host,
+        direct.endpoint.port,
+        check,
+        &direct.preferred,
+    )
+    .await
+    {
         Ok(session) => Ok(Verified::Known(session)),
         Err(error) => match observation.get() {
             Some(super::HostObservation::FirstUse(key)) => Ok(Verified::FirstUse(key.clone())),
@@ -266,20 +270,24 @@ pub(crate) async fn negotiate(
 }
 
 pub(crate) async fn confirmed(
-    host: &str,
-    port: u16,
-    name: &str,
-    files: std::sync::Arc<Files>,
+    direct: &super::config::Direct,
     key: PublicKey,
     remember: bool,
 ) -> io::Result<super::Session> {
+    let files = direct.files.clone();
     let expected = key.clone();
-    let name = name.to_owned();
+    let name = direct.trust_name.clone();
     tokio::task::spawn_blocking(move || files.confirm(&name, &expected, remember))
         .await
         .map_err(io::Error::other)??;
     // Reconnect using the exact key displayed to the user.
-    super::Session::negotiate(host, port, super::PinnedHost::Pinned(key)).await
+    super::Session::negotiate(
+        &direct.endpoint.host,
+        direct.endpoint.port,
+        super::PinnedHost::Pinned(key),
+        &direct.preferred,
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -1,4 +1,6 @@
 //! SSH connection, private-key search and host confirmation share the modal shell.
+mod hosts;
+
 use super::{
     modal::{self, Row, actions::Action},
     text_input::Cursor,
@@ -103,18 +105,30 @@ pub(crate) fn layout(dialog: &Dialog, area: Rect) -> Layout {
 }
 
 fn protect_confirmation(dialog: &Dialog, shell: &mut modal::Layout<Intent>, rows: usize) {
-    let fits = shell.body.width > 0 && rows <= usize::from(shell.body.height);
-    let trust_visible = dialog.trust.is_some() && fits && shell.actions.len() == 3;
-    let hide_removal = matches!(dialog.management, Some(Management::Remove(_)))
-        && (!fits || shell.actions.len() < 2);
-    let hide_save = hide_removal || dialog.draft_note.is_some() && !fits;
+    let Some(buttons) = confirmation_buttons(dialog) else {
+        return;
+    };
+    if shell.body.width > 0
+        && rows <= usize::from(shell.body.height)
+        && shell.actions.len() >= buttons
+    {
+        return;
+    }
     for region in &mut shell.actions {
-        match region.action.intent {
-            Intent::Trust(_) if !trust_visible => region.action.enabled = false,
-            Intent::SaveHost if hide_save => region.action.enabled = false,
-            _ => {}
+        if matches!(region.action.intent, Intent::Trust(_) | Intent::SaveHost) {
+            region.action.enabled = false;
         }
     }
+}
+
+fn confirmation_buttons(dialog: &Dialog) -> Option<usize> {
+    if dialog.trust.is_some() {
+        return Some(3);
+    }
+    if matches!(dialog.management, Some(Management::Remove(_))) {
+        return Some(2);
+    }
+    dialog.draft_note.as_ref().map(|_| 1)
 }
 
 fn action_group(dialog: &Dialog) -> (&'static str, Vec<Action<Intent>>, Option<usize>) {
@@ -236,7 +250,7 @@ fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
         return trust_rows(trust, width);
     }
     if let Some(search) = &dialog.hosts {
-        return host_rows(search, width);
+        return hosts::rows(search, width);
     }
     if let Some(picker) = &dialog.picker {
         return picker_rows(picker, width);
@@ -245,16 +259,7 @@ fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
         return prose("Reading OpenSSH connection settings…", Role::Muted, width);
     }
     if let Some(Management::Remove(entry)) = &dialog.management {
-        let location = if entry.section == Section::Recent {
-            "recent history"
-        } else {
-            "saved hosts"
-        };
-        return prose(
-            &format!("Remove {} from {location}?", entry.host.label(false)),
-            Role::Warning,
-            width,
-        );
+        return removal_rows(entry, width);
     }
     if dialog.session_menu {
         return match &dialog.connected {
@@ -270,6 +275,19 @@ fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
         );
     }
     form_rows(dialog, width)
+}
+
+fn removal_rows(entry: &Entry, width: u16) -> Vec<Row<Field>> {
+    let location = if entry.section == Section::Recent {
+        "recent history"
+    } else {
+        "saved hosts"
+    };
+    prose(
+        &format!("Remove {} from {location}?", entry.host.label(false)),
+        Role::Warning,
+        width,
+    )
 }
 
 fn form_rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
@@ -326,33 +344,6 @@ fn picker_rows(picker: &Picker, width: u16) -> Vec<Row<Field>> {
     )
 }
 
-fn host_rows(search: &Search<Entry>, width: u16) -> Vec<Row<Field>> {
-    let mut rows = Vec::new();
-    let mut current = None;
-    for (index, (entry, label)) in search.matches().enumerate() {
-        if current != Some(entry.section) {
-            rows.push(
-                Row::styled(entry.section.title(), Role::Muted)
-                    .single_line()
-                    .wrap(width)
-                    .pop()
-                    .expect("one heading"),
-            );
-            current = Some(entry.section);
-        }
-        rows.push(result_row(
-            &format!("  {label}"),
-            index,
-            search.selected,
-            width,
-        ));
-    }
-    if rows.is_empty() {
-        return prose("No matching SSH hosts.", Role::Muted, width);
-    }
-    rows
-}
-
 fn result_rows<T>(search: &Search<T>, empty: &str, width: u16) -> Vec<Row<Field>> {
     let mut rows: Vec<_> = search
         .matches()
@@ -399,17 +390,10 @@ fn start(dialog: &Dialog, shell: &modal::Layout<Intent>, rows: &[Row<Field>]) ->
 }
 
 fn row(dialog: &Dialog, field: Field, width: u16) -> Row<Field> {
-    let focused = dialog.focus == field;
-    let field_row = |label, value| {
-        let marker = if focused { "›" } else { " " };
-        Row::field(&format!("{marker} {label}"), value, field, focused)
-            .label_width(if width >= 34 { 19 } else { 0 })
-    };
+    let field_row = |label, value| labelled_row(dialog.focus == field, width, field, label, value);
     match field {
         Field::Name => {
-            let Some(Management::Edit { name, editor, .. }) = &dialog.management else {
-                unreachable!("managed host form")
-            };
+            let (name, editor) = managed_name(dialog);
             field_row("Name", name).editor(editor)
         }
         Field::Endpoint if dialog.endpoint.is_empty() => {
@@ -428,6 +412,22 @@ fn row(dialog: &Dialog, field: Field, width: u16) -> Row<Field> {
         }
         _ => unreachable!("connection form field"),
     }
+}
+
+fn labelled_row(focused: bool, width: u16, field: Field, label: &str, value: &str) -> Row<Field> {
+    let marker = if focused { "›" } else { " " };
+    Row::field(&format!("{marker} {label}"), value, field, focused).label_width(if width >= 34 {
+        19
+    } else {
+        0
+    })
+}
+
+fn managed_name(dialog: &Dialog) -> (&str, &crate::editor::Editor) {
+    let Some(Management::Edit { name, editor, .. }) = &dialog.management else {
+        unreachable!("managed host form")
+    };
+    (name, editor)
 }
 
 impl Layout {
@@ -513,130 +513,4 @@ fn row_cursor(row: &Row<Field>, area: Rect, offset: u16) -> Option<Cursor> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn removal_cannot_be_confirmed_when_the_host_name_does_not_fit() {
-        let mut dialog = Dialog::default();
-        dialog.management = Some(Management::Remove(Entry {
-            section: Section::Managed,
-            host: crate::ssh::dialog::Host::Managed(crate::ssh::profiles::Profile {
-                name: "long-managed-host".repeat(3),
-                endpoint: "user@host:22".into(),
-                authentication: Method::Agent,
-                identity_file: None,
-            }),
-        }));
-        let narrow = layout(&dialog, Rect::new(0, 0, 24, 5));
-        assert_eq!(narrow.action(0), None);
-        let ready = layout(&dialog, Rect::new(0, 0, 100, 24));
-        assert_eq!(ready.action(0), Some(Intent::SaveHost));
-    }
-
-    #[test]
-    fn mouse_selects_authentication_method_and_exact_search_result() {
-        let mut controller = crate::input::Controller::new(
-            crate::app::App::new("ssh-dialogue-fixture".into()),
-            crate::input::Bindings::new(&Default::default()).unwrap(),
-            Default::default(),
-        );
-        controller.app.ssh_dialog = Some(Dialog::default());
-        let area = Rect::new(0, 0, 100, 24);
-        let body = layout(controller.app.ssh_dialog.as_ref().unwrap(), area)
-            .shell
-            .body;
-        click_dialogue(&mut controller, area, body.x, body.y + 1);
-        assert_eq!(
-            controller.app.ssh_dialog.as_ref().unwrap().focus,
-            Field::Method
-        );
-        click_dialogue(&mut controller, area, body.x, body.y + 1);
-        let dialog = controller.app.ssh_dialog.as_mut().unwrap();
-        assert_eq!(dialog.focus, Field::Method);
-        assert!(matches!(dialog.method, Method::Key));
-        let form = layout(dialog, area);
-        let browse = form
-            .shell
-            .actions
-            .iter()
-            .find(|region| region.action.intent == Intent::Browse)
-            .unwrap()
-            .area;
-        click_dialogue(&mut controller, area, browse.x, browse.y);
-        let dialog = controller.app.ssh_dialog.as_mut().unwrap();
-        assert!(matches!(dialog.picker, Some(Picker::Requested)));
-        dialog.picker = Some(Picker::Search(Search::new(
-            ["first", "second"].map(std::path::PathBuf::from).to_vec(),
-            |path| path.display().to_string(),
-        )));
-        let picker = layout(dialog, area);
-        let body = picker.shell.body;
-        click_dialogue(&mut controller, area, body.x, body.y + 1);
-        let dialog = controller.app.ssh_dialog.as_ref().unwrap();
-        assert_eq!(dialog.identity, "second");
-        assert!(dialog.picker.is_none());
-        let close = layout(dialog, area).shell.close.unwrap();
-        click_dialogue(&mut controller, area, close.x, close.y);
-        assert!(controller.app.ssh_dialog.is_none());
-    }
-
-    fn click_dialogue(c: &mut crate::input::Controller, area: Rect, column: u16, row: u16) {
-        use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-        let geometry = crate::ui::geometry(&c.app, area);
-        c.handle(
-            Event::Mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column,
-                row,
-                modifiers: KeyModifiers::NONE,
-            }),
-            &geometry,
-            Default::default(),
-        );
-    }
-
-    #[test]
-    fn fingerprints_remain_complete_and_hidden_confirmation_cannot_be_used() {
-        let fingerprint = "SHA256:0123456789012345678901234567890123456789012";
-        let challenge = crate::ssh::dialog::Challenge {
-            identity: "test.example.com".into(),
-            endpoint: "alice@test.example.com".into(),
-            algorithm: "ssh-ed25519".into(),
-            fingerprint: fingerprint.into(),
-        };
-        let mut dialog = Dialog::default();
-        dialog.trust = Some(challenge);
-        let narrow = layout(&dialog, Rect::new(0, 0, 45, 30));
-        assert_eq!(narrow.action(0), Some(Intent::Trust(false)));
-        assert!(
-            narrow
-                .rows
-                .iter()
-                .map(|r| r.text.as_str())
-                .collect::<String>()
-                .contains(fingerprint)
-        );
-        assert_eq!(layout(&dialog, Rect::new(0, 0, 45, 7)).action(0), None);
-    }
-
-    #[test]
-    fn a_secret_field_only_supplies_masked_text_to_the_renderer() {
-        let mut dialog = Dialog::default();
-        dialog.change_method(-1);
-        dialog.step(-1, std::iter::empty());
-        dialog.append_secret("møøse", 40);
-        let layout = layout(&dialog, Rect::new(0, 0, 100, 24));
-        let field = layout
-            .rows
-            .iter()
-            .find(|row| row.field == Some(Field::Secret))
-            .unwrap();
-        assert_eq!(field.text, "*****");
-        assert!(cursor(&layout).is_some());
-        dialog.erase_secret();
-        assert_eq!(dialog.secret_text(), "møøs");
-        dialog.change_method(1);
-        assert!(dialog.secret_text().is_empty());
-    }
-}
+mod tests;

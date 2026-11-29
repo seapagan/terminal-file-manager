@@ -1,4 +1,5 @@
 //! Resolve direct connections from OpenSSH client configuration.
+mod algorithms;
 mod draft;
 mod read;
 
@@ -15,6 +16,8 @@ pub(crate) struct Direct {
     pub require_known: bool,
     pub identities: Vec<PathBuf>,
     pub agent: bool,
+    pub identities_only: bool,
+    pub preferred: russh::Preferred,
 }
 
 pub(crate) struct Config {
@@ -99,56 +102,58 @@ impl Config {
         endpoint: Endpoint,
         opts: read::Options,
     ) -> io::Result<Direct> {
-        let trust_name = opts.value("hostkeyalias").map_or_else(
-            || trust::identity(&endpoint.host, endpoint.port),
-            str::to_owned,
-        );
-        if trust_name.is_empty()
-            || trust_name.contains(['*', '?', '!', ',', '|', '#', '%', '@'])
-            || trust_name
-                .chars()
-                .any(|ch| ch.is_whitespace() || ch.is_control())
-        {
-            return Err(invalid("Invalid HostKeyAlias in SSH config"));
-        }
-        let paths = |key, defaults: Vec<PathBuf>| -> io::Result<Vec<PathBuf>> {
-            let Some(values) = opts.values(key) else {
-                return Ok(defaults);
-            };
-            if values.iter().any(|value| value == "none") {
-                return if values.len() == 1 {
-                    Ok(Vec::new())
-                } else {
-                    Err(invalid("SSH file list must contain only 'none' or paths"))
-                };
-            }
-            values
-                .iter()
-                .map(|path| self.path(path, alias, &endpoint, &trust_name))
-                .collect()
-        };
+        let trust_name = trust_name(&endpoint, opts.value("hostkeyalias"))?;
+        let paths =
+            |key, defaults| self.paths(opts.values(key), defaults, alias, &endpoint, &trust_name);
         let (user, global) = trust::file_defaults(&self.home, self.system.as_deref());
-        let user = paths("userknownhostsfile", user)?;
-        let global = paths("globalknownhostsfile", global)?;
-        let identities = paths(
-            "identityfile",
-            ["id_rsa", "id_ecdsa", "id_ed25519"]
-                .map(|name| self.home.join(".ssh").join(name))
-                .into(),
-        )?;
+        let files = trust::Files::new(
+            paths("userknownhostsfile", user)?,
+            paths("globalknownhostsfile", global)?,
+            opts.value("hashknownhosts") == Some("yes"),
+        );
+        let identities = paths("identityfile", self.default_identities())?;
         if identities.len() > 16 {
             return Err(invalid("SSH config exceeds 16 identity files"));
         }
-        let agent = opts.value("identitiesonly") != Some("yes")
-            && opts.value("identityagent") != Some("none");
         Ok(Direct {
             endpoint,
             trust_name,
             identities,
-            agent,
-            files: trust::Files::new(user, global, opts.value("hashknownhosts") == Some("yes")),
+            agent: opts.value("identityagent") != Some("none"),
+            identities_only: opts.value("identitiesonly") == Some("yes"),
+            preferred: algorithms::preferences(&opts)?,
+            files,
             require_known: opts.value("stricthostkeychecking") == Some("yes"),
         })
+    }
+
+    fn default_identities(&self) -> Vec<PathBuf> {
+        ["id_rsa", "id_ecdsa", "id_ed25519"]
+            .map(|name| self.home.join(".ssh").join(name))
+            .into()
+    }
+
+    fn paths(
+        &self,
+        values: Option<&[String]>,
+        defaults: Vec<PathBuf>,
+        alias: &str,
+        endpoint: &Endpoint,
+        trust: &str,
+    ) -> io::Result<Vec<PathBuf>> {
+        let Some(values) = values else {
+            return Ok(defaults);
+        };
+        if values == ["none"] {
+            return Ok(Vec::new());
+        }
+        if values.iter().any(|value| value == "none") {
+            return Err(invalid("SSH file list must contain only 'none' or paths"));
+        }
+        values
+            .iter()
+            .map(|path| self.path(path, alias, endpoint, trust))
+            .collect()
     }
 
     fn path(
@@ -162,16 +167,8 @@ impl Config {
             return Err(invalid("Unsupported SSH filename expansion"));
         }
         let port = endpoint.port.to_string();
-        let value = expand(value, |token| match token {
-            '%' => Some("%"),
-            'h' => Some(&endpoint.host),
-            'n' => Some(alias),
-            'p' => Some(&port),
-            'r' => Some(&endpoint.user),
-            'u' => Some(&self.local_user),
-            'd' => self.home.to_str(),
-            'k' => Some(trust),
-            _ => None,
+        let value = expand(value, |token| {
+            self.filename_token(token, alias, endpoint, trust, &port)
         })?;
         let path = key_picker::expand(Path::new(&value), &self.home);
         if path.as_os_str().is_empty() {
@@ -179,6 +176,42 @@ impl Config {
         }
         Ok(self.home.join(path))
     }
+
+    fn filename_token<'a>(
+        &'a self,
+        token: char,
+        alias: &'a str,
+        endpoint: &'a Endpoint,
+        trust: &'a str,
+        port: &'a str,
+    ) -> Option<&'a str> {
+        match token {
+            '%' => Some("%"),
+            'h' => Some(&endpoint.host),
+            'n' => Some(alias),
+            'p' => Some(port),
+            'r' => Some(&endpoint.user),
+            'u' => Some(&self.local_user),
+            'd' => self.home.to_str(),
+            'k' => Some(trust),
+            _ => None,
+        }
+    }
+}
+
+fn trust_name(endpoint: &Endpoint, alias: Option<&str>) -> io::Result<String> {
+    let Some(alias) = alias else {
+        return Ok(trust::identity(&endpoint.host, endpoint.port));
+    };
+    if alias.is_empty()
+        || alias.contains(['*', '?', '!', ',', '|', '#', '%', '@'])
+        || alias
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(invalid("Invalid HostKeyAlias in SSH config"));
+    }
+    Ok(alias.into())
 }
 
 fn expand<'a>(input: &str, token: impl Fn(char) -> Option<&'a str>) -> io::Result<String> {

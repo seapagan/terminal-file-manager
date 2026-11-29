@@ -20,6 +20,14 @@ impl Files {
         if self.approve(identity, key)? {
             return Ok(());
         }
+        self.remember_key(identity, key)?;
+        match self.load(identity)?.verify(key) {
+            Verdict::Known => Ok(()),
+            verdict => Err(refusal(verdict, identity)),
+        }
+    }
+
+    fn remember_key(&self, identity: &str, key: &PublicKey) -> io::Result<()> {
         let target = self.write_target()?;
         let line = format!(
             "\n{} {}\n",
@@ -30,11 +38,7 @@ impl Files {
             },
             key.to_openssh().map_err(io::Error::other)?
         );
-        append(&target, line.as_bytes())?;
-        match self.load(identity)?.verify(key) {
-            Verdict::Known => Ok(()),
-            verdict => Err(refusal(verdict, identity)),
-        }
+        append(&target, line.as_bytes())
     }
 
     fn lock_writer(&self) -> io::Result<fs::File> {
@@ -78,25 +82,8 @@ impl Files {
     }
 
     fn write_target(&self) -> io::Result<std::path::PathBuf> {
-        let user = self.user_target()?;
-        let parent = user
-            .parent()
-            .ok_or_else(|| io::Error::other("Missing known_hosts parent directory"))?
-            .canonicalize()?;
-        let target = parent.join(
-            user.file_name()
-                .ok_or_else(|| io::Error::other("Missing known_hosts filename"))?,
-        );
-        let object = crate::fs::inspect_identity(&target)
-            .identity
-            .and_then(|value| value.object);
-        for path in self.paths.iter().skip(1) {
-            if aliases(path, &target, object)? {
-                return Err(io::Error::other(
-                    "User known_hosts overlaps another trust file",
-                ));
-            }
-        }
+        let target = canonical_target(self.user_target()?)?;
+        self.require_distinct(&target)?;
         match fs::symlink_metadata(&target) {
             Ok(metadata) if metadata.is_file() => Ok(target),
             Ok(_) => Err(io::Error::other("User known_hosts must be a regular file")),
@@ -104,6 +91,31 @@ impl Files {
             Err(error) => Err(error),
         }
     }
+
+    fn require_distinct(&self, target: &Path) -> io::Result<()> {
+        let object = crate::fs::inspect_identity(target)
+            .identity
+            .and_then(|value| value.object);
+        for path in self.paths.iter().skip(1) {
+            if aliases(path, target, object)? {
+                return Err(io::Error::other(
+                    "User known_hosts overlaps another trust file",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn canonical_target(user: &Path) -> io::Result<std::path::PathBuf> {
+    let parent = user
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing known_hosts parent directory"))?
+        .canonicalize()?;
+    Ok(parent.join(
+        user.file_name()
+            .ok_or_else(|| io::Error::other("Missing known_hosts filename"))?,
+    ))
 }
 
 fn hashed_name(identity: &str) -> io::Result<String> {

@@ -44,16 +44,24 @@ pub(super) fn handle(controller: &mut Controller, event: &Event, geometry: &Geom
 }
 
 fn apply(controller: &mut Controller, intent: Intent) {
-    let dialog = controller.app.ssh_dialog.as_mut().expect("SSH dialogue");
     match intent {
         Intent::Cancel => cancel(controller),
-        Intent::Disconnect => {
-            controller.ssh_release = Some(dialog.pane);
-            controller.app.ssh_dialog = None;
-        }
+        Intent::Hosts => controller.open_ssh_hosts(),
+        Intent::Connect => submit(controller),
+        Intent::Disconnect => disconnect(controller),
+        other => apply_dialog(controller, other),
+    }
+}
+
+fn disconnect(controller: &mut Controller) {
+    controller.ssh_release = controller.app.ssh_dialog.take().map(|dialog| dialog.pane);
+}
+
+fn apply_dialog(controller: &mut Controller, intent: Intent) {
+    let dialog = controller.app.ssh_dialog.as_mut().expect("SSH dialogue");
+    match intent {
         Intent::Another => dialog.session_menu = false,
         Intent::Browse => dialog.picker = Some(Picker::Requested),
-        Intent::Hosts => controller.open_ssh_hosts(),
         Intent::Manage(action) => manage(dialog, action),
         Intent::SaveHost => match dialog.change() {
             Ok(change) => controller.ssh_profile_change = Some(change),
@@ -64,7 +72,7 @@ fn apply(controller: &mut Controller, intent: Intent) {
             controller.ssh_approval = Some(remember);
         }
         Intent::Pick(index) => pick(dialog, index),
-        Intent::Connect => submit(controller),
+        _ => unreachable!("dialogue-only SSH action"),
     }
 }
 
@@ -208,12 +216,16 @@ fn key_input(dialog: &mut Dialog, key: KeyEvent, geometry: &Geometry) -> Option<
     if key.code == KeyCode::Esc {
         return Some(Intent::Cancel);
     }
-    if dialog.trust.is_some()
-        || dialog.session_menu
-        || dialog.duplicate_pending
-        || matches!(dialog.management, Some(Management::Remove(_)))
-    {
-        return choose_action(dialog, key, geometry.ssh.as_ref());
+    route_key(dialog, key, geometry.ssh.as_ref())
+}
+
+fn route_key(
+    dialog: &mut Dialog,
+    key: KeyEvent,
+    layout: Option<&crate::ui::ssh::Layout>,
+) -> Option<Intent> {
+    if dialog.choosing_action() {
+        return choose_action(dialog, key, layout);
     }
     if let Some(search) = &mut dialog.hosts {
         return HostAction::shortcut(key.code).map_or_else(
@@ -221,16 +233,13 @@ fn key_input(dialog: &mut Dialog, key: KeyEvent, geometry: &Geometry) -> Option<
             |action| Some(Intent::Manage(action)),
         );
     }
-    if dialog.duplicate_pending {
-        return None;
-    }
     if let Some(picker) = &mut dialog.picker {
         return match picker {
             Picker::Search(search) => search_key(search, key),
             _ => None,
         };
     }
-    form_key(dialog, key, geometry.ssh.as_ref())
+    form_key(dialog, key, layout)
 }
 
 fn choose_action(
@@ -291,17 +300,21 @@ fn form_key(
     }
     match key.code {
         KeyCode::Enter if key.kind == KeyEventKind::Press => {
-            return match dialog.focus {
-                Field::Button(index) => layout.action(index),
-                _ if dialog.management.is_some() => layout.action(0),
-                _ => Some(Intent::Connect),
-            };
+            return activate_form(dialog, layout);
         }
         KeyCode::F(3) if dialog.management.is_none() => return Some(Intent::Hosts),
         KeyCode::F(4) if matches!(dialog.method, Method::Key) => return Some(Intent::Browse),
         _ => form_navigation(dialog, key, layout),
     }
     None
+}
+
+fn activate_form(dialog: &Dialog, layout: &crate::ui::ssh::Layout) -> Option<Intent> {
+    match dialog.focus {
+        Field::Button(index) => layout.action(index),
+        _ if dialog.management.is_some() => layout.action(0),
+        _ => Some(Intent::Connect),
+    }
 }
 
 fn pending_key(
@@ -382,167 +395,4 @@ fn insert_form(dialog: &mut Dialog, text: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crossterm::event::KeyModifiers;
-    use ratatui::layout::Rect;
-
-    fn press(c: &mut Controller, code: KeyCode, modifiers: KeyModifiers) {
-        input(c, Event::Key(KeyEvent::new(code, modifiers)));
-    }
-
-    fn input(c: &mut Controller, event: Event) {
-        let geometry = crate::ui::geometry(&c.app, Rect::new(0, 0, 100, 24));
-        c.handle(event, &geometry, Default::default());
-    }
-
-    fn opener() -> Controller {
-        let mut c = Controller::new(
-            crate::app::App::new("ssh-dialogue-fixture".into()),
-            crate::input::Bindings::new(&Default::default()).unwrap(),
-            Default::default(),
-        );
-        press(&mut c, KeyCode::Char('s'), KeyModifiers::ALT);
-        c
-    }
-
-    #[test]
-    fn form_tabs_between_fields_and_buttons_in_both_directions() {
-        let mut c = opener();
-        press(&mut c, KeyCode::BackTab, KeyModifiers::SHIFT);
-        assert_eq!(c.app.ssh_dialog.as_ref().unwrap().focus, Field::Button(2));
-        for focus in [
-            Field::Endpoint,
-            Field::Method,
-            Field::Button(0),
-            Field::Button(1),
-        ] {
-            press(&mut c, KeyCode::Tab, KeyModifiers::NONE);
-            assert_eq!(c.app.ssh_dialog.as_ref().unwrap().focus, focus);
-        }
-        press(&mut c, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(c.app.ssh_dialog.as_ref().unwrap().hosts.is_some());
-        assert!(c.ssh_request.is_none());
-    }
-
-    #[test]
-    fn question_mark_opens_ssh_help_and_escape_returns_to_the_same_form() {
-        let mut c = opener();
-        press(&mut c, KeyCode::Char('?'), KeyModifiers::NONE);
-        assert_eq!(
-            c.app.context_help.as_ref().unwrap().topic.title(),
-            "Connect to SSH Help"
-        );
-        press(&mut c, KeyCode::Esc, KeyModifiers::NONE);
-        assert!(c.app.context_help.is_none());
-        assert_eq!(c.app.ssh_dialog.as_ref().unwrap().focus, Field::Endpoint);
-        press(&mut c, KeyCode::Char('u'), KeyModifiers::NONE);
-        assert_eq!(c.app.ssh_dialog.as_ref().unwrap().endpoint, "u");
-    }
-
-    #[test]
-    fn recent_host_search_resets_selection_after_paste_and_returns_to_form() {
-        let mut c = opener();
-        for endpoint in ["user@second.example", "user@first.example"] {
-            c.app
-                .ssh_history
-                .record(crate::ssh::history::Recent::Manual(
-                    crate::ssh::endpoint::Endpoint::parse(endpoint).unwrap(),
-                ));
-        }
-        press(&mut c, KeyCode::F(3), KeyModifiers::NONE);
-        press(&mut c, KeyCode::Down, KeyModifiers::NONE);
-        input(&mut c, Event::Paste("FIRST".into()));
-        press(&mut c, KeyCode::Up, KeyModifiers::NONE);
-        press(&mut c, KeyCode::Enter, KeyModifiers::NONE);
-        let dialog = c.app.ssh_dialog.as_ref().unwrap();
-        assert!(dialog.hosts.is_none());
-        assert_eq!(dialog.endpoint, "user@first.example:22");
-        assert!(c.ssh_request.is_none());
-    }
-
-    #[test]
-    fn password_paste_and_edit_keep_controls_out_of_the_submitted_secret() {
-        let mut c = opener();
-        press(&mut c, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(c.app.ssh_dialog.as_ref().unwrap().error.is_some());
-        input(&mut c, Event::Paste("user@host".into()));
-        for key in [KeyCode::Tab, KeyCode::Left, KeyCode::Tab, KeyCode::Enter] {
-            press(&mut c, key, KeyModifiers::NONE);
-        }
-        assert!(c.ssh_request.is_none());
-        input(&mut c, Event::Paste("first\nsecond".into()));
-        input(&mut c, Event::Paste("token界".into()));
-        press(&mut c, KeyCode::Backspace, KeyModifiers::NONE);
-        press(&mut c, KeyCode::Enter, KeyModifiers::NONE);
-        let request = c.ssh_request.take().unwrap();
-        let crate::ssh::dialog::Auth::Password(password) = request.auth else {
-            panic!("expected password authentication");
-        };
-        assert_eq!(password.as_ref(), b"token");
-        assert!(c.app.ssh_dialog.as_ref().unwrap().secret_text().is_empty());
-    }
-
-    #[test]
-    fn help_tracks_the_active_ssh_dialogue_and_preserves_it_when_closed() {
-        let mut c = opener();
-        press(&mut c, KeyCode::F(3), KeyModifiers::NONE);
-        assert_help(&mut c, "SSH hosts Help");
-        assert!(c.app.ssh_dialog.as_ref().unwrap().hosts.is_some());
-        press(&mut c, KeyCode::Esc, KeyModifiers::NONE);
-        press(&mut c, KeyCode::Tab, KeyModifiers::NONE);
-        press(&mut c, KeyCode::Right, KeyModifiers::NONE);
-        press(&mut c, KeyCode::F(4), KeyModifiers::NONE);
-        assert_help(&mut c, "SSH private key Help");
-        assert!(c.app.ssh_dialog.as_ref().unwrap().picker.is_some());
-        press(&mut c, KeyCode::Esc, KeyModifiers::NONE);
-
-        let dialog = c.app.ssh_dialog.as_mut().unwrap();
-        dialog.trust = Some(crate::ssh::dialog::Challenge {
-            identity: "host".into(),
-            endpoint: "user@host:22".into(),
-            algorithm: "ssh-ed25519".into(),
-            fingerprint: "SHA256:fixture".into(),
-        });
-        assert_help(&mut c, "SSH host verification Help");
-        assert!(c.app.ssh_dialog.as_ref().unwrap().trust.is_some());
-
-        let dialog = c.app.ssh_dialog.as_mut().unwrap();
-        dialog.trust = None;
-        dialog.session_menu = true;
-        assert_help(&mut c, "SSH connection Help");
-        press(&mut c, KeyCode::Tab, KeyModifiers::NONE);
-        press(&mut c, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(!c.app.ssh_dialog.as_ref().unwrap().session_menu);
-        assert!(c.ssh_release.is_none());
-    }
-
-    #[test]
-    fn manual_history_actions_keep_source_until_promotion() {
-        let mut c = opener();
-        use crate::ssh::{endpoint::Endpoint, history::Recent};
-        let original = Endpoint::parse("user@host").unwrap();
-        c.app.ssh_history.record(Recent::Manual(original.clone()));
-        press(&mut c, KeyCode::F(3), KeyModifiers::NONE);
-        press(&mut c, KeyCode::F(5), KeyModifiers::NONE);
-        let dialog = c.app.ssh_dialog.as_ref().unwrap();
-        assert_eq!(dialog.fields(), [Field::Endpoint]);
-        assert_eq!(dialog.endpoint, original.to_string());
-        assert_help(&mut c, "Manage SSH host Help");
-        press(&mut c, KeyCode::Esc, KeyModifiers::NONE);
-        press(&mut c, KeyCode::F(4), KeyModifiers::NONE);
-        let dialog = c.app.ssh_dialog.as_ref().unwrap();
-        assert_eq!(dialog.focus, Field::Name);
-        assert_eq!(dialog.endpoint, original.to_string());
-        press(&mut c, KeyCode::Esc, KeyModifiers::NONE);
-        press(&mut c, KeyCode::F(3), KeyModifiers::NONE);
-        assert!(c.app.ssh_dialog.as_ref().unwrap().endpoint.is_empty());
-    }
-
-    fn assert_help(c: &mut Controller, title: &str) {
-        press(c, KeyCode::F(1), KeyModifiers::NONE);
-        assert_eq!(c.app.context_help.as_ref().unwrap().topic.title(), title);
-        press(c, KeyCode::Esc, KeyModifiers::NONE);
-        assert!(c.app.context_help.is_none());
-    }
-}
+mod tests;

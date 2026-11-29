@@ -111,6 +111,10 @@ fn write_locked(path: &Path, change: Change) -> io::Result<Vec<Profile>> {
         }
         Change::Remove(original) => remove(&mut hosts, &original)?,
     }
+    store(path, hosts)
+}
+
+fn store(path: &Path, mut hosts: Vec<Profile>) -> io::Result<Vec<Profile>> {
     hosts.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     let definitions = Definitions { hosts };
     let text = toml::to_string_pretty(&definitions)

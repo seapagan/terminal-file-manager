@@ -173,6 +173,13 @@ pub(crate) enum Auth {
 }
 
 impl Dialog {
+    pub(crate) fn choosing_action(&self) -> bool {
+        self.trust.is_some()
+            || self.session_menu
+            || self.duplicate_pending
+            || matches!(self.management, Some(Management::Remove(_)))
+    }
+
     pub fn fields(&self) -> &'static [Field] {
         use Field::{Endpoint, Identity, Method as AuthMethod, Name, Secret};
         if matches!(
@@ -420,16 +427,7 @@ impl Dialog {
     }
 
     pub fn request(&mut self) -> Result<Connect, &'static str> {
-        let target = if let Some(endpoint) = Endpoint::parse(&self.endpoint) {
-            self.managed.as_ref().map_or_else(
-                || Target::Manual(endpoint.clone()),
-                |name| Target::Managed(endpoint.clone(), name.clone()),
-            )
-        } else if super::config::alias_name(self.endpoint.trim()) {
-            Target::OpenSsh(self.endpoint.trim().to_ascii_lowercase())
-        } else {
-            return Err("Enter an OpenSSH alias or user@host[:port].");
-        };
+        let target = self.target()?;
         let auth = match self.method {
             Method::Agent => Auth::Agent,
             Method::Key if self.identity.is_empty() => return Err("Enter your private key path."),
@@ -443,6 +441,20 @@ impl Dialog {
             Method::Password => Auth::Password(std::mem::take(&mut self.secret)),
         };
         Ok(Connect { target, auth })
+    }
+
+    fn target(&self) -> Result<Target, &'static str> {
+        let name = self.endpoint.trim();
+        if let Some(endpoint) = Endpoint::parse(name) {
+            return Ok(match &self.managed {
+                Some(name) => Target::Managed(endpoint, name.clone()),
+                None => Target::Manual(endpoint),
+            });
+        }
+        if super::config::alias_name(name) {
+            return Ok(Target::OpenSsh(name.to_ascii_lowercase()));
+        }
+        Err("Enter an OpenSSH alias or user@host[:port].")
     }
 }
 

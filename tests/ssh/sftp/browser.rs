@@ -1,4 +1,7 @@
 //! Exercise the instrumented application against the owned loopback SSH fixture.
+#[path = "browser/hosts.rs"]
+pub(crate) mod hosts;
+
 use super::{Event, LIMIT, PASSWORD, Peer, Subsystem, expect_event};
 use crate::{
     USER, fixture_key,
@@ -150,44 +153,6 @@ async fn stored_ssh_hosts_use_literal_endpoints_and_prompt_for_secrets() {
         fs::read_to_string(home.history()).unwrap(),
         "tfm\twork fixture\n"
     );
-    peer.server_finished().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn openssh_alias_uses_an_included_identity_and_its_own_known_hosts() {
-    let (events, _received) = mpsc::unbounded_channel();
-    let fixture = || Subsystem {
-        events: Some(events.clone()),
-        ..Subsystem::default()
-    };
-    let peer = Peer::start_sequence([Subsystem::default(), fixture(), fixture()]).await;
-    let home = Home::new(peer.port);
-    let ssh = home.root.path().join(".ssh");
-    fs::write(ssh.join("config"), "Include direct.conf\n").unwrap();
-    fs::write(ssh.join("direct.conf"), format!(
-        "Host lab\nHostName 127.0.0.1\nPort {}\nUser {USER}\nIdentityFile ~/.ssh/fixture-identity\nIdentitiesOnly yes\nHostKeyAlias lab-key\nUserKnownHostsFile ~/.ssh/lab-hosts\nGlobalKnownHostsFile none\nHashKnownHosts no\n",
-        peer.port
-    )).unwrap();
-    let steps = [("local-marker", "\x1bs"), ("Authentication", "lab\r")];
-    let mut first = steps.to_vec();
-    first.extend([("Verify SSH host", "\x1b[D\r"), ("SSH read-only", "q")]);
-    let output = home.run(&first);
-    assert!(output.contains("lab-key"));
-    let remembered = fs::read_to_string(ssh.join("lab-hosts")).unwrap();
-    assert!(remembered.trim().starts_with("lab-key ssh-ed25519 "));
-    assert!(!home.known_hosts().exists());
-    assert_eq!(
-        fs::read_to_string(home.history()).unwrap(),
-        "openssh\tlab\n"
-    );
-    let again = [
-        ("local-marker", "\x1bs"),
-        ("Authentication", "\x1bOR"),
-        ("lab · OpenSSH", "lb\r"),
-        ("Authentication", "\r"),
-        ("SSH read-only", "q"),
-    ];
-    assert!(!home.run(&again).contains("Verify SSH host"));
     peer.server_finished().await.unwrap();
 }
 

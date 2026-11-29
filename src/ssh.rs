@@ -79,13 +79,24 @@ impl Session {
         trusted_key: PublicKey,
         credentials: Credentials<'_>,
     ) -> io::Result<Self> {
-        let mut session = Self::negotiate(host, port, PinnedHost::Pinned(trusted_key)).await?;
+        let mut session = Self::negotiate(
+            host,
+            port,
+            PinnedHost::Pinned(trusted_key),
+            &russh::Preferred::DEFAULT,
+        )
+        .await?;
         session.login(user, credentials).await?;
         Ok(session)
     }
 
-    async fn negotiate(host: &str, port: u16, check: PinnedHost) -> io::Result<Self> {
-        let config = check.config()?;
+    async fn negotiate(
+        host: &str,
+        port: u16,
+        check: PinnedHost,
+        preferred: &russh::Preferred,
+    ) -> io::Result<Self> {
+        let config = check.config(preferred.clone())?;
         let proof = match &check {
             PinnedHost::Pinned(key) => Ok(key.clone()),
             PinnedHost::Known(_, observation) => Err(observation.clone()),
@@ -123,6 +134,30 @@ impl Session {
         .await
         .map_err(|_| timed_out("SSH authentication timed out"))??;
         self.authentication = Some(authentication);
+        Ok(())
+    }
+
+    pub(crate) async fn login_configured_agent(
+        &mut self,
+        user: &str,
+        paths: &[std::path::PathBuf],
+    ) -> io::Result<()> {
+        let paths = paths.to_vec();
+        let allowed = tokio::task::spawn_blocking(move || {
+            paths
+                .iter()
+                .filter_map(|path| identity_key(path))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(io::Error::other)?;
+        let authentication = timeout(
+            CONNECT_TIMEOUT,
+            agent(&mut self.handle, user, Some(&allowed)),
+        )
+        .await
+        .map_err(|_| timed_out("SSH authentication timed out"))??;
+        self.authentication = Some(authentication.ok_or_else(rejected_credentials)?);
         Ok(())
     }
 
@@ -193,8 +228,11 @@ impl client::Handler for PinnedHost {
 }
 
 impl PinnedHost {
-    fn config(&self) -> io::Result<client::Config> {
-        let mut config = client::Config::default();
+    fn config(&self, preferred: russh::Preferred) -> io::Result<client::Config> {
+        let mut config = client::Config {
+            preferred,
+            ..client::Config::default()
+        };
         let preferred = config.preferred.key.to_mut();
         preferred.retain(modern_host_key);
         match self {
@@ -252,16 +290,29 @@ async fn authenticate(
             .map_err(|e| io::Error::other(format!("SSH password authentication failed: {e}")))?
             .success()
             .then_some(Authentication::Password),
-        Credentials::Agent => agent(handle, user).await?,
+        Credentials::Agent => agent(handle, user, None).await?,
     };
-    if let Some(authentication) = accepted {
-        Ok(authentication)
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "SSH server rejected the credentials or requires another authentication factor",
-        ))
-    }
+    accepted.ok_or_else(rejected_credentials)
+}
+
+fn rejected_credentials() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "SSH server rejected the credentials or requires another authentication factor",
+    )
+}
+
+fn identity_key(path: &Path) -> Option<PublicKey> {
+    let mut sidecar = path.as_os_str().to_os_string();
+    sidecar.push(".pub");
+    russh::keys::load_public_key(path)
+        .ok()
+        .or_else(|| russh::keys::load_public_key(sidecar).ok())
+        .or_else(|| {
+            russh::keys::PrivateKey::read_openssh_file(path)
+                .ok()
+                .map(|key| key.public_key().clone())
+        })
 }
 
 async fn private_key(
@@ -311,6 +362,7 @@ async fn rsa_hash(handle: &client::Handle<PinnedHost>) -> io::Result<Option<Hash
 async fn agent(
     handle: &mut client::Handle<PinnedHost>,
     user: &str,
+    allowed: Option<&[PublicKey]>,
 ) -> io::Result<Option<Authentication>> {
     #[cfg(unix)]
     let agent = AgentClient::connect_env().await;
@@ -323,15 +375,7 @@ async fn agent(
         .request_identities()
         .await
         .map_err(|e| io::Error::other(format!("Could not list SSH agent identities: {e}")))?;
-    let mut keys = identities
-        .into_iter()
-        .filter_map(plain_agent_key)
-        .peekable();
-    if keys.peek().is_none() {
-        return Err(io::Error::other(
-            "The local SSH agent has no plain public keys. Load a key first.",
-        ));
-    }
+    let keys = select_agent_keys(identities, allowed)?;
     for key in keys {
         let hash = if key.algorithm().is_rsa() {
             let Some(hash) = rsa_hash(handle).await? else {
@@ -351,6 +395,33 @@ async fn agent(
         }
     }
     Ok(None)
+}
+
+fn select_agent_keys(
+    identities: Vec<AgentIdentity>,
+    allowed: Option<&[PublicKey]>,
+) -> io::Result<Vec<PublicKey>> {
+    let keys: Vec<_> = identities.into_iter().filter_map(plain_agent_key).collect();
+    let keys = match allowed {
+        Some(allowed) => allowed
+            .iter()
+            .filter_map(|expected| {
+                keys.iter()
+                    .find(|key| key.key_data() == expected.key_data())
+                    .cloned()
+            })
+            .collect(),
+        None => keys,
+    };
+    if keys.is_empty() {
+        let reason = if allowed.is_some() {
+            "The SSH agent has no key matching an IdentityFile configured for this host"
+        } else {
+            "The local SSH agent has no plain public keys. Load a key first."
+        };
+        return Err(io::Error::other(reason));
+    }
+    Ok(keys)
 }
 
 fn plain_agent_key(identity: AgentIdentity) -> Option<PublicKey> {
