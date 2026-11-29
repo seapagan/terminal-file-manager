@@ -288,11 +288,12 @@ fn hashed_and_changed_browsing(
     write_hashed_host(known, identity, &fixture.host_key);
     let recent = format!("{}\r", fixture.host);
     let search = picker_search(fixture, home);
+    // ConPTY decodes F3 and F4 as SS3 R/S rather than CSI 13~/14~.
     let steps = [
         ("local-marker", "\x1bs"),
-        ("Authentication", "\x1b[13~"),
+        ("Authentication", "\x1bOR"),
         ("Recent SSH hosts", recent.as_str()),
-        (endpoint, "\t\x1b[C\x1b[14~"),
+        (endpoint, "\t\x1b[C\x1bOS"),
         ("Search:", search),
         ("suite/", "\t\x1bs"),
         ("Authentication", form),
