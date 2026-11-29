@@ -1,5 +1,7 @@
 # Run inside the owned ConPTY so we can read its actual console buffer.
 $ErrorActionPreference = 'Stop'
+# Keep the probe's VT commands even though the app inherits NO_COLOR.
+$PSStyle.OutputRendering = 'Ansi'
 $program, $arguments = $args
 $console = $Host.UI.RawUI
 $witness = 'TFM-MAIN-BUFFER-WITNESS'
