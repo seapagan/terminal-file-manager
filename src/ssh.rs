@@ -1,5 +1,6 @@
 //! Direct SSH connections authenticated against a caller-supplied host public key.
 pub(crate) mod config;
+pub(crate) mod profiles;
 
 pub(crate) mod dialog;
 pub(crate) mod endpoint;

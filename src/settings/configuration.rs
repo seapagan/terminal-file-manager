@@ -44,6 +44,28 @@ impl Configuration {
         self.settings.clone()
     }
 
+    pub(crate) fn load_ssh_profiles(&self, controller: &mut Controller) {
+        let Some(path) = self.ssh_profiles_path() else {
+            return;
+        };
+        match crate::ssh::profiles::load(&path) {
+            Ok(profiles) => controller.app.ssh_profiles = profiles,
+            Err(error) => controller.app.notify(
+                Severity::Error,
+                format!(
+                    "Could not read SSH hosts: {}",
+                    crate::ui::clean(&error.to_string())
+                ),
+            ),
+        }
+    }
+
+    fn ssh_profiles_path(&self) -> Option<PathBuf> {
+        self.path
+            .as_ref()
+            .map(|path| path.with_file_name("ssh-hosts.toml"))
+    }
+
     pub(crate) fn load_ssh_history(&self, controller: &mut Controller) {
         let Some(path) = self.ssh_history_path() else {
             return;

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use russh::CryptoVec;
 
-use super::{endpoint::Endpoint, key_picker::Picker};
+use super::{endpoint::Endpoint, key_picker::Picker, profiles::Profile};
 mod search;
 use crate::editor::Editor;
 pub(crate) use search::Search;
@@ -20,10 +20,12 @@ pub(crate) enum Field {
     Button(usize),
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum Method {
     #[default]
     Agent,
+    #[serde(rename = "private-key")]
     Key,
     Password,
 }
@@ -59,6 +61,7 @@ pub(crate) struct Dialog {
     pub trust: Option<Challenge>,
     pub choice: usize,
     picked: Option<PathBuf>,
+    managed: bool,
     pub error: Option<&'static str>,
     pub connecting: bool,
 }
@@ -67,6 +70,7 @@ pub(crate) struct Dialog {
 pub(crate) enum Host {
     OpenSsh(String),
     Recent(Endpoint),
+    Managed(Profile),
 }
 
 impl Host {
@@ -74,6 +78,7 @@ impl Host {
         match self {
             Self::OpenSsh(alias) => format!("{alias} · OpenSSH"),
             Self::Recent(endpoint) => format!("{endpoint} · Recent"),
+            Self::Managed(profile) => format!("{} · {} · TFM", profile.name, profile.endpoint),
         }
     }
 }
@@ -93,6 +98,7 @@ pub(crate) struct Connect {
 pub(crate) enum Target {
     Manual(Endpoint),
     OpenSsh(String),
+    Managed(Endpoint),
 }
 
 pub(crate) enum Auth {
@@ -166,9 +172,18 @@ impl Dialog {
     }
 
     pub fn pick_host(&mut self, host: Host) {
+        self.managed = matches!(&host, Host::Managed(_));
         let endpoint = match host {
             Host::OpenSsh(alias) => alias,
             Host::Recent(endpoint) => endpoint.to_string(),
+            Host::Managed(profile) => {
+                self.method = profile.authentication;
+                self.identity = profile.identity_file.unwrap_or_default();
+                self.picked = None;
+                self.editors[1] = Editor::default();
+                self.secret.clear();
+                profile.endpoint
+            }
         };
         if self.endpoint != endpoint {
             self.secret.clear();
@@ -183,7 +198,10 @@ impl Dialog {
         if edit == crate::editor::Edit::Changed {
             match self.focus {
                 Field::Identity => self.picked = None,
-                Field::Endpoint => self.secret.clear(),
+                Field::Endpoint => {
+                    self.secret.clear();
+                    self.managed = false;
+                }
                 _ => {}
             }
         }
@@ -191,7 +209,11 @@ impl Dialog {
 
     pub fn request(&mut self) -> Result<Connect, &'static str> {
         let target = if let Some(endpoint) = Endpoint::parse(&self.endpoint) {
-            Target::Manual(endpoint)
+            if self.managed {
+                Target::Managed(endpoint)
+            } else {
+                Target::Manual(endpoint)
+            }
         } else if super::config::alias_name(self.endpoint.trim()) {
             Target::OpenSsh(self.endpoint.trim().to_ascii_lowercase())
         } else {

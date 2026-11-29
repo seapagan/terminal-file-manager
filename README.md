@@ -53,8 +53,8 @@ changed or revoked keys.
 On the Authentication row, use Left or Right to choose **SSH agent**,
 **Private key**, or **Password**. In Private key mode, press F4 to search
 `~/.ssh`, or enter a key path such as `~/.ssh/id_ed25519`. Enter the passphrase
-if the key is encrypted. Press F3 to search recent successful endpoints.
-The history keeps up to 24 entries with the username, host and port.
+if the key is encrypted. The history keeps up to 24 successful manual
+endpoints with the username, host and port.
 
 Use Tab or Shift+Tab to move between fields and buttons. Press Enter to
 connect or activate the focused button. Press `?` for dialogue help, or F1
@@ -73,6 +73,11 @@ identity files before the agent, and honours `HostKeyAlias`,
 a passphrase for an encrypted key. TFM rejects settings that require
 unsupported routing, authentication or trust. Jump hosts and
 keyboard-interactive authentication are separate M3 follow-ups.
+
+TFM also reads named connections from `ssh-hosts.toml` beside its preferences.
+These entries use literal endpoints and appear under F3. A private-key
+entry takes an identity file. The connection dialogue prompts for passwords
+and passphrases when needed.
 
 Use Alt+s in an SSH pane to disconnect or connect to another host.
 Disconnecting returns that pane to its previous local directory.

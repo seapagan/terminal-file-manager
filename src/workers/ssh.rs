@@ -292,7 +292,7 @@ fn resolve(request: Connect) -> io::Result<(config::Direct, PathBuf, Auth)> {
     let home = key_picker::home()?;
     let direct = match request.target {
         Target::OpenSsh(alias) => config::Config::local(&home)?.resolve(&alias, &request.auth)?,
-        Target::Manual(endpoint) => config::Direct {
+        Target::Manual(endpoint) | Target::Managed(endpoint) => config::Direct {
             trust_name: trust::identity(&endpoint.host, endpoint.port),
             files: trust::Files::for_home(&home),
             endpoint,

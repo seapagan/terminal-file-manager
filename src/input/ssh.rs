@@ -51,15 +51,23 @@ fn apply(controller: &mut Controller, intent: Intent) {
         Intent::Another => dialog.session_menu = false,
         Intent::Browse => dialog.picker = Some(Picker::Requested),
         Intent::Hosts => {
-            let recent = controller
+            let hosts = controller
                 .app
-                .ssh_history
-                .entries()
+                .ssh_profiles
                 .iter()
                 .cloned()
-                .map(Host::Recent)
+                .map(Host::Managed)
+                .chain(
+                    controller
+                        .app
+                        .ssh_history
+                        .entries()
+                        .iter()
+                        .cloned()
+                        .map(Host::Recent),
+                )
                 .collect();
-            dialog.hosts = Some(Search::new(recent, Host::label).fuzzy());
+            dialog.hosts = Some(Search::new(hosts, Host::label).fuzzy());
             dialog.discover_hosts = true;
         }
         Intent::Trust(remember) => {

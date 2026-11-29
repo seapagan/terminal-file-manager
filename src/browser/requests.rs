@@ -9,6 +9,7 @@ pub(super) fn initialize(
     sftp: Option<crate::ssh::Session>,
 ) {
     config.load_ssh_history(controller);
+    config.load_ssh_profiles(controller);
     if let Some(session) = sftp {
         pool.install_ssh(1, session);
     }

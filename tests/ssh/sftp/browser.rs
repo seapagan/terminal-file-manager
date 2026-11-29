@@ -75,6 +75,45 @@ fn broken_openssh_discovery_leaves_recent_hosts_selectable() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stored_ssh_hosts_use_literal_endpoints_and_prompt_for_secrets() {
+    let (events, _received) = mpsc::unbounded_channel();
+    let peer = Peer::start_with(Subsystem {
+        events: Some(events),
+        ..Subsystem::default()
+    })
+    .await;
+    let home = Home::new(peer.port);
+    let definitions = home.history().with_file_name("ssh-hosts.toml");
+    fs::create_dir_all(definitions.parent().unwrap()).unwrap();
+    let definition = format!(
+        "[[hosts]]\nname = 'work fixture'\nendpoint = '{}'\nauthentication = 'password'\n",
+        home.endpoint
+    );
+    fs::write(&definitions, &definition).unwrap();
+    fs::write(
+        home.root.path().join(".ssh/config"),
+        "Host *\nProxyJump unavailable\n",
+    )
+    .unwrap();
+    write_hashed_host(
+        &home.known_hosts(),
+        &format!("[127.0.0.1]:{}", peer.port),
+        &peer.host_key,
+    );
+    let password = format!("\t\t{PASSWORD}\r");
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("work fixture", "work\r"),
+        ("Password", &password),
+        ("SSH read-only", "q"),
+    ]);
+    assert_eq!(fs::read_to_string(definitions).unwrap(), definition);
+    assert!(!home.history().exists());
+    peer.server_finished().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openssh_alias_uses_an_included_identity_and_its_own_known_hosts() {
     let (events, _received) = mpsc::unbounded_channel();
     let fixture = || Subsystem {
