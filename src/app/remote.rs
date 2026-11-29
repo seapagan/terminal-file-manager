@@ -1,6 +1,9 @@
 //! SFTP destinations and completion state for the shared pane.
 use super::{App, Pane, Request, RequestKind, navigation::record_visit};
-use crate::fs::{Entry, EntryKind};
+use crate::{
+    fs::{Entry, EntryKind},
+    navigation::remote_parent,
+};
 use russh_sftp::{client::fs::ReadDir, protocol::SftpString};
 
 pub(super) struct Location {
@@ -36,6 +39,7 @@ impl App {
         let previous = &mut self.panes[id];
         let mut pane = Pane::new(None);
         pane.generation = previous.generation + 1;
+        pane.context = previous.context + 1;
         pane.profile.clone_from(&previous.profile);
         pane.profile_modified = previous.profile_modified;
         pane.listing = false;
@@ -58,6 +62,7 @@ impl App {
         });
         view.apply(&mut self.panes[id]);
         self.clear_replaced_details(id);
+        self.close_path_picker_for(id);
         self.dual = true;
         self.maximized = false;
     }
@@ -80,10 +85,26 @@ impl App {
         local.listing = false;
         self.panes[id] = local;
         self.clear_replaced_details(id);
+        self.close_path_picker_for(id);
         if self.active == id {
             self.sidebar = self.panes[id].sidebar;
         }
         self.request_reconciliation(id)
+    }
+
+    pub(super) fn cache_remote_metadata(&mut self, id: usize) {
+        let entry = self.panes[id].current();
+        if entry.and_then(Entry::remote_path)
+            == self.details[id].entry.as_ref().and_then(Entry::remote_path)
+        {
+            return;
+        }
+        let entry = entry.cloned();
+        self.clear_replaced_details(id);
+        self.details[id].entry = entry;
+        if self.active == id {
+            self.metadata_scroll = 0;
+        }
     }
 
     fn clear_replaced_details(&mut self, id: usize) {
@@ -116,7 +137,7 @@ impl App {
         let pane = self.active;
         let state = &self.panes[pane];
         let remote = state.remote.as_ref()?;
-        let target = SftpString::from(parent(&remote.path)?);
+        let target = SftpString::from(remote_parent(remote.path.as_bytes())?);
         let saved = remote
             .back
             .iter()
@@ -187,10 +208,12 @@ impl App {
         let state = &mut self.panes[request.pane];
         match result {
             Ok(entries) => {
-                state.install_remote(navigation, entries, self.keep_filter_on_navigation)
+                state.install_remote(navigation, entries, self.keep_filter_on_navigation);
+                self.clear_replaced_details(request.pane);
             }
             Err(error) => self.notify_sftp_failure(request.pane, path, error),
         }
+        self.close_stale_path_picker(request.pane);
         true
     }
 
@@ -223,6 +246,7 @@ impl App {
         let previous = self.listing_notices(pane);
         let path = crate::ui::clean(&String::from_utf8_lossy(path.as_bytes()));
         self.panes[pane].error = Some(format!("{path}: {error}"));
+        self.invalidate_listing_details(pane);
         self.retain_listing_notices(pane, &previous);
     }
 }
@@ -245,7 +269,7 @@ impl Pane {
     }
 
     pub(super) fn remote_parent_path(&self) -> Option<&[u8]> {
-        parent(&self.remote.as_ref()?.path)
+        remote_parent(self.remote_path()?)
     }
 
     pub(super) fn remote_row_path(&self, row: usize) -> Option<SftpString> {
@@ -266,6 +290,9 @@ impl Pane {
         let remote = self.remote.as_mut().expect("remote pane");
         let navigating = remote.path != navigation.target;
         if navigating {
+            self.context += 1;
+            self.remote_marks.clear();
+            self.range = None;
             let visit = Visit {
                 path: remote.path.clone(),
                 cursor: remote.cursor.clone(),
@@ -278,7 +305,7 @@ impl Pane {
                 navigation.forward,
             );
             remote.path = navigation.target;
-            remote.cursor = parent(&remote.path).map(SftpString::from);
+            remote.cursor = remote_parent(remote.path.as_bytes()).map(SftpString::from);
             self.scroll = 0;
             if !keep_filter {
                 self.filter.clear();
@@ -289,19 +316,21 @@ impl Pane {
             self.scroll = visit.scroll;
         }
         self.entries = entries;
+        if !self.remote_marks.is_empty() {
+            self.remote_marks = self
+                .entries
+                .iter()
+                .filter_map(|entry| entry.remote.as_ref())
+                .filter(|remote| self.remote_marks.contains(&remote.path))
+                .map(|remote| remote.path.clone())
+                .collect();
+        }
+        self.reconcile_range();
         self.error = None;
         self.listing_installs += 1;
         self.sort.apply(&mut self.entries);
         self.refilter_at(if navigating { 0 } else { previous });
     }
-}
-
-// SFTP paths use slash-delimited bytes even when the client is on Windows.
-fn parent(path: &SftpString) -> Option<&[u8]> {
-    let bytes = path.as_bytes();
-    let end = bytes.iter().rposition(|byte| *byte != b'/')? + 1;
-    let slash = bytes[..end].iter().rposition(|byte| *byte == b'/')?;
-    Some(&bytes[..slash.max(1)])
 }
 
 pub(crate) fn remote_entries(entries: ReadDir) -> Vec<Entry> {

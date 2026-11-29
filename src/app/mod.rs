@@ -10,7 +10,7 @@ mod pattern;
 mod policy;
 mod refresh;
 mod request;
-pub(crate) use request::NavigationTarget;
+pub use request::NavigationTarget;
 pub use request::{Request, RequestKind};
 mod remote;
 pub(crate) use remote::remote_entries;
@@ -367,7 +367,11 @@ impl App {
 
     /// Coalesce metadata work by current native path and selection generation.
     pub fn request_metadata(&mut self, pane: usize) -> Option<Request> {
-        if self.panes[pane].is_remote() || self.panes[pane].error.is_some() {
+        if self.panes[pane].error.is_some() {
+            return None;
+        }
+        if self.panes[pane].is_remote() {
+            self.cache_remote_metadata(pane);
             return None;
         }
         let entry = self.panes[pane].current();

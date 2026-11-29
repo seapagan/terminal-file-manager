@@ -1,7 +1,7 @@
-//! Pattern matches use the native identities visible when opened.
-use super::{Pane, pane::same_object};
+//! Pattern matches use the entry references visible when opened.
+use super::{NavigationTarget, Pane, pane::same_object};
 use crate::fs::Identity;
-use std::{cell::RefCell, collections::HashMap, path::PathBuf};
+use std::{cell::RefCell, collections::HashMap};
 
 #[derive(Eq, PartialEq)]
 struct PreviewKey {
@@ -11,7 +11,7 @@ struct PreviewKey {
     generation: u64,
     context: u64,
     unavailable: bool,
-    path: PathBuf,
+    path: NavigationTarget,
     directory: Option<Identity>,
 }
 
@@ -73,10 +73,10 @@ pub struct PatternSelection {
     expression: String,
     pub editor: crate::editor::Editor,
     matcher: Result<regex::bytes::Regex, String>,
-    path: PathBuf,
+    path: NavigationTarget,
     context: u64,
     directory: Option<Identity>,
-    scope: HashMap<PathBuf, Identity>,
+    scope: HashMap<NavigationTarget, Option<Identity>>,
     preview_cache: RefCell<Option<CachedPreview>>,
     #[cfg(test)]
     preview_scans: std::cell::Cell<usize>,
@@ -97,11 +97,11 @@ impl PatternSelection {
             editor: Default::default(),
             preview_cache: RefCell::new(None),
             matcher: Err("Enter a non-empty pattern".into()),
-            path: pane.local_path().clone(),
+            path: NavigationTarget::directory(pane),
             context: pane.context,
             directory: pane.directory.as_ref().and_then(|e| e.identity.clone()),
             scope: selectable(pane)
-                .map(|e| (e.local_path().clone(), e.identity.clone().unwrap()))
+                .filter_map(|entry| entry.mark_target())
                 .collect(),
             #[cfg(test)]
             preview_scans: std::cell::Cell::new(0),
@@ -208,27 +208,16 @@ impl PatternSelection {
     }
 
     fn validate(&self, pane: &Pane) -> Result<(), String> {
-        let same_directory = self
-            .directory
-            .as_ref()
-            .zip(pane.directory.as_ref().and_then(|e| e.identity.as_ref()))
-            .is_some_and(|(a, b)| same_object(a, b));
         if pane.pending.is_some() || pane.listing || pane.error.is_some() {
             return Err("Listing unavailable or refreshing; wait before applying".into());
         }
-        if pane.native_path() != Some(&self.path) || pane.context != self.context || !same_directory
-        {
+        if !self.same_directory(pane) {
             return Err("Directory changed; cancel and reopen pattern selection".into());
         }
         let mut count = 0;
-        for entry in selectable(pane) {
+        for (path, identity) in selectable(pane).filter_map(crate::fs::Entry::mark_target) {
             count += 1;
-            if !self
-                .scope
-                .get(entry.local_path())
-                .zip(entry.identity.as_ref())
-                .is_some_and(|(a, b)| same_object(a, b))
-            {
+            if !self.same_entry(&path, identity.as_ref()) {
                 return Err("Visible entries changed; cancel and reopen pattern selection".into());
             }
         }
@@ -236,6 +225,27 @@ impl PatternSelection {
             return Err("Visible entries changed; cancel and reopen pattern selection".into());
         }
         Ok(())
+    }
+
+    fn same_directory(&self, pane: &Pane) -> bool {
+        self.path.matches_directory(pane)
+            && pane.context == self.context
+            && (pane.is_remote()
+                || self
+                    .directory
+                    .as_ref()
+                    .zip(pane.directory.as_ref().and_then(|e| e.identity.as_ref()))
+                    .is_some_and(|(a, b)| same_object(a, b)))
+    }
+
+    fn same_entry(&self, path: &NavigationTarget, identity: Option<&Identity>) -> bool {
+        self.scope.get(path).is_some_and(|previous| match path {
+            NavigationTarget::Sftp(_) => true,
+            NavigationTarget::Native(_) => previous
+                .as_ref()
+                .zip(identity)
+                .is_some_and(|(a, b)| same_object(a, b)),
+        })
     }
 
     /// Compute counts without lossy conversion, I/O or changes to marks.
@@ -246,10 +256,10 @@ impl PatternSelection {
         let matcher = self.matcher.as_ref().map_err(Clone::clone)?;
         Ok(PatternPreview {
             matches: selectable(pane)
-                .filter(|e| matcher.is_match(e.name.as_encoded_bytes()))
+                .filter(|e| matcher.is_match(name_bytes(e)))
                 .count(),
             visible: self.scope.len(),
-            marked: pane.marks.len(),
+            marked: pane.mark_count(),
         })
     }
 
@@ -262,7 +272,7 @@ impl PatternSelection {
             generation: pane.generation,
             context: pane.context,
             unavailable: pane.pending.is_some() || pane.listing || pane.error.is_some(),
-            path: pane.local_path().clone(),
+            path: NavigationTarget::directory(pane),
             directory: pane.directory.as_ref().and_then(|e| e.identity.clone()),
         };
         let mut cache = self.preview_cache.borrow_mut();
@@ -290,53 +300,54 @@ impl PatternSelection {
         let mut preview = PatternPreview {
             matches: 0,
             visible: self.scope.len(),
-            marked: pane.marks.len(),
+            marked: pane.mark_count(),
         };
         pane.reset_range();
         pane.selection_revision = pane.selection_revision.wrapping_add(1);
         if operation == PatternOperation::Replace {
-            pane.marks.clear();
+            pane.clear_marks();
         }
-        for i in &pane.visible {
-            let entry = &pane.entries[*i];
-            if self.scope.contains_key(entry.local_path()) {
-                let matched = matcher.is_match(entry.name.as_encoded_bytes());
-                preview.matches += usize::from(matched);
-                self.apply_entry(entry, &mut pane.marks, matched, operation);
+        for index in 0..pane.visible.len() {
+            let entry = &pane.entries[pane.visible[index]];
+            if matcher.is_match(name_bytes(entry))
+                && let Some(path) = entry.path_target()
+                && let Some(identity) = self.scope.get(&path)
+            {
+                preview.matches += 1;
+                apply_mark(pane, path, identity, pane.marked(entry), operation);
             }
         }
         Ok(preview)
     }
+}
 
-    fn apply_entry(
-        &self,
-        entry: &crate::fs::Entry,
-        marks: &mut HashMap<PathBuf, Identity>,
-        matched: bool,
-        operation: PatternOperation,
-    ) {
-        let Some(identity) = self.scope.get(entry.local_path()) else {
-            return;
-        };
-        match operation {
-            PatternOperation::Mark | PatternOperation::Replace if matched => {
-                marks
-                    .entry(entry.local_path().clone())
-                    .or_insert_with(|| identity.clone());
-            }
-            PatternOperation::Unmark if matched => {
-                marks.remove(entry.local_path());
-            }
-            _ => {}
+fn apply_mark(
+    pane: &mut Pane,
+    path: NavigationTarget,
+    identity: &Option<Identity>,
+    marked: bool,
+    operation: PatternOperation,
+) {
+    match operation {
+        PatternOperation::Unmark => {
+            pane.remove_mark(&path);
         }
+        _ if !marked => pane.add_mark(path, identity.clone()),
+        _ => {}
     }
+}
+
+pub(super) fn name_bytes(entry: &crate::fs::Entry) -> &[u8] {
+    entry
+        .remote_name()
+        .unwrap_or_else(|| entry.name.as_encoded_bytes())
 }
 
 fn selectable(pane: &Pane) -> impl Iterator<Item = &crate::fs::Entry> {
     pane.visible
         .iter()
         .map(|i| &pane.entries[*i])
-        .filter(|e| e.identity.is_some())
+        .filter(|e| e.identity.is_some() || e.remote_path().is_some())
 }
 
 #[cfg(test)]

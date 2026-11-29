@@ -103,7 +103,9 @@ fn assert_hashed_reconnect(home: &Home) {
         ("Recent SSH hosts", "127.0.0.1\r"),
         (&home.endpoint, "\t\x1b[C\x1bOS"),
         ("Search:", "fixture\r\r"),
-        ("SSH read-only", "q"),
+        ("SSH read-only", "\x1bl"),
+        ("Go to directory", "\x1b[H\r"),
+        ("root-marker", "q"),
     ]);
     assert!(!transcript.contains("Verify SSH host"));
     assert_eq!(

@@ -53,6 +53,7 @@ pub struct Pane {
     pub visible: Vec<usize>,
     pub cursor: Option<PathBuf>,
     pub marks: HashMap<PathBuf, Identity>,
+    pub(super) remote_marks: std::collections::HashSet<russh_sftp::protocol::SftpString>,
     pub scroll: usize,
     pub listing_installs: u64,
     pub filter: String,
@@ -137,6 +138,7 @@ impl Pane {
             entries: Vec::new(),
             visible: Vec::new(),
             marks: HashMap::new(),
+            remote_marks: Default::default(),
             scroll: 0,
             listing_installs: 0,
             filter: String::new(),
@@ -351,44 +353,6 @@ impl Pane {
             .max(index.saturating_add(1).saturating_sub(height.max(1)))
     }
 
-    /// Toggle the cursor's stable native mark.
-    pub fn toggle_mark(&mut self) {
-        self.selection_revision = self.selection_revision.wrapping_add(1);
-        self.reset_range();
-        if let Some((path, identity)) = self
-            .current()
-            .and_then(|entry| Some((entry.native_path()?.clone(), entry.identity.clone())))
-            && self.marks.remove(&path).is_none()
-            && let Some(identity) = identity
-        {
-            self.marks.insert(path, identity);
-        }
-    }
-
-    /// Mark only the current visible working set.
-    pub fn select_all(&mut self) {
-        self.selection_revision = self.selection_revision.wrapping_add(1);
-        self.reset_range();
-        for i in &self.visible {
-            let entry = &self.entries[*i];
-            if let Some(identity) = &entry.identity {
-                self.marks
-                    .insert(entry.local_path().clone(), identity.clone());
-            }
-        }
-    }
-
-    /// Clear visible marks; hidden and filtered marks remain in state.
-    pub fn clear_visible(&mut self) {
-        self.selection_revision = self.selection_revision.wrapping_add(1);
-        self.reset_range();
-        for i in &self.visible {
-            if let Some(path) = self.entries[*i].native_path() {
-                self.marks.remove(path);
-            }
-        }
-    }
-
     /// Read-only operand inspection; no mutation dispatcher exists in M1.
     pub fn eligible(&self) -> Vec<&Entry> {
         if self.is_remote() {
@@ -413,10 +377,7 @@ impl Pane {
     /// Count exclusion reasons once, with hidden then ignore then filter precedence.
     pub fn selection_counts(&self) -> SelectionCounts {
         let mut counts = SelectionCounts::default();
-        for entry in self.entries.iter().filter(|e| {
-            e.native_path()
-                .is_some_and(|path| self.marks.contains_key(path))
-        }) {
+        for entry in self.entries.iter().filter(|entry| self.marked(entry)) {
             if !self.show_hidden && entry.hidden {
                 counts.hidden += 1;
             } else if self.ignore == IgnoreMode::Hide && entry.ignored == Some(true) {

@@ -1,4 +1,4 @@
-//! Local native-path clipboard consumer. Remote references require their own typed consumer.
+//! Copy local paths and SSH references through the shared clipboard workflow.
 mod base;
 mod directory;
 mod request;
@@ -21,10 +21,11 @@ pub const HELP: &[&str] = &[
     "Copy Path consumes `Ctrl+c`, `F5` and `F6` while open. More than 1,024 recorded inputs cancels the workflow with an error; start it again to continue.",
     "Copy Path uses visible marks from the active pane in display order, one path per line (LF). Directories copy their own path without listing their contents. Text is literal and unquoted. Non-Unicode paths or paths containing control characters fail without changing the clipboard.",
     "Local clipboard support: wl-copy on Wayland, xclip/xsel on X11, pbcopy on macOS and the native Windows clipboard. Clipboard commands time out after three seconds. Text limit: 16 MiB.",
-    "Over SSH, Copy Path sends OSC 52 to the terminal-side clipboard. For local OSC 52 fallback, set clipboard.osc52_fallback = true. The terminal may refuse the text even after tfm sends it. Limit: 74,991 UTF-8 bytes. Zellij uses standard framing; tmux needs set-clipboard on and outer terminal support. GNU screen and dumb/unknown terminals are unsupported.",
+    "Full path copies the plain absolute path in either pane. In an SSH pane, choose `u` ‘SFTP URL’ to include the server and preserve path bytes that plain text cannot carry. Relative paths and base-folder controls apply to local panes.",
+    "When TFM itself runs over SSH, Copy Path sends OSC 52 to the terminal-side clipboard. For local OSC 52 fallback, set clipboard.osc52_fallback = true. The terminal may refuse the text even after tfm sends it. Limit: 74,991 UTF-8 bytes. Zellij uses standard framing; tmux needs set-clipboard on and outer terminal support. GNU screen and dumb/unknown terminals are unsupported.",
 ];
 use crate::{
-    app::App,
+    app::{App, NavigationTarget},
     fs::{Entry, Identity},
     workflow::{Choice, Completion, Flow, Input, Stage},
 };
@@ -49,6 +50,7 @@ pub enum Format {
     Name,
     Relative,
     Full,
+    SftpUrl,
 }
 
 /// Explicitly local identity; future remote consumers cannot reinterpret this as a host reference.
@@ -59,12 +61,12 @@ pub enum SourceIdentity {
 /// Frozen native context; generic workflow internals never inspect these fields.
 pub struct Snapshot {
     pane: usize,
-    path: PathBuf,
+    path: NavigationTarget,
     context: u64,
-    directory: Directory,
+    directory: Option<Directory>,
     highlighted: Option<Entry>,
     marked: Vec<Entry>,
-    bases: base::Bases,
+    bases: Option<base::Bases>,
 }
 
 pub type Workflow = Flow<Snapshot, Completion<Snapshot>>;
@@ -105,72 +107,92 @@ fn from_stage(snapshot: &Snapshot) -> Stage {
         highlighted,
         Choice::new("current", 'c', ["Current folder"; 3]),
     ];
-    choices.extend(snapshot.bases.choices());
+    if let Some(bases) = &snapshot.bases {
+        choices.extend(bases.choices());
+    }
     Stage::new("From", choices, default)
 }
 
 fn formats(snapshot: &Snapshot) -> Stage {
     let mut relative = Choice::new("relative", 'r', ["Relative", "Relative", "Rel"]);
-    if let Err(reason) = snapshot.bases.copy_base() {
+    if let Err(reason) = snapshot.copy_base() {
         relative.disabled = Some(reason);
     }
-    Stage::new(
-        "Format",
-        vec![
-            Choice::new("name", 'n', ["Name"; 3]),
-            relative,
-            Choice::new("full", 'f', ["Full path", "Full", "Full"]),
-        ],
-        "full",
-    )
+    let mut choices = vec![
+        Choice::new("name", 'n', ["Name"; 3]),
+        relative,
+        Choice::new("full", 'f', ["Full path", "Full", "Full"]),
+    ];
+    if matches!(snapshot.path, NavigationTarget::Sftp(_)) {
+        choices.push(Choice::new(
+            "sftp-url",
+            'u',
+            ["SFTP URL", "SFTP URL", "URL"],
+        ));
+    }
+    Stage::new("Format", choices, "full")
 }
 
 impl Snapshot {
     pub(crate) fn matches_context(&self, app: &App) -> bool {
         let pane = &app.panes[self.pane];
         app.active == self.pane
-            && pane.native_path() == Some(&self.path)
+            && self.path.matches_directory(pane)
             && pane.context == self.context
             && pane.pending.is_none()
+            && (!pane.is_remote() || !pane.listing)
             && pane.error.is_none()
     }
     fn capture(app: &App) -> Result<Self, String> {
         let pane = &app.panes[app.active];
-        if pane.is_remote() {
-            return Err("Copying paths from the read-only SSH pane is unavailable".into());
+        if pane.pending.is_some()
+            || pane.error.is_some()
+            || pane.is_remote() && pane.listing
+            || pane.native_path().is_some_and(|path| !path.is_absolute())
+        {
+            return Err("Wait for a valid directory before copying paths".into());
         }
-        if pane.pending.is_some() || pane.error.is_some() || !pane.local_path().is_absolute() {
-            return Err("Wait for a valid local directory before copying paths".into());
-        }
-        let directory = Directory::capture(pane)?;
+        let (directory, bases) = if pane.is_remote() {
+            (None, None)
+        } else {
+            (
+                Some(Directory::capture(pane)?),
+                Some(base::Bases::capture(app)),
+            )
+        };
         let marked = pane
             .visible
             .iter()
             .map(|i| &pane.entries[*i])
-            .filter(|e| {
-                e.identity
-                    .as_ref()
-                    .zip(pane.marks.get(e.local_path()))
-                    .is_some_and(|(fresh, marked)| same_identity(fresh, marked))
-            })
+            .filter(|entry| copy_marked(pane, entry))
             .cloned()
             .collect();
         Ok(Self {
             pane: app.active,
-            path: pane.local_path().clone(),
+            path: NavigationTarget::directory(pane),
             context: pane.context,
             directory,
-            highlighted: pane.current().filter(|e| e.identity.is_some()).cloned(),
+            highlighted: pane
+                .current()
+                .filter(|entry| entry.identity.is_some() || entry.remote_path().is_some())
+                .cloned(),
             marked,
-            bases: base::Bases::capture(app),
+            bases,
         })
+    }
+
+    fn copy_base(&self) -> Result<&PathBuf, String> {
+        self.bases
+            .as_ref()
+            .ok_or("Relative paths use a local directory base")?
+            .copy_base()
     }
 
     fn validate(&self, app: &App, source: Source) -> Result<Vec<Entry>, String> {
         let pane = &app.panes[self.pane];
         self.validate_context(app)?;
         let entries = match source {
-            Source::Current => vec![self.directory.entry()],
+            Source::Current => self.directory.iter().map(Directory::entry).collect(),
             Source::Highlighted => self.validate_highlight(pane)?,
             Source::Marked => self.validate_marks(app)?,
         };
@@ -197,19 +219,16 @@ impl Snapshot {
         let visible: HashMap<_, _> = pane
             .visible
             .iter()
-            .map(|i| (&pane.entries[*i].path, &pane.entries[*i]))
+            .filter_map(|i| {
+                let entry = &pane.entries[*i];
+                Some((entry.path_target()?, entry))
+            })
             .collect();
         for entry in &self.marked {
             let visible = visible
-                .get(&entry.path)
+                .get(&entry.path_target().ok_or("Path is unavailable")?)
                 .is_some_and(|fresh| same_entry(entry, fresh));
-            if !visible
-                || !entry
-                    .identity
-                    .as_ref()
-                    .zip(pane.marks.get(entry.local_path()))
-                    .is_some_and(|(a, b)| same_identity(a, b))
-            {
+            if !visible || !copy_marked(pane, entry) {
                 return Err("Visible marked selection changed; start again".into());
             }
         }
@@ -229,7 +248,12 @@ pub fn complete(done: Completion<Snapshot>, app: &mut App) -> Result<Outcome, St
     match ids.as_slice() {
         ["path-copy", base] => {
             done.context.validate_context(app)?;
-            let path = done.context.bases.select(base, app)?;
+            let path = done
+                .context
+                .bases
+                .as_ref()
+                .ok_or("Relative paths use a local directory base")?
+                .select(base, app)?;
             Ok(Outcome::BaseSet(BaseRequest::new(done.context, base, path)))
         }
         ["path-copy", source, format] => copy_request(
@@ -250,19 +274,18 @@ fn copy_request(
     app: &App,
 ) -> Result<CopyRequest, String> {
     let base = if format == Format::Relative {
-        Some(snapshot.bases.copy_base()?)
+        Some(snapshot.copy_base()?.clone())
     } else {
         None
     };
     let entries = snapshot.validate(app, source)?;
     let scope = scope(source, format, entries.len());
+    let Some(directory) = snapshot.directory else {
+        let endpoint = app.panes[snapshot.pane].ssh_endpoint().cloned();
+        return CopyRequest::remote(entries, snapshot.path, endpoint, source, format, scope);
+    };
     Ok(CopyRequest::new(
-        entries,
-        snapshot.directory,
-        source,
-        format,
-        base.cloned(),
-        scope,
+        entries, directory, source, format, base, scope,
     ))
 }
 
@@ -280,6 +303,7 @@ fn format_choice(format: &str) -> Result<Format, String> {
         "name" => Format::Name,
         "relative" => Format::Relative,
         "full" => Format::Full,
+        "sftp-url" => Format::SftpUrl,
         _ => return Err("Unknown path-copy format".into()),
     })
 }
@@ -289,6 +313,7 @@ fn scope(source: Source, format: Format, count: usize) -> String {
         Format::Name => "name",
         Format::Relative => "relative path",
         Format::Full => "full path",
+        Format::SftpUrl => "SFTP URL",
     };
     if source == Source::Current {
         format!("current directory {format}")
@@ -297,7 +322,22 @@ fn scope(source: Source, format: Format, count: usize) -> String {
     }
 }
 
+fn copy_marked(pane: &crate::app::Pane, entry: &Entry) -> bool {
+    if entry.remote_path().is_some() {
+        pane.marked(entry)
+    } else {
+        entry
+            .identity
+            .as_ref()
+            .zip(entry.native_path().and_then(|path| pane.marks.get(path)))
+            .is_some_and(|(fresh, marked)| same_identity(fresh, marked))
+    }
+}
+
 fn same_entry(a: &Entry, b: &Entry) -> bool {
+    if let Some(path) = a.remote_path() {
+        return b.remote_path() == Some(path) && a.kind == b.kind;
+    }
     a.path == b.path
         && a.kind == b.kind
         && a.identity

@@ -1,4 +1,5 @@
 use super::{Format, SourceIdentity};
+use crate::ssh::endpoint::Endpoint;
 use std::path::{Component, Path, PathBuf};
 
 /// Lexical native relative paths; incomparable volumes never become absolute fallbacks.
@@ -79,10 +80,14 @@ pub(super) fn text(
             entry.local_path(),
             base.ok_or("Relative reference is unavailable")?,
         )?,
+        Format::SftpUrl => return Err("SFTP URL is available in SSH panes".into()),
     };
-    let text = path
-        .to_str()
-        .ok_or("Path is not valid Unicode; a text clipboard cannot copy it losslessly")?;
+    literal(path.to_str())
+}
+
+fn literal(text: Option<&str>) -> Result<String, String> {
+    let text =
+        text.ok_or("Path is not valid Unicode; a text clipboard cannot copy it losslessly")?;
     if text.is_empty()
         || text
             .chars()
@@ -93,9 +98,72 @@ pub(super) fn text(
     Ok(text.into())
 }
 
+#[derive(Debug)]
+pub(super) enum RemoteFormat {
+    Name,
+    Full,
+    Url(Endpoint),
+}
+
+impl RemoteFormat {
+    pub(super) fn text(&self, path: &[u8]) -> Result<String, String> {
+        if !matches!(self, Self::Name) && !path.starts_with(b"/") {
+            return Err("The SSH server did not provide an absolute path".into());
+        }
+        match self {
+            Self::Name => literal(std::str::from_utf8(path).ok()),
+            Self::Full => literal(std::str::from_utf8(path).ok()).map_err(|_| {
+                "SSH path cannot be copied losslessly as plain text. Choose u (SFTP URL) to preserve its bytes.".into()
+            }),
+            Self::Url(endpoint) => Ok(sftp_url(path, endpoint)),
+        }
+    }
+}
+
+fn sftp_url(path: &[u8], endpoint: &Endpoint) -> String {
+    use std::fmt::Write;
+    let host = if endpoint.host.contains(':') {
+        format!("[{}]", endpoint.host)
+    } else {
+        endpoint.host.clone()
+    };
+    let mut text = String::from("sftp://");
+    uri_append(&mut text, endpoint.user.as_bytes(), false);
+    write!(text, "@{host}:{}", endpoint.port).expect("write to string");
+    uri_append(&mut text, path, true);
+    text
+}
+
+fn uri_append(text: &mut String, bytes: &[u8], slash: bool) {
+    use std::fmt::Write;
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) || (slash && byte == b'/') {
+            text.push(char::from(byte));
+        } else {
+            write!(text, "%{byte:02X}").expect("write to string");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_paths_with_line_breaks_require_the_url_format() {
+        let endpoint = Endpoint::parse("user@host").unwrap();
+        let path = b"/line\nbreak";
+        assert!(
+            RemoteFormat::Full
+                .text(path)
+                .unwrap_err()
+                .contains("Choose u (SFTP URL)")
+        );
+        assert_eq!(
+            RemoteFormat::Url(endpoint).text(path).unwrap(),
+            "sftp://user@host:22/line%0Abreak"
+        );
+    }
 
     #[cfg(unix)]
     #[test]

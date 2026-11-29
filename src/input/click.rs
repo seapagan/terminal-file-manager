@@ -61,20 +61,18 @@ impl Controller {
         pane.scroll = start;
         let path = pane.navigation_target(index);
 
-        if extend && let Some(NavigationTarget::Native(path)) = path {
-            if Some(path.as_path()) == pane.local_path().parent() {
+        if extend && let Some(path) = path {
+            if pane.has_parent() && index == 0 {
                 pane.focus_row(index);
                 pane.reset_range();
             } else {
-                pane.select_range_to(path, height);
+                pane.select_range_target(path, height);
             }
             self.last_click = None;
             return None;
         }
         pane.focus_row(index);
-        if matches!(path, Some(NavigationTarget::Native(_))) {
-            pane.anchor_range();
-        }
+        pane.anchor_range();
         path
     }
 

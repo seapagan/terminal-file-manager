@@ -264,7 +264,7 @@ fn alt_l_opens_untruncated_paths_and_roots_in_the_active_pane_and_enter_stays_pu
                 (state.pane, state.selected),
                 (active, path_segments(&path).len() - 1)
             );
-            assert_eq!(state.path, path);
+            assert_eq!(state.path.native_path(), Some(&path));
             let g = ui::geometry(&c.app, Rect::new(0, 0, 240, 24));
             assert!(
                 c.handle(

@@ -172,12 +172,13 @@ fn schedule_metadata(
 ) -> bool {
     let mut changed = false;
     for (pane, slot) in pending.iter_mut().enumerate() {
+        let generation = controller.app.details[pane].generation;
         if let Some(request) = controller.app.request_metadata(pane) {
             pool.cancel(pane, RequestKind::Metadata);
             pool.cancel(pane, RequestKind::Totals);
             *slot = Some((request, Instant::now()));
-            changed = true;
         }
+        changed |= generation != controller.app.details[pane].generation;
         if !controller.app.details[pane].counting {
             pool.cancel(pane, RequestKind::Totals);
         }

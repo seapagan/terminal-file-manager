@@ -1,5 +1,9 @@
 //! Width-aware presentation only; native paths never leave the pane model.
-use std::path::{Component, Path};
+use crate::app::NavigationTarget;
+use std::{
+    borrow::Cow,
+    path::{Component, Path},
+};
 
 use ratatui::{style::Style, text::Line};
 
@@ -8,7 +12,12 @@ pub(super) fn header_parts(
     active: bool,
     width: u16,
 ) -> (&'static str, u16, &'static str) {
-    let marker = if active { "> " } else { "  " };
+    let marker = match (active, pane.is_remote()) {
+        (true, true) => "> SSH read-only ",
+        (false, true) => "  SSH read-only ",
+        (true, false) => "> ",
+        (false, false) => "  ",
+    };
     let suffix = if pane.pending.is_some() || (pane.is_remote() && pane.listing) {
         " [loading]"
     } else {
@@ -22,12 +31,7 @@ pub(super) fn header_parts(
 
 pub(super) fn title(pane: &crate::app::Pane, active: bool, width: u16) -> String {
     let (marker, available, suffix) = header_parts(pane, active, width);
-    let path = if let Some(remote) = pane.remote_path() {
-        let path = super::clean(&String::from_utf8_lossy(remote));
-        super::modal::truncate(&format!("SSH read-only {}", path), available)
-    } else {
-        shorten(pane.local_path(), usize::from(available))
-    };
+    let path = measured(&NavigationTarget::directory(pane), available).0;
     format!("{marker}{path}{suffix}")
 }
 
@@ -39,10 +43,37 @@ pub(super) fn shorten(path: &Path, width: usize) -> String {
 pub(super) fn shortened(path: &Path, width: usize) -> (String, usize, usize) {
     let raw = path.to_string_lossy();
     let full = super::clean(&raw);
+    fit(full, width, || components(path, &raw))
+}
+
+pub(super) fn measured(path: &NavigationTarget, width: u16) -> (String, usize, usize) {
+    match path {
+        NavigationTarget::Native(path) => shortened(path, usize::from(width)),
+        NavigationTarget::Sftp(path) => {
+            let raw = String::from_utf8_lossy(path.as_bytes());
+            fit(super::clean(&raw), usize::from(width), || {
+                split_components(&raw, 0, '/', |c| c == '/')
+            })
+        }
+    }
+}
+
+pub(super) fn display(path: &NavigationTarget) -> Cow<'_, str> {
+    match path {
+        NavigationTarget::Native(path) => path.to_string_lossy(),
+        NavigationTarget::Sftp(path) => String::from_utf8_lossy(path.as_bytes()),
+    }
+}
+
+fn fit(
+    full: String,
+    width: usize,
+    components: impl FnOnce() -> (String, Vec<String>, char),
+) -> (String, usize, usize) {
     if cells(&full) <= width {
         return (full.clone(), full.len(), full.len());
     }
-    let (anchor, parts, separator) = components(path, &raw);
+    let (anchor, parts, separator) = components();
     let Some(last) = parts.last() else {
         return tail_map(&full, &full, width);
     };
@@ -137,6 +168,15 @@ fn components(path: &Path, raw: &str) -> (String, Vec<String>, char) {
             std::path::is_separator(c)
         }
     };
+    split_components(raw, prefix, std::path::MAIN_SEPARATOR, is_separator)
+}
+
+fn split_components(
+    raw: &str,
+    prefix: usize,
+    mut separator: char,
+    is_separator: impl Fn(char) -> bool,
+) -> (String, Vec<String>, char) {
     let root = prefix
         + raw[prefix..]
             .chars()
@@ -145,7 +185,6 @@ fn components(path: &Path, raw: &str) -> (String, Vec<String>, char) {
             .sum::<usize>();
     let mut starts = Vec::new();
     let mut boundary = true;
-    let mut separator = std::path::MAIN_SEPARATOR;
     for (offset, c) in raw[root..].char_indices() {
         if is_separator(c) {
             separator = c;

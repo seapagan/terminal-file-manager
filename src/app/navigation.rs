@@ -1,5 +1,5 @@
 //! Virtual navigation rows and path overlays follow their owning pane.
-use super::{App, Pane, Request, RequestKind, pane::Visit};
+use super::{App, NavigationTarget, Pane, Request, RequestKind, pane::Visit};
 use crate::fs::{Entry, Identity};
 use std::path::{Path, PathBuf};
 
@@ -10,6 +10,25 @@ pub(super) struct ParentRestore {
 }
 
 impl App {
+    pub(crate) fn navigate_to(&mut self, pane: usize, target: NavigationTarget) -> Option<Request> {
+        let state = &self.panes[pane];
+        if target.matches_directory(state) && !state.navigating() {
+            return None;
+        }
+        if target.matches_parent(state) {
+            return self.parent();
+        }
+        match target {
+            NavigationTarget::Native(path) if !state.is_remote() => {
+                Some(self.request_listing(pane, path))
+            }
+            NavigationTarget::Sftp(path) if state.is_remote() => {
+                Some(self.request_remote_entry(pane, path))
+            }
+            _ => None,
+        }
+    }
+
     /// Return to the lexical parent, retaining the exited entry's native identity.
     pub fn parent(&mut self) -> Option<Request> {
         let pane = self.active;
@@ -64,8 +83,18 @@ impl App {
 
     pub(super) fn close_stale_path_picker(&mut self, pane: usize) {
         if self.path_picker.as_ref().is_some_and(|picker| {
-            picker.pane == pane && Some(&picker.path) != self.panes[pane].native_path()
+            picker.pane == pane && !picker.path.matches_directory(&self.panes[pane])
         }) {
+            self.close_path_picker_for(pane);
+        }
+    }
+
+    pub(super) fn close_path_picker_for(&mut self, pane: usize) {
+        if self
+            .path_picker
+            .as_ref()
+            .is_some_and(|picker| picker.pane == pane)
+        {
             self.path_picker = None;
             self.path_pointer = None;
             if self
@@ -90,6 +119,10 @@ impl Pane {
         } else {
             self.restore_parent_visit(&restore.visit);
         }
+    }
+
+    fn navigating(&self) -> bool {
+        self.pending.is_some() || self.is_remote() && self.listing
     }
 
     pub(crate) fn pending_navigation(&self) -> Option<&Path> {

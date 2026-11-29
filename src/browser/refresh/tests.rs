@@ -392,7 +392,15 @@ fn breadcrumb(geometry: &ui::Geometry, path: &std::path::Path) -> Event {
     let target = geometry
         .path_controls
         .iter()
-        .find(|control| control.pane == 0 && control.target.as_deref() == Some(path))
+        .find(|control| {
+            control.pane == 0
+                && control
+                    .target
+                    .as_ref()
+                    .and_then(crate::app::NavigationTarget::native_path)
+                    .map(std::path::PathBuf::as_path)
+                    == Some(path)
+        })
         .unwrap();
     mouse_click(target.area.x, target.area.y)
 }

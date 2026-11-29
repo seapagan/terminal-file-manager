@@ -3,7 +3,6 @@ use super::{PathControl, modal};
 use crate::{
     app::App,
     color::{Role, Theme},
-    navigation::path_segments,
 };
 use crossterm::event::KeyCode;
 use ratatui::{Frame, layout::Rect, style::Style, text::Line, widgets::Paragraph};
@@ -22,7 +21,7 @@ const HINT: &str = "Arrows select · Enter open";
 
 pub(super) fn layout(app: &App, area: Rect) -> Option<PathLayout> {
     let state = app.path_picker.as_ref()?;
-    let segments = path_segments(&state.path);
+    let segments = state.path.segments();
     let actions = [modal::actions::Action::custom(
         "Esc Cancel",
         (),
@@ -51,7 +50,14 @@ pub(super) fn layout(app: &App, area: Rect) -> Option<PathLayout> {
                 .unwrap_or(0)
         })
         .collect();
-    let controls = controls(&rows, &shell, scroll, state, &segments);
+    let controls = controls(
+        &rows,
+        &shell,
+        scroll,
+        state,
+        &segments,
+        app.panes[state.pane].context,
+    );
     Some(PathLayout {
         shell,
         controls,
@@ -66,7 +72,8 @@ fn controls(
     shell: &modal::Layout<()>,
     scroll: usize,
     state: &crate::navigation::PathPicker,
-    segments: &[crate::navigation::PathSegment],
+    segments: &[crate::navigation::PathSegment<crate::app::NavigationTarget>],
+    context: u64,
 ) -> Vec<(PathControl, usize)> {
     let mut controls = Vec::new();
     for (y, row) in rows
@@ -83,6 +90,7 @@ fn controls(
                     area: Rect::new(x, shell.body.y + y as u16, width, 1),
                     pane: state.pane,
                     source: state.path.clone(),
+                    context,
                     target: Some(segments[*index].path.clone()),
                     text: text.clone(),
                 },
@@ -94,7 +102,10 @@ fn controls(
     controls
 }
 
-fn wrap(segments: &[crate::navigation::PathSegment], width: u16) -> Wrapped {
+fn wrap(
+    segments: &[crate::navigation::PathSegment<crate::app::NavigationTarget>],
+    width: u16,
+) -> Wrapped {
     if width < 2 {
         return Vec::new();
     }

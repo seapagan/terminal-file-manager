@@ -61,6 +61,9 @@ connect or activate the focused button. Press `?` for dialogue help, or F1
 while typing a key path or secret.
 
 The active pane opens the server's initial directory in read-only mode.
+Click a path segment to open that directory. Click the ellipsis or press Alt+l
+to choose an ancestor from the full path. You can mark entries, inspect
+listing metadata and copy paths from the SSH pane.
 Use Alt+s in an SSH pane to disconnect or connect to another host.
 Disconnecting returns that pane to its previous local directory.
 Press Esc to cancel a connection attempt.
@@ -309,6 +312,11 @@ Wait for the directory listing to load, then press `y`. Choose `m` Marked,
 `f` Full path. For example, `y h f` copies the highlighted entry's full path.
 Enter accepts defaults, Backspace returns to the previous step and Esc cancels.
 TFM copies plain, unquoted text, with one line per marked entry.
+
+Full path copies the plain absolute path in either pane. In an SSH pane,
+choose `u` SFTP URL to include the username, host and port, or to copy a path
+whose bytes cannot be represented as plain text. Relative paths and base-folder
+controls apply to local panes.
 
 While you choose, marked and highlighted entries keep their normal colours.
 Other entries and browser controls in both panes use muted grey, or faint text

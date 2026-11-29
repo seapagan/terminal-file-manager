@@ -105,6 +105,9 @@ fn fields(app: &App, theme: &Theme, floating: bool) -> Vec<Field> {
         return stale_fields(app, error, theme, floating);
     }
     let mut fields = entry_fields(detail, &pane, now);
+    if let Some(endpoint) = app.panes[app.active].ssh_endpoint() {
+        fields.push(("SSH host", endpoint.to_string()));
+    }
     if let Some(totals) = &detail.totals {
         match totals {
             Ok(totals) => {
@@ -189,21 +192,8 @@ fn entry_fields(
     };
     let mut fields = vec![
         ("Name", entry.name.to_string_lossy().into_owned()),
-        ("Path", entry.local_path().display().to_string()),
-        (
-            "Canonical",
-            detail.canonical.as_ref().map_or_else(
-                || {
-                    if detail.canonical_pending {
-                        "Resolving…"
-                    } else {
-                        "Unavailable"
-                    }
-                    .into()
-                },
-                |p| p.display().to_string(),
-            ),
-        ),
+        ("Path", display_path(entry)),
+        ("Canonical", canonical_path(detail)),
         ("Type", format!("{:?}", entry.kind)),
         ("Size", size(entry.size)),
         time_field("Modified", entry.modified, pane, now),
@@ -229,6 +219,27 @@ fn entry_fields(
         fields.push(("Error", error.clone()));
     }
     fields
+}
+
+fn display_path(entry: &crate::fs::Entry) -> String {
+    entry.remote_path().map_or_else(
+        || entry.local_path().display().to_string(),
+        |path| String::from_utf8_lossy(path).into_owned(),
+    )
+}
+
+fn canonical_path(detail: &Detail) -> String {
+    detail.canonical.as_ref().map_or_else(
+        || {
+            if detail.canonical_pending {
+                "Resolving…"
+            } else {
+                "Unavailable"
+            }
+            .into()
+        },
+        |path| path.display().to_string(),
+    )
 }
 
 fn link_field(entry: &crate::fs::Entry) -> Option<(&'static str, String)> {
@@ -434,6 +445,13 @@ pub(super) fn geometry(app: &App, bounds: Rect, floating: bool) -> MetadataGeome
 mod tests;
 
 fn keys_help(app: &App, floating: bool) -> String {
+    if app.panes[app.active].is_remote() {
+        return if floating {
+            format!("{} closes", app.shortcut(Action::Cancel, "Esc"))
+        } else {
+            "Wheel scrolls".into()
+        };
+    }
     format!(
         "{}: count/size on demand; {} {}",
         app.shortcut(Action::Count, "c"),

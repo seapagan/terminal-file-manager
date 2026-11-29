@@ -59,7 +59,12 @@ fn click(c: &mut Controller, area: Rect, bounds: Rect) {
 
 fn snapshot(c: &Controller) -> (usize, std::path::PathBuf, usize, usize) {
     let state = c.app.path_picker.as_ref().unwrap();
-    (state.pane, state.path.clone(), state.selected, state.scroll)
+    (
+        state.pane,
+        state.path.native_path().unwrap().clone(),
+        state.selected,
+        state.scroll,
+    )
 }
 
 fn draw(c: &Controller, bounds: Rect, theme: &Theme) -> (Buffer, ui::Geometry) {

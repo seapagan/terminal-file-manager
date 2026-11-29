@@ -24,10 +24,20 @@ pub enum RequestKind {
     Totals,
 }
 
-#[derive(PartialEq, Eq)]
-pub(crate) enum NavigationTarget {
+/// A lexical path in the filesystem that owns the pane.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NavigationTarget {
     Native(PathBuf),
     Sftp(russh_sftp::protocol::SftpString),
+}
+
+impl NavigationTarget {
+    pub fn native_path(&self) -> Option<&PathBuf> {
+        match self {
+            Self::Native(path) => Some(path),
+            Self::Sftp(_) => None,
+        }
+    }
 }
 
 impl Request {

@@ -82,7 +82,14 @@ fn parent(c: &mut Controller, root: &Path, route: &str) {
             let control = geometry
                 .path_controls
                 .iter()
-                .find(|p| p.pane == 0 && p.target.as_deref() == Some(root))
+                .find(|p| {
+                    p.pane == 0
+                        && p.target
+                            .as_ref()
+                            .and_then(terminal_file_manager::app::NavigationTarget::native_path)
+                            .map(std::path::PathBuf::as_path)
+                            == Some(root)
+                })
                 .unwrap();
             c.handle(
                 Event::Mouse(MouseEvent {

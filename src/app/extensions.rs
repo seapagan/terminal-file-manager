@@ -4,10 +4,13 @@ use crate::fs::{Entry, EntryKind};
 use std::path::Path;
 
 fn extension<'a>(entry: &'a Entry, compounds: &'a [String], final_only: bool) -> Option<&'a [u8]> {
-    if entry.kind != EntryKind::File || entry.error.is_some() || entry.identity.is_none() {
+    if entry.kind != EntryKind::File
+        || entry.error.is_some()
+        || (entry.identity.is_none() && entry.remote_path().is_none())
+    {
         return None;
     }
-    let name = entry.name.as_encoded_bytes();
+    let name = super::pattern::name_bytes(entry);
     if !final_only
         && let Some(suffix) = compounds
             .iter()
@@ -15,6 +18,14 @@ fn extension<'a>(entry: &'a Entry, compounds: &'a [String], final_only: bool) ->
             .max_by_key(|s| s.len())
     {
         return Some(suffix.as_bytes());
+    }
+    final_extension(entry, name)
+}
+
+fn final_extension<'a>(entry: &'a Entry, name: &'a [u8]) -> Option<&'a [u8]> {
+    if entry.remote_name().is_some() {
+        let dot = name.iter().rposition(|byte| *byte == b'.')?;
+        return (dot > 0 && dot + 1 < name.len()).then(|| &name[dot + 1..]);
     }
     Path::new(&entry.name)
         .extension()
@@ -39,11 +50,13 @@ impl Pane {
             .iter()
             .map(|i| &self.entries[*i])
             .filter(|entry| extension(entry, compounds, final_only) == Some(reference))
-            .map(|entry| (entry.local_path().clone(), entry.identity.clone().unwrap()))
+            .filter_map(Entry::mark_target)
             .collect();
         self.reset_range();
         self.selection_revision = self.selection_revision.wrapping_add(1);
-        self.marks.clear();
-        self.marks.extend(selected);
+        self.clear_marks();
+        for (path, identity) in selected {
+            self.add_mark(path, identity);
+        }
     }
 }

@@ -5,7 +5,7 @@ use crossterm::event::{
 };
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 use terminal_file_manager::{
-    app::App,
+    app::{App, NavigationTarget},
     color::{Role, Theme},
     input::{Action, Bindings, Controller},
     navigation::PathPicker,
@@ -24,7 +24,7 @@ fn controller() -> Controller {
     let mut app = App::new(path.clone());
     app.path_picker = Some(PathPicker {
         pane: 0,
-        path,
+        path: NavigationTarget::Native(path),
         selected: 0,
         scroll: 0,
     });
@@ -63,7 +63,7 @@ fn picker_mouse_and_keyboard_select_the_same_native_ancestor() {
         };
         let requests = c.handle(event, &g, Default::default());
         assert_eq!(requests.len(), 1);
-        assert_eq!(*requests[0].local_path(), expected);
+        assert_eq!(Some(requests[0].local_path()), expected.native_path());
         assert!(c.app.path_picker.is_none());
         assert_eq!(c.app.active, 0);
     }
@@ -240,7 +240,7 @@ fn arrow_navigation_reveals_each_segment_and_home_end_keep_their_targets() {
         path.join("segment")
     });
     c.app.panes[0].path = Some(path.clone());
-    c.app.path_picker.as_mut().unwrap().path = path.clone();
+    c.app.path_picker.as_mut().unwrap().path = NavigationTarget::Native(path.clone());
     let count = terminal_file_manager::navigation::path_segments(&path).len();
     for (code, indices) in [
         (KeyCode::Down, (1..count).collect::<Vec<_>>()),

@@ -1,11 +1,29 @@
 //! Frozen work queued by input handling; native I/O and text generation belong to workers.
 use super::{Directory, Entry, Format, Snapshot, Source, SourceIdentity, paths};
-use crate::app::App;
+use crate::{
+    app::{App, NavigationTarget},
+    ssh::endpoint::Endpoint,
+};
+use russh_sftp::protocol::SftpString;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub struct CopyRequest {
     pub scope: String,
+    work: Work,
+}
+
+#[derive(Debug)]
+enum Work {
+    Native(Box<Native>),
+    Sftp {
+        values: Vec<SftpString>,
+        format: paths::RemoteFormat,
+    },
+}
+
+#[derive(Debug)]
+struct Native {
     entries: Vec<Entry>,
     directory: Box<Directory>,
     source: Source,
@@ -23,13 +41,66 @@ impl CopyRequest {
         scope: String,
     ) -> Self {
         Self {
-            entries,
-            directory: Box::new(directory),
-            source,
-            format,
-            base,
+            work: Work::Native(Box::new(Native {
+                entries,
+                directory: Box::new(directory),
+                source,
+                format,
+                base,
+            })),
             scope,
         }
+    }
+
+    pub(super) fn remote(
+        entries: Vec<Entry>,
+        directory: NavigationTarget,
+        endpoint: Option<Endpoint>,
+        source: Source,
+        format: Format,
+        scope: String,
+    ) -> Result<Self, String> {
+        let NavigationTarget::Sftp(path) = directory else {
+            return Err("SSH directory is unavailable".into());
+        };
+        let remote_format = match format {
+            Format::Name => paths::RemoteFormat::Name,
+            Format::Full => paths::RemoteFormat::Full,
+            Format::SftpUrl => {
+                paths::RemoteFormat::Url(endpoint.ok_or("SSH endpoint is unavailable")?)
+            }
+            Format::Relative => return Err("Relative paths use a local directory base".into()),
+        };
+        let values = if source == Source::Current {
+            vec![if format == Format::Name {
+                let raw = path.as_bytes();
+                raw.rsplit(|byte| *byte == b'/')
+                    .find(|part| !part.is_empty())
+                    .unwrap_or(raw)
+                    .into()
+            } else {
+                path
+            }]
+        } else {
+            entries
+                .iter()
+                .map(|entry| {
+                    let path = if format == Format::Name {
+                        entry.remote_name()
+                    } else {
+                        entry.remote_path()
+                    };
+                    path.map(SftpString::from).ok_or("SSH path is unavailable")
+                })
+                .collect::<Result<_, _>>()?
+        };
+        Ok(Self {
+            scope,
+            work: Work::Sftp {
+                values,
+                format: remote_format,
+            },
+        })
     }
 
     /// Revalidate the entire frozen batch before producing any clipboard text. Run off the UI thread.
@@ -41,27 +112,40 @@ impl CopyRequest {
         self,
         mut inspect: impl FnMut(&Path) -> Entry,
     ) -> Result<String, String> {
-        self.validate(&mut inspect)?;
-        let mut text = String::new();
-        for entry in self.entries {
-            let value = paths::text(
-                &SourceIdentity::Local(entry),
-                self.format,
-                self.base.as_deref(),
-            )?;
-            if !text.is_empty() {
-                text.push('\n');
+        match self.work {
+            Work::Native(work) => {
+                work.validate(&mut inspect)?;
+                batch(work.entries.into_iter().map(|entry| {
+                    paths::text(
+                        &SourceIdentity::Local(entry),
+                        work.format,
+                        work.base.as_deref(),
+                    )
+                }))
             }
-            if text.len().saturating_add(value.len()) > crate::clipboard::MAX_BYTES {
-                return Err(
-                    "Path text exceeds the 16 MiB clipboard limit; copy fewer entries".into(),
-                );
+            Work::Sftp { values, format } => {
+                batch(values.iter().map(|path| format.text(path.as_bytes())))
             }
-            text.push_str(&value);
         }
-        Ok(text)
     }
+}
 
+fn batch(values: impl IntoIterator<Item = Result<String, String>>) -> Result<String, String> {
+    let mut text = String::new();
+    for value in values {
+        let value = value?;
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        if text.len().saturating_add(value.len()) > crate::clipboard::MAX_BYTES {
+            return Err("Path text exceeds the 16 MiB clipboard limit; copy fewer entries".into());
+        }
+        text.push_str(&value);
+    }
+    Ok(text)
+}
+
+impl Native {
     fn validate(&self, inspect: &mut impl FnMut(&Path) -> Entry) -> Result<(), String> {
         self.directory.validate(inspect)?;
         if self.entries.is_empty()
@@ -115,8 +199,16 @@ impl BaseRequest {
         self,
         mut inspect: impl FnMut(&Path) -> Entry,
     ) -> Result<ValidatedBase, String> {
-        self.snapshot.directory.validate(&mut inspect)?;
-        self.snapshot.bases.validate_native(self.id, &mut inspect)?;
+        self.snapshot
+            .directory
+            .as_ref()
+            .ok_or("Relative paths use a local directory base")?
+            .validate(&mut inspect)?;
+        self.snapshot
+            .bases
+            .as_ref()
+            .ok_or("Relative paths use a local directory base")?
+            .validate_native(self.id, &mut inspect)?;
         Ok(ValidatedBase(self))
     }
 }
@@ -129,7 +221,12 @@ impl ValidatedBase {
     pub fn apply(self, app: &mut App) -> Result<String, String> {
         let request = self.0;
         request.snapshot.validate_context(app)?;
-        let path = request.snapshot.bases.select(request.id, app)?;
+        let path = request
+            .snapshot
+            .bases
+            .as_ref()
+            .ok_or("Relative paths use a local directory base")?
+            .select(request.id, app)?;
         if path != request.path {
             return Err("Relative-path base context changed; start again".into());
         }

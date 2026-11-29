@@ -198,6 +198,13 @@ impl sftp::Handler for Directory {
         }
         self.files = Some(match path.as_bytes() {
             HOME => fixture_files(),
+            b"/" => vec![File::new(
+                "root-marker",
+                FileAttributes {
+                    permissions: Some(0o100644),
+                    ..Default::default()
+                },
+            )],
             b"/directory-link-\xff" => {
                 assert!(
                     self.stated_directory,

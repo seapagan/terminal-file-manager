@@ -57,7 +57,11 @@ pub(super) fn open_at(
     else {
         return false;
     };
-    open(c, control.pane, control.action);
+    if control.action == Action::Ignore && c.app.panes[control.pane].is_remote() {
+        c.app.status = "Git ignore evaluation is unavailable over SSH".into();
+    } else {
+        open(c, control.pane, control.action);
+    }
     true
 }
 

@@ -161,7 +161,8 @@ fn remote_rows_cannot_dispatch_native_work_and_local_navigation_still_works() {
         geometry
             .path_controls
             .iter()
-            .all(|control| control.pane == 0)
+            .filter(|control| control.pane == 1)
+            .all(|control| control.source.native_path().is_none())
     );
     controller.dispatch(Action::FocusPane, &geometry);
     assert_remote_actions_blocked(&mut controller, &geometry);
@@ -177,8 +178,6 @@ fn remote_rows_cannot_dispatch_native_work_and_local_navigation_still_works() {
 fn assert_remote_actions_blocked(controller: &mut Controller, geometry: &ui::Geometry) {
     assert_eq!(controller.app.active, 1);
     for action in [
-        Action::FullPath,
-        Action::Metadata,
         Action::Count,
         Action::CreateFile,
         Action::Delete,
@@ -469,3 +468,5 @@ fn ssh_pane_border_setting_validates_and_round_trips() {
         settings.ssh_pane_border
     );
 }
+
+mod parity;

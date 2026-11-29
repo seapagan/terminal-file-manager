@@ -24,6 +24,20 @@ fn marked_app(count: usize) -> (tempfile::TempDir, App) {
 }
 
 #[test]
+fn local_path_formats_offer_only_name_relative_and_full_path() {
+    let (_root, app) = marked_app(1);
+    let stage = formats(&Snapshot::capture(&app).unwrap());
+    assert_eq!(
+        stage
+            .choices
+            .iter()
+            .map(|choice| choice.key)
+            .collect::<Vec<_>>(),
+        ['n', 'r', 'f'],
+    );
+}
+
+#[test]
 fn large_marked_snapshot_preserves_order_after_visible_reordering() {
     let (_root, mut app) = marked_app(40_000);
     let snapshot = Snapshot::capture(&app).unwrap();
@@ -68,7 +82,7 @@ fn activation_uses_frozen_cached_directories_without_touching_the_filesystem() {
     let parent = tempfile::tempdir().unwrap();
     std::fs::rename(root.path(), parent.path().join("moved-root")).unwrap();
     let snapshot = Snapshot::capture(&app).expect("activation only captures cached state");
-    assert!(snapshot.bases.choices()[1].disabled.is_none());
+    assert!(snapshot.bases.unwrap().choices()[1].disabled.is_none());
 }
 
 #[test]

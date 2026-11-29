@@ -307,9 +307,7 @@ fn identity_cells(
             theme.name_style(entry)
         },
     );
-    let marked = entry
-        .native_path()
-        .is_some_and(|path| pane.marks.contains_key(path));
+    let marked = pane.marked(entry);
     let marker = if marked { "[*]" } else { "   " };
     let name = super::measure::name(
         entry,

@@ -4,7 +4,7 @@ use crossterm::event::{
 };
 use ratatui::layout::Rect;
 use terminal_file_manager::{
-    app::{App, Request},
+    app::{App, NavigationTarget, Request},
     fs::{self, IgnoreContext},
     input::{Bindings, Controller},
     settings::Settings,
@@ -66,7 +66,14 @@ fn ancestor_clicks_keep_independent_focus_marks_and_back_forward_cursor_history(
     let control = g
         .path_controls
         .iter()
-        .find(|p| p.pane == 1 && p.target.as_deref() == Some(root.path()))
+        .find(|p| {
+            p.pane == 1
+                && p.target
+                    .as_ref()
+                    .and_then(NavigationTarget::native_path)
+                    .map(std::path::PathBuf::as_path)
+                    == Some(root.path())
+        })
         .unwrap();
     let request = c.handle(event(control), &g, Default::default()).remove(0);
     assert_eq!(c.app.active, 1);
@@ -239,7 +246,12 @@ fn choose_current(c: &mut Controller, route: usize) -> Vec<Request> {
     let control = controls
         .into_iter()
         .find(|control| {
-            control.pane == 0 && control.target.as_ref() == Some(c.app.panes[0].local_path())
+            control.pane == 0
+                && control
+                    .target
+                    .as_ref()
+                    .and_then(NavigationTarget::native_path)
+                    == Some(c.app.panes[0].local_path())
         })
         .unwrap();
     c.handle(event(control), &g, Default::default())
