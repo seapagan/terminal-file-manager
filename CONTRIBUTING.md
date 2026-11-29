@@ -313,6 +313,24 @@ The native run checks listings and navigation on one loopback port. On a
 second port, OpenSSH denies `opendir` so the suite can check that TFM reports
 `Permission denied`. The Docker matrix tests filesystem permissions.
 
+### GitHub Actions
+
+The **SSH interoperability** workflow runs smoke on pull requests that change
+SSH/SFTP, shared remote-pane code, dependencies or fixtures. Smoke runs three
+container servers and native jobs on Ubuntu 24.04 x64, macOS 15 ARM64 and
+Windows Server 2025 x64. A new PR revision cancels its earlier smoke run.
+
+Use **Run workflow** to choose a ref, `smoke` or `full`, and a target. Use
+`both`, `container`, `native`, `server:debian` or `runner:macos-15`. For a
+single server, use a name from `images.csv`. For a single native job, use its
+GitHub runner label. Full runs all nine container servers and adds Ubuntu
+26.04 x64, Ubuntu 24.04 ARM64, macOS 15 Intel, Windows Server 2022 x64 and
+Windows 11 ARM64 to the native matrix.
+
+The weekly full run starts Mondays at 04:23 UTC on `main`. Use a full run on
+the candidate revision for stage acceptance or release verification. Manual
+dispatch and the schedule become available once the workflow reaches `main`.
+
 Run interoperability separately from `cargo make verify`. Ordinary CI runs
 the fast SSH regressions.
 
