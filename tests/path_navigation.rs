@@ -172,14 +172,29 @@ fn clicking_a_header_ancestor_requests_its_native_path() {
     let path = root.path().join("child");
     std::fs::create_dir(&path).unwrap();
     let mut c = controller(&path);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| {
+            ui::render(
+                frame,
+                &c.app,
+                &Theme::new(colored_text::ColorLevel::NoColor),
+            );
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(1, 0)].symbol(), ">");
+    let ancestor = path.ancestors().last().unwrap();
+    let ancestor_text = ancestor.to_string_lossy();
+    assert!(ancestor_text.starts_with(buffer[(3, 0)].symbol()));
     let requests = mouse(
         &mut c,
-        11,
+        3,
         0,
         crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
     );
     assert_eq!(requests.len(), 1);
-    assert_eq!(*requests[0].local_path(), path.ancestors().last().unwrap());
+    assert_eq!(*requests[0].local_path(), ancestor);
 }
 
 #[test]

@@ -443,6 +443,13 @@ fn assert_pane_chrome(app: &App, theme: &Theme) {
             .map(|x| buffer[(x, y)].symbol())
             .collect()
     };
+    for (id, area, corner, title) in [
+        (0, left, "┌", "/local"),
+        (1, right, "╔", "SSH read-only /remote-�"),
+    ] {
+        let marker = if app.active == id { "> " } else { "  " };
+        assert!(line(area, area.y).starts_with(&format!("{corner}{marker}{title}")));
+    }
     assert!(line(right, right.bottom() - 1).contains("SSH · Alt+s Manage"));
     assert!(line(right, right.bottom() - 2).contains("SSH listing error"));
     assert!(!line(left, left.bottom() - 1).contains("SSH ·"));

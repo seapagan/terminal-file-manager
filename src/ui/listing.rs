@@ -27,7 +27,7 @@ pub(super) fn render(
     let area = geometry.panes[id].expect("visible pane");
     let block = pane_block(app, pane, id == app.active, theme);
     let inner = block.inner(area);
-    let title = super::path_title::title(pane, id, id == app.active, inner.width);
+    let title = super::path_title::title(pane, id == app.active, inner.width);
     frame.render_widget(block.title(title), area);
     super::path_navigation::render(frame, app, theme, &geometry.path_controls, id);
     let summary = super::summary::lines(

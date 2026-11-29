@@ -46,8 +46,8 @@ fn narrow_dual_headers_keep_the_complete_directory_tail() {
                 "{width}: {header}"
             );
         }
-        assert!(headers[0].starts_with("> Pane 1: "));
-        assert!(headers[1].starts_with("  Pane 2: "));
+        assert!(headers[0].starts_with("> /"));
+        assert!(headers[1].starts_with("  /"));
     }
     assert_eq!(app.panes[0].local_path().as_os_str(), LONG);
     assert_eq!(app.panes[1].local_path().as_os_str(), LONG);
@@ -56,10 +56,10 @@ fn narrow_dual_headers_keep_the_complete_directory_tail() {
 #[test]
 fn loading_suffix_and_directory_tail_share_the_measured_budget() {
     let mut app = App::new(LONG.into());
-    let ready = titles(&app, 62).remove(0);
-    assert_eq!(ready, format!("> Pane 1: {LONG}"));
+    let ready = titles(&app, 54).remove(0);
+    assert_eq!(ready, format!("> {LONG}"));
     app.panes[0].pending = Some("/another/destination".into());
-    let header = titles(&app, 50).remove(0);
+    let header = titles(&app, 42).remove(0);
     assert!(
         header.contains("…/")
             && header
@@ -72,7 +72,7 @@ fn loading_suffix_and_directory_tail_share_the_measured_budget() {
         Some(std::path::Path::new("/another/destination"))
     );
     app.panes[0].pending = None;
-    assert_eq!(titles(&app, 62)[0], ready);
+    assert_eq!(titles(&app, 54)[0], ready);
 }
 
 #[test]
@@ -94,12 +94,12 @@ fn path_budgets_elide_middle_components_and_retain_ellipsis_at_boundary_widths()
         (0, ""),
     ] {
         assert_eq!(
-            titles(&app, budget + 12)[0].trim_end_matches('─'),
-            format!("> Pane 1: {expected}")
+            titles(&app, budget + 4)[0].trim_end_matches('─'),
+            format!("> {expected}")
         );
     }
     let app = App::new("/a/verylongparent/b/leaf".into());
-    assert_eq!(titles(&app, 23)[0], "> Pane 1: /a/…/b/leaf");
+    assert_eq!(titles(&app, 15)[0], "> /a/…/b/leaf");
 }
 
 #[test]
@@ -117,8 +117,8 @@ fn balanced_middle_elision_uses_whole_components_at_both_ends() {
     ] {
         let app = App::new(path.into());
         assert_eq!(
-            titles(&app, budget + 12)[0].trim_end_matches('─'),
-            format!("> Pane 1: {expected}"),
+            titles(&app, budget + 4)[0].trim_end_matches('─'),
+            format!("> {expected}"),
             "{path}, budget {budget}"
         );
         assert_eq!(
@@ -135,23 +135,23 @@ fn both_panes_retain_leading_context_at_their_independent_widths_after_resize() 
     assert_eq!(
         titles(&app, 100),
         [
-            "> Pane 1: /home/seapagan/…/terminal-file-manager",
-            "  Pane 2: /home/seapagan/…/terminal-file-manager",
+            "> /home/seapagan/…/own/terminal-file-manager────",
+            "  /home/seapagan/…/own/terminal-file-manager────",
         ]
     );
     assert_eq!(
         titles(&app, 82),
         [
-            "> Pane 1: /home/…/terminal-file-manager",
-            "  Pane 2: /home/…/terminal-file-manager",
+            "> /home/…/own/terminal-file-manager────",
+            "  /home/…/own/terminal-file-manager────",
         ]
     );
     app.split_percent = 41;
     assert_eq!(
         titles(&app, 100),
         [
-            "> Pane 1: /home/…/terminal-file-manager",
-            "  Pane 2: /home/seapagan/data/…/own/terminal-file-manager",
+            "> /home/…/own/terminal-file-manager────",
+            "  /home/seapagan/data/work/own/terminal-file-manager─────",
         ]
     );
     app.maximized = true;
@@ -159,7 +159,7 @@ fn both_panes_retain_leading_context_at_their_independent_widths_after_resize() 
     app.maximized = false;
     assert_eq!(
         titles(&app, 100)[0],
-        "> Pane 1: /home/…/terminal-file-manager"
+        "> /home/…/own/terminal-file-manager────"
     );
 }
 
@@ -176,38 +176,35 @@ fn short_root_relative_and_trailing_separator_paths_keep_their_spelling() {
         "alpha//beta/../leaf/",
     ] {
         let app = App::new(path.into());
-        let width = ratatui::text::Line::raw(path).width() as u16 + 12;
-        assert_eq!(titles(&app, width)[0], format!("> Pane 1: {path}"));
+        let width = ratatui::text::Line::raw(path).width() as u16 + 4;
+        assert_eq!(titles(&app, width)[0], format!("> {path}"));
     }
     let app = App::new("/alpha/beta/gamma/leaf/".into());
-    assert_eq!(
-        titles(&app, 20)[0].trim_end_matches('─'),
-        "> Pane 1: /…/leaf/"
-    );
+    assert_eq!(titles(&app, 12)[0].trim_end_matches('─'), "> /…/leaf/");
     let app = App::new("alpha/beta/gamma/leaf".into());
-    assert_eq!(titles(&app, 18)[0], "> Pane 1: …/leaf");
+    assert_eq!(titles(&app, 10)[0], "> …/leaf");
 }
 
 #[test]
 fn unicode_tail_fallback_keeps_wide_and_combining_graphemes_in_actual_cells() {
     assert_eq!(
-        titles(&App::new("/界/e\u{301}".into()), 17)[0],
-        "> Pane 1: /界 /e\u{301}"
+        titles(&App::new("/界/e\u{301}".into()), 9)[0],
+        "> /界 /e\u{301}"
     );
     let app = App::new(format!("/alpha/{}e\u{301}界👩‍💻", "x".repeat(1000)).into());
     // The extra blank cells are the trailing cells of the two wide graphemes.
-    assert_eq!(titles(&app, 18)[0], "> Pane 1: …e\u{301}界 👩‍💻 ");
-    assert_eq!(titles(&app, 15)[0], "> Pane 1: …👩‍💻 ");
-    assert_eq!(titles(&app, 14)[0], "> Pane 1: …─");
-    assert_eq!(titles(&app, 13)[0], "> Pane 1: …");
+    assert_eq!(titles(&app, 10)[0], "> …e\u{301}界 👩‍💻 ");
+    assert_eq!(titles(&app, 7)[0], "> …👩‍💻 ");
+    assert_eq!(titles(&app, 6)[0], "> …─");
+    assert_eq!(titles(&app, 5)[0], "> …");
 }
 
 #[test]
 fn control_escaping_precedes_width_measurement_and_elision() {
     let app = App::new("/alpha/long-parent/a\n\u{1b}\u{202e}".into());
     assert_eq!(
-        titles(&app, 32)[0].trim_end_matches('─'),
-        "> Pane 1: /…/a\\n\\u{1b}\\u{202e}"
+        titles(&app, 24)[0].trim_end_matches('─'),
+        "> /…/a\\n\\u{1b}\\u{202e}"
     );
     for width in 0..60 {
         for header in titles(&app, width) {
@@ -337,7 +334,8 @@ fn divider_drag_changes_each_title_budget_independently() {
     );
     assert!(after[1].contains(LONG));
     let resized = titles(&controller.app, 80);
-    assert!(resized.iter().all(|header| header.contains('…')));
+    assert!(resized[0].contains('…'));
+    assert!(resized[1].contains(LONG));
     assert_eq!(titles(&controller.app, 160), after);
 }
 
@@ -347,7 +345,7 @@ fn unix_non_utf8_and_backslash_names_keep_native_bytes() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let raw = b"/alpha/beta/dir\\name-\xff";
     let app = App::new(OsStr::from_bytes(raw).into());
-    let header = titles(&app, 28).remove(0);
+    let header = titles(&app, 20).remove(0);
     assert!(header.contains("/…/dir\\name-�"), "{header}");
     assert_eq!(app.panes[0].local_path().as_os_str().as_bytes(), raw);
 }
@@ -368,8 +366,8 @@ fn windows_drive_unc_and_extended_anchors_survive_middle_elision() {
     ] {
         let app = App::new(path.into());
         assert_eq!(
-            titles(&app, expected.len() as u16 + 10)[0],
-            format!("> Pane 1: {expected}")
+            titles(&app, expected.len() as u16 + 2)[0],
+            format!("> {expected}")
         );
         assert_eq!(
             app.panes[0].local_path().as_os_str().as_encoded_bytes(),
@@ -383,8 +381,8 @@ fn windows_drive_unc_and_extended_anchors_survive_middle_elision() {
         r"\\?\UNC\server\share\",
     ] {
         assert_eq!(
-            titles(&App::new(path.into()), path.len() as u16 + 12)[0],
-            format!("> Pane 1: {path}")
+            titles(&App::new(path.into()), path.len() as u16 + 4)[0],
+            format!("> {path}")
         );
     }
 }

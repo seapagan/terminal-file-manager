@@ -65,7 +65,7 @@ fn two_explicit_locations_and_configured_dual_startup_run_in_a_real_terminal() {
     isolate(&mut command, root.path());
     let output = drive(
         command,
-        &[("left-startup", "\x1b[B\t\x1b[B"), ("Pane 2", "q")],
+        &[("left-startup", "\x1b[B\t\x1b[B"), ("┐┌>", "q")],
         false,
     );
     assert!(output.contains("left"));
@@ -413,7 +413,7 @@ fn save_quit_restores_both_navigated_locations_and_normal_quit_keeps_session() {
         &[
             ("child", "\x1b[B\r"),
             ("left-session", "\t\x1b[B"),
-            ("Pane 2", "Q"),
+            ("┐┌>", "Q"),
         ],
         false,
     );
@@ -429,11 +429,7 @@ fn save_quit_restores_both_navigated_locations_and_normal_quit_keeps_session() {
     command.arg("--restore-session");
     command.cwd(root.path());
     isolate(&mut command, root.path());
-    let output = drive(
-        command,
-        &[("left-session", "\t\x1b[B"), ("Pane 1", "q")],
-        false,
-    );
+    let output = drive(command, &[("left-session", "\t\x1b[B"), ("┌>", "q")], false);
     assert!(output.contains("right-session"));
     assert_eq!(fs::read(&store.path).unwrap(), saved);
     let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_tfm"));
