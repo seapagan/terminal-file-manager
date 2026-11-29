@@ -426,7 +426,7 @@ args = ["-NoProfile", "-NonInteractive", "-Command", '''
 $ErrorActionPreference = 'Stop'
 Import-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0
 Write-Output "PSScriptAnalyzer $((Get-Module -Name PSScriptAnalyzer).Version)"
-$findings = @(foreach ($launcher in @('run.ps1', 'run-native.ps1')) {
+$findings = @(foreach ($launcher in @('run.ps1', 'run-native.ps1', 'verify-console-restoration.ps1')) {
     Invoke-ScriptAnalyzer -Path "tests/fixtures/ssh/$launcher"
 })
 if ($findings.Count) {

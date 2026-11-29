@@ -260,15 +260,38 @@ fn browsing() {
     command.env("TERM", "xterm-256color");
     command.env("NO_COLOR", "1");
     command.env_remove("VTE_VERSION");
-    let output = terminal_driver::drive(
-        command,
-        &[
-            ("plain-file", "\t\r"),
-            ("child-marker", "\u{7f}"),
-            ("plain-file", "q"),
-        ],
-        false,
-    );
+    let steps = [
+        ("plain-file", "\t\r"),
+        ("child-marker", "\u{7f}"),
+        ("plain-file", "q"),
+    ];
+    let output = drive_browsing(command, &steps);
     assert!(output.contains("local-marker"));
     assert!(output.contains("Disconnected."));
+}
+
+fn drive_browsing(mut command: CommandBuilder, steps: &[(&str, &str)]) -> String {
+    if cfg!(windows) {
+        let probe = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/ssh/verify-console-restoration.ps1");
+        let mut wrapper = CommandBuilder::new("pwsh.exe");
+        wrapper.args(["-NoProfile", "-File"]);
+        wrapper.arg(probe);
+        command
+            .get_argv_mut()
+            .splice(0..0, wrapper.get_argv().clone());
+        let output = terminal_driver::drive_with_restoration(
+            command,
+            steps,
+            false,
+            b"TFM-CONSOLE-RESTORATION-PASSED",
+        );
+        println!(
+            "ConPTY forwarded CSI ?1049l: {}; native console read-back passed",
+            output.contains("\x1b[?1049l")
+        );
+        output
+    } else {
+        terminal_driver::drive(command, steps, false)
+    }
 }
