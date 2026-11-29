@@ -11,7 +11,8 @@ fn owned_files(root: &Path) -> Files {
     let user = root.join(".ssh/known_hosts");
     Files {
         paths: vec![user.clone(), root.join("global_known_hosts")],
-        user,
+        user: Some(user),
+        hash: false,
     }
 }
 
@@ -34,11 +35,11 @@ fn recognizes_an_openssh_hash_and_keeps_ports_separate() {
 fn uses_all_files_and_rejects_revocation_even_after_a_match() {
     let root = tempfile::tempdir().unwrap();
     let files = owned_files(root.path());
-    fs::create_dir(files.user.parent().unwrap()).unwrap();
+    fs::create_dir(files.user.as_ref().unwrap().parent().unwrap()).unwrap();
     let accepted = key(1);
     let encoded = accepted.to_openssh().unwrap();
     fs::write(
-        &files.user,
+        files.user.as_ref().unwrap(),
         format!("*.example.com,!skip.example.com\t{encoded}"),
     )
     .unwrap();
@@ -72,7 +73,7 @@ fn remembers_only_after_consent_without_overwriting_or_replacing_existing_trust(
     let accepted = key(1);
     let host = "[test.example.com]:2222";
     files.confirm(host, &accepted, false).unwrap();
-    assert!(!files.user.exists());
+    assert!(!files.user.as_ref().unwrap().exists());
     files.confirm(host, &accepted, true).unwrap();
     assert_eq!(files.load(host).unwrap().verify(&accepted), Verdict::Known);
     assert!(files.confirm(host, &key(2), true).is_err());
@@ -84,12 +85,12 @@ fn remembers_only_after_consent_without_overwriting_or_replacing_existing_trust(
 fn appends_after_an_unterminated_line_and_refuses_shared_global_files() {
     let root = tempfile::tempdir().unwrap();
     let files = owned_files(root.path());
-    fs::create_dir(files.user.parent().unwrap()).unwrap();
-    fs::write(&files.user, "# existing comment").unwrap();
+    fs::create_dir(files.user.as_ref().unwrap().parent().unwrap()).unwrap();
+    fs::write(files.user.as_ref().unwrap(), "# existing comment").unwrap();
     files.confirm("first.example.com", &key(1), true).unwrap();
-    let before = fs::read_to_string(&files.user).unwrap();
+    let before = fs::read_to_string(files.user.as_ref().unwrap()).unwrap();
     assert!(before.starts_with("# existing comment\nfirst.example.com "));
-    fs::hard_link(&files.user, &files.paths[1]).unwrap();
+    fs::hard_link(files.user.as_ref().unwrap(), &files.paths[1]).unwrap();
     assert!(files.confirm("second.example.com", &key(2), true).is_err());
     assert_eq!(fs::read_to_string(&files.paths[1]).unwrap(), before);
 }
@@ -98,12 +99,15 @@ fn appends_after_an_unterminated_line_and_refuses_shared_global_files() {
 fn malformed_matching_key_is_reported_and_never_treated_as_unknown() {
     let root = tempfile::tempdir().unwrap();
     let files = owned_files(root.path());
-    fs::create_dir(files.user.parent().unwrap()).unwrap();
+    fs::create_dir(files.user.as_ref().unwrap().parent().unwrap()).unwrap();
     let contents = "# comment\ntest.example.com ssh-ed25519 not-a-key\n";
-    fs::write(&files.user, contents).unwrap();
+    fs::write(files.user.as_ref().unwrap(), contents).unwrap();
     let error = files
         .confirm("test.example.com", &key(1), true)
         .unwrap_err();
     assert!(error.to_string().contains("line 2: invalid host key entry"));
-    assert_eq!(fs::read_to_string(&files.user).unwrap(), contents);
+    assert_eq!(
+        fs::read_to_string(files.user.as_ref().unwrap()).unwrap(),
+        contents
+    );
 }

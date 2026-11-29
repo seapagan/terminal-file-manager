@@ -1,0 +1,320 @@
+use super::{alias_name, invalid};
+use crate::ssh::{dialog::Auth, key_picker, trust};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
+
+pub(super) struct Reader<'a> {
+    host: Option<String>,
+    home: &'a Path,
+    stack: Vec<PathBuf>,
+    count: usize,
+    pub aliases: BTreeSet<String>,
+    pub options: Options,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(home: &'a Path, host: Option<&str>) -> Self {
+        Self {
+            host: host.map(str::to_ascii_lowercase),
+            home,
+            stack: Vec::new(),
+            count: 0,
+            aliases: BTreeSet::new(),
+            options: Options::default(),
+        }
+    }
+
+    pub fn file(&mut self, path: &Path, base: &Path) -> io::Result<()> {
+        let Some(data) = crate::settings::config_text(path).map_err(|e| at(path, e))? else {
+            return Ok(());
+        };
+        let physical = path.canonicalize()?;
+        if self.count >= 64 || self.stack.contains(&physical) {
+            return Err(at(path, invalid("SSH Include cycle or file limit")));
+        }
+        self.stack.push(physical);
+        self.count += 1;
+        let mut active = true;
+        for (line, text) in data.lines().enumerate() {
+            self.line(text, base, &mut active)
+                .map_err(|error| at(path, format_args!("line {}: {error}", line + 1)))?;
+        }
+        self.stack.pop();
+        Ok(())
+    }
+
+    fn line(&mut self, text: &str, base: &Path, active: &mut bool) -> io::Result<()> {
+        let text = text.trim();
+        if text.is_empty() || text.starts_with('#') {
+            return Ok(());
+        }
+        let end = text
+            .find(|c: char| c.is_ascii_whitespace() || c == '=')
+            .unwrap_or(text.len());
+        let keyword = text[..end].to_ascii_lowercase();
+        let tail = text[end..].trim_start();
+        let tail = tail.strip_prefix('=').unwrap_or(tail).trim_start();
+        if matches!(keyword.as_str(), "proxyjump" | "proxycommand") {
+            return if *active && self.host.is_some() {
+                self.options.route(&keyword, tail)
+            } else {
+                Ok(())
+            };
+        }
+        let words = words(tail)?;
+        if words.is_empty() {
+            return Err(invalid("SSH directive needs a value"));
+        }
+        match keyword.as_str() {
+            "host" => *active = self.host(&words),
+            "match" if self.host.is_none() => *active = false,
+            "match" if words == ["all"] => *active = true,
+            "match" => return Err(invalid("SSH Match supports only 'all'")),
+            "include" if *active => self.include(words, base)?,
+            _ if *active && self.host.is_some() => self.options.apply(keyword, words)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn host(&mut self, patterns: &[String]) -> bool {
+        self.aliases.extend(
+            patterns
+                .iter()
+                .filter(|p| alias_name(p))
+                .map(|p| p.to_ascii_lowercase()),
+        );
+        self.host.as_ref().is_none_or(|host| {
+            let matches =
+                |p: &str| trust::wildcard(p.to_ascii_lowercase().as_bytes(), host.as_bytes());
+            patterns.iter().any(|p| matches(p))
+                && !patterns
+                    .iter()
+                    .filter_map(|p| p.strip_prefix('!'))
+                    .any(matches)
+        })
+    }
+
+    fn include(&mut self, patterns: Vec<String>, base: &Path) -> io::Result<()> {
+        for pattern in patterns {
+            if pattern.contains("${") || pattern.starts_with('~') && !pattern.starts_with("~/") {
+                return Err(invalid("Unsupported SSH Include path expansion"));
+            }
+            let path = key_picker::expand(Path::new(&pattern), self.home);
+            for file in expand_glob(&base.join(path))? {
+                self.file(&file, base)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn at(path: &Path, error: impl std::fmt::Display) -> io::Error {
+    invalid(&format!("SSH config {}: {error}", path.display()))
+}
+
+#[derive(Default)]
+pub(super) struct Options(BTreeMap<String, Vec<String>>);
+
+impl Options {
+    pub fn values(&self, key: &str) -> Option<&[String]> {
+        self.0.get(key).map(Vec::as_slice)
+    }
+    pub fn value(&self, key: &str) -> Option<&str> {
+        self.values(key).map(|v| v[0].as_str())
+    }
+
+    fn apply(&mut self, keyword: String, values: Vec<String>) -> io::Result<()> {
+        match keyword.as_str() {
+            "identityfile" if values.len() == 1 => {
+                self.0.entry(keyword).or_default().extend(values)
+            }
+            "userknownhostsfile" | "globalknownhostsfile" => {
+                self.0.entry(keyword).or_insert(values);
+            }
+            "sendenv"
+            | "setenv"
+            | "visualhostkey"
+            | "loglevel"
+            | "xauthlocation"
+            | "serveraliveinterval"
+            | "serveralivecountmax"
+            | "tcpkeepalive"
+            | "compression"
+            | "gssapiauthentication"
+            | "hostbasedauthentication"
+            | "kbdinteractiveauthentication"
+            | "challengeresponseauthentication" => {}
+            _ if values.len() == 1 => self.single(keyword, values)?,
+            _ => return Err(invalid("Unsupported SSH directive or value count")),
+        }
+        Ok(())
+    }
+
+    fn route(&mut self, key: &str, raw: &str) -> io::Result<()> {
+        if !self.0.contains_key("route") {
+            if !raw.eq_ignore_ascii_case("none") {
+                return Err(invalid(&format!(
+                    "Unsupported SSH routing directive: {key}"
+                )));
+            }
+            self.0.insert("route".into(), vec![raw.into()]);
+        }
+        Ok(())
+    }
+
+    fn single(&mut self, key: String, values: Vec<String>) -> io::Result<()> {
+        if self.0.contains_key(&key) {
+            return Ok(());
+        }
+        let value = &values[0];
+        let supported = match key.as_str() {
+            "hostname" | "port" | "user" | "hostkeyalias" | "preferredauthentications" => true,
+            "stricthostkeychecking" => matches!(value.as_str(), "yes" | "ask"),
+            "identitiesonly"
+            | "pubkeyauthentication"
+            | "passwordauthentication"
+            | "hashknownhosts" => matches!(value.as_str(), "yes" | "no"),
+            "identityagent" | "remotecommand" | "controlpath" => value == "none",
+            "canonicalizehostname"
+            | "forwardagent"
+            | "forwardx11"
+            | "batchmode"
+            | "checkhostip"
+            | "updatehostkeys"
+            | "requesttty"
+            | "gssapidelegatecredentials" => value == "no",
+            "ciphers" | "kexalgorithms" | "macs" => value.starts_with('^'),
+            _ => false,
+        };
+        if !supported {
+            return Err(invalid(&format!(
+                "Unsupported SSH directive or setting: {key}"
+            )));
+        }
+        self.0.insert(key, values);
+        Ok(())
+    }
+
+    pub fn check_auth(&self, auth: &Auth) -> io::Result<()> {
+        let (method, enabled) = match auth {
+            Auth::Agent | Auth::Key(..) => ("publickey", "pubkeyauthentication"),
+            Auth::Password(_) => ("password", "passwordauthentication"),
+        };
+        if self.value(enabled) == Some("no")
+            || self
+                .value("preferredauthentications")
+                .is_some_and(|order| !order.split(',').any(|item| item == method))
+        {
+            return Err(invalid(
+                "Selected authentication is disabled by this OpenSSH configuration",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn words(input: &str) -> io::Result<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = None;
+    let mut quote = None;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '#' if quote.is_none() => break,
+            '"' | '\'' => quote_character(ch, &mut word, &mut quote),
+            '\\' if chars.peek().is_some_and(|&ch| escapable(ch)) => {
+                word.get_or_insert_with(String::new)
+                    .push(chars.next().expect("escaped character was peeked"));
+            }
+            ch if separates_word(ch, quote) => words.extend(word.take()),
+            ch => word.get_or_insert_with(String::new).push(ch),
+        }
+    }
+    if quote.is_some() {
+        return Err(invalid("unclosed quote in SSH config"));
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+fn separates_word(ch: char, quote: Option<char>) -> bool {
+    ch.is_ascii_whitespace() && quote.is_none()
+}
+
+fn escapable(ch: char) -> bool {
+    matches!(ch, '\\' | '"' | '\'' | '#') || ch.is_whitespace()
+}
+
+fn quote_character(ch: char, word: &mut Option<String>, quote: &mut Option<char>) {
+    let word = word.get_or_insert_with(String::new);
+    match quote {
+        None => *quote = Some(ch),
+        Some(active) if *active == ch => *quote = None,
+        _ => word.push(ch),
+    }
+}
+
+fn expand_glob(pattern: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut paths = vec![PathBuf::new()];
+    let mut visited = 0;
+    for part in pattern.components() {
+        let text = part
+            .as_os_str()
+            .to_str()
+            .ok_or_else(|| invalid("non-Unicode SSH Include pattern"))?;
+        if matches!(part, Component::Normal(_)) && text.contains(['*', '?', '[']) {
+            let matcher = globset::GlobBuilder::new(text)
+                .case_insensitive(cfg!(windows))
+                .backslash_escape(false)
+                .build()
+                .map_err(io::Error::other)?
+                .compile_matcher();
+            paths = expand_component(paths, &matcher, &mut visited)?;
+        } else {
+            for path in &mut paths {
+                path.push(part);
+            }
+        }
+    }
+    paths.sort_unstable();
+    Ok(paths)
+}
+
+fn expand_component(
+    paths: Vec<PathBuf>,
+    matcher: &globset::GlobMatcher,
+    visited: &mut usize,
+) -> io::Result<Vec<PathBuf>> {
+    let mut result = Vec::new();
+    for path in paths {
+        let entries = match fs::read_dir(path) {
+            Ok(entries) => entries,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            *visited += 1;
+            if *visited > MAX_INCLUDE_MATCHES {
+                return Err(invalid("SSH Include directory scan limit exceeded"));
+            }
+            let entry = entry?;
+            if matcher.is_match(entry.file_name()) {
+                result.push(entry.path());
+            }
+        }
+    }
+    Ok(result)
+}
+
+const MAX_INCLUDE_MATCHES: usize = 4096;

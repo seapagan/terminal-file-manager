@@ -22,7 +22,12 @@ impl Files {
         }
         let target = self.write_target()?;
         let line = format!(
-            "\n{identity} {}\n",
+            "\n{} {}\n",
+            if self.hash {
+                hashed_name(identity)?
+            } else {
+                identity.to_owned()
+            },
             key.to_openssh().map_err(io::Error::other)?
         );
         append(&target, line.as_bytes())?;
@@ -33,7 +38,10 @@ impl Files {
     }
 
     fn lock_writer(&self) -> io::Result<fs::File> {
-        let directory = self.user.parent().expect("user SSH directory");
+        let directory = self
+            .user_target()?
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing known_hosts parent directory"))?;
         let mut create = fs::DirBuilder::new();
         create.recursive(true);
         #[cfg(unix)]
@@ -63,13 +71,22 @@ impl Files {
         }
     }
 
+    fn user_target(&self) -> io::Result<&Path> {
+        self.user.as_deref().ok_or_else(|| {
+            io::Error::other("SSH config has no writable UserKnownHostsFile; choose Trust once")
+        })
+    }
+
     fn write_target(&self) -> io::Result<std::path::PathBuf> {
-        let parent = self
-            .user
+        let user = self.user_target()?;
+        let parent = user
             .parent()
-            .expect("user SSH directory")
+            .ok_or_else(|| io::Error::other("Missing known_hosts parent directory"))?
             .canonicalize()?;
-        let target = parent.join("known_hosts");
+        let target = parent.join(
+            user.file_name()
+                .ok_or_else(|| io::Error::other("Missing known_hosts filename"))?,
+        );
         let object = crate::fs::inspect_identity(&target)
             .identity
             .and_then(|value| value.object);
@@ -89,10 +106,34 @@ impl Files {
     }
 }
 
+fn hashed_name(identity: &str) -> io::Result<String> {
+    use ring::{
+        hmac,
+        rand::{SecureRandom, SystemRandom},
+    };
+    let mut salt = [0; 20];
+    SystemRandom::new()
+        .fill(&mut salt)
+        .map_err(|_| io::Error::other("Could not generate known_hosts salt"))?;
+    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &salt);
+    let digest = hmac::sign(&key, identity.as_bytes());
+    Ok(super::HostPatterns::HashedName {
+        salt: salt.into(),
+        hash: digest.as_ref().try_into().expect("SHA-1 produces 20 bytes"),
+    }
+    .to_string())
+}
+
 fn aliases(path: &Path, target: &Path, object: Option<(u64, u64)>) -> io::Result<bool> {
     let path = match path.canonicalize() {
         Ok(path) => path,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(path
+                .parent()
+                .and_then(|p| p.canonicalize().ok())
+                .zip(path.file_name())
+                .is_some_and(|(parent, name)| parent.join(name) == target));
+        }
         Err(error) => return Err(error),
     };
     let other = crate::fs::inspect_identity(&path)

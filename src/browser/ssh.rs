@@ -109,11 +109,13 @@ fn complete(
             controller
                 .app
                 .identify_sftp(pane, connected.endpoint.clone(), identity);
-            controller
-                .app
-                .ssh_history
-                .record(connected.endpoint.clone());
-            controller.ssh_history_update = Some(connected.endpoint);
+            if connected.manual {
+                controller
+                    .app
+                    .ssh_history
+                    .record(connected.endpoint.clone());
+                controller.ssh_history_update = Some(connected.endpoint);
+            }
             controller.app.ssh_dialog = None;
             controller.app.context_help = None;
             controller.app.active = pane;

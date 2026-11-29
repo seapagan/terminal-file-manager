@@ -19,23 +19,25 @@ pub(super) enum Verdict {
     CertificateAuthority,
 }
 
+#[derive(Clone)]
 pub(crate) struct Files {
-    user: PathBuf,
+    user: Option<PathBuf>,
+    hash: bool,
     paths: Vec<PathBuf>,
 }
 
 impl Files {
     pub(crate) fn for_home(home: &Path) -> Self {
-        let user = home.join(".ssh").join("known_hosts");
-        let mut paths = vec![user.clone(), user.with_file_name("known_hosts2")];
-        #[cfg(unix)]
-        let system = Some(PathBuf::from("/etc/ssh"));
-        #[cfg(windows)]
-        let system = std::env::var_os("ProgramData").map(|root| PathBuf::from(root).join("ssh"));
-        if let Some(system) = system {
-            paths.extend(["ssh_known_hosts", "ssh_known_hosts2"].map(|name| system.join(name)));
+        let (user, global) = file_defaults(home, system_directory().as_deref());
+        Self::new(user, global, false)
+    }
+
+    pub(crate) fn new(user: Vec<PathBuf>, global: Vec<PathBuf>, hash: bool) -> Self {
+        Self {
+            hash,
+            user: user.first().cloned(),
+            paths: user.into_iter().chain(global).collect(),
         }
-        Self { user, paths }
     }
 
     pub(super) fn load(&self, identity: &str) -> io::Result<Records> {
@@ -50,6 +52,26 @@ impl Files {
         }
         Ok(result)
     }
+}
+
+pub(super) fn system_directory() -> Option<PathBuf> {
+    #[cfg(unix)]
+    return Some(PathBuf::from("/etc/ssh"));
+    #[cfg(windows)]
+    std::env::var_os("ProgramData").map(|root| PathBuf::from(root).join("ssh"))
+}
+
+pub(super) fn file_defaults(home: &Path, system: Option<&Path>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let ssh = home.join(".ssh");
+    let user = ["known_hosts", "known_hosts2"]
+        .map(|name| ssh.join(name))
+        .into();
+    let global = system.map_or_else(Vec::new, |root| {
+        ["ssh_known_hosts", "ssh_known_hosts2"]
+            .map(|name| root.join(name))
+            .into()
+    });
+    (user, global)
 }
 
 pub(crate) fn identity(host: &str, port: u16) -> String {
@@ -173,7 +195,7 @@ fn matches(patterns: &HostPatterns, identity: &str) -> bool {
 }
 
 // In OpenSSH's host patterns only '*' and '?' are special.
-fn wildcard(mut pattern: &[u8], mut host: &[u8]) -> bool {
+pub(super) fn wildcard(mut pattern: &[u8], mut host: &[u8]) -> bool {
     let mut retry = None;
     while let Some((&next, rest)) = host.split_first() {
         match pattern.split_first() {
@@ -224,10 +246,10 @@ pub(crate) enum Verified {
 pub(crate) async fn negotiate(
     host: &str,
     port: u16,
+    name: &str,
     files: std::sync::Arc<Files>,
 ) -> io::Result<Verified> {
-    let name = identity(host, port);
-    let lookup = name.clone();
+    let lookup = name.to_owned();
     let records = tokio::task::spawn_blocking(move || files.load(&lookup))
         .await
         .map_err(io::Error::other)??;
@@ -237,7 +259,7 @@ pub(crate) async fn negotiate(
         Ok(session) => Ok(Verified::Known(session)),
         Err(error) => match observation.get() {
             Some(super::HostObservation::FirstUse(key)) => Ok(Verified::FirstUse(key.clone())),
-            Some(super::HostObservation::Refused(verdict)) => Err(refusal(*verdict, &name)),
+            Some(super::HostObservation::Refused(verdict)) => Err(refusal(*verdict, name)),
             _ => Err(error),
         },
     }
@@ -246,12 +268,13 @@ pub(crate) async fn negotiate(
 pub(crate) async fn confirmed(
     host: &str,
     port: u16,
+    name: &str,
     files: std::sync::Arc<Files>,
     key: PublicKey,
     remember: bool,
 ) -> io::Result<super::Session> {
-    let name = identity(host, port);
     let expected = key.clone();
+    let name = name.to_owned();
     tokio::task::spawn_blocking(move || files.confirm(&name, &expected, remember))
         .await
         .map_err(io::Error::other)??;

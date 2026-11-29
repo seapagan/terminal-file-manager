@@ -1,0 +1,102 @@
+use super::*;
+use std::fs;
+
+fn fixture(body: &str) -> (tempfile::TempDir, Config) {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join(".ssh")).unwrap();
+    fs::write(root.path().join(".ssh/config"), body).unwrap();
+    let config = Config {
+        home: root.path().into(),
+        system: None,
+        local_user: "local".into(),
+    };
+    (root, config)
+}
+
+#[test]
+fn includes_aliases_and_preserves_first_values_in_glob_order() {
+    let (root, config) = fixture(
+        "Include conf.d/*.conf\nHost lab !skip\n Hostname %h.example.org\n Port 2222\n User local-override\n IdentityFile ~/.ssh/%n\nHost *\n Port 99\n",
+    );
+    let dirs = root.path().join(".ssh/conf.d");
+    fs::create_dir(&dirs).unwrap();
+    fs::write(
+        dirs.join("20.conf"),
+        "Host lab\n User second\n IdentityFile second\n",
+    )
+    .unwrap();
+    fs::write(
+        dirs.join("10.conf"),
+        "Host LAB\n User first\n IdentityFile \"first key\" # comment\n",
+    )
+    .unwrap();
+    let direct = config.resolve("lab", &Auth::Agent).unwrap();
+    assert_eq!(config.aliases().unwrap(), ["lab"]);
+    assert_eq!(direct.endpoint.to_string(), "first@lab.example.org:2222");
+    assert_eq!(
+        direct.identities,
+        [
+            root.path().join("first key"),
+            root.path().join("second"),
+            root.path().join(".ssh/lab")
+        ]
+    );
+}
+
+#[test]
+fn rejects_active_routes_and_authentication_requirements() {
+    for (value, message) in [
+        ("ProxyJump gateway", "proxyjump"),
+        ("ProxyCommand \"none\"", "proxycommand"),
+        ("ProxyCommand echo ignored", "proxycommand"),
+        ("StrictHostKeyChecking no", "stricthostkeychecking"),
+        ("PreferredAuthentications keyboard-interactive", "disabled"),
+        ("PubkeyAuthentication no", "disabled"),
+        ("Match exec \"never execute\"", "Match"),
+        ("KexAlgorithms -trusted", "kexalgorithms"),
+        ("HostKeyAlias @lab", "HostKeyAlias"),
+        ("Include ~other/config", "Include path"),
+    ] {
+        let (_root, config) = fixture(&format!("Host lab\n{value}\n"));
+        let error = config.resolve("lab", &Auth::Agent).err().unwrap();
+        assert!(error.to_string().contains(message), "{value}: {error}");
+    }
+}
+
+#[test]
+fn inactive_routing_and_lower_priority_routing_do_not_block_direct_hosts() {
+    let (_root, config) =
+        fixture("Host !lab *\nProxyJump unused\nHost lab\nProxyJump none\nProxyCommand ignored\n");
+    let direct = config.resolve("lab", &Auth::Agent).unwrap();
+    assert_eq!(direct.endpoint.to_string(), "local@lab:22");
+    assert!(config.resolve("missing", &Auth::Agent).is_err());
+}
+
+#[test]
+fn refuses_include_cycles() {
+    let (_root, config) = fixture("Include config\n");
+    assert!(config.aliases().unwrap_err().to_string().contains("cycle"));
+}
+
+#[test]
+fn resolves_literal_trust_identity_and_paths_for_nondefault_port() {
+    let (root, config) = fixture(
+        "Host lab\n Hostname ::1\n Port 2222\n HostKeyAlias lab-key\n UserKnownHostsFile ~/.ssh/%k-%p extra\n GlobalKnownHostsFile /global\n IdentityFile none\n IdentitiesOnly yes\n StrictHostKeyChecking yes\n HashKnownHosts yes\n",
+    );
+    let direct = config.resolve("lab", &Auth::Agent).unwrap();
+    assert_eq!(direct.endpoint.to_string(), "local@[::1]:2222");
+    assert_eq!(direct.trust_name, "lab-key");
+    assert!(!direct.agent);
+    assert!(direct.require_known);
+    assert!(direct.identities.is_empty());
+    let key = russh::keys::PrivateKey::from(
+        russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[6; 32]),
+    );
+    direct
+        .files
+        .confirm("lab-key", key.public_key(), true)
+        .unwrap();
+    let key_file = fs::read_to_string(root.path().join(".ssh/lab-key-2222")).unwrap();
+    assert!(key_file.trim().starts_with("|1|"));
+    assert!(!root.path().join("extra").exists());
+}

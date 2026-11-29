@@ -64,6 +64,15 @@ The active pane opens the server's initial directory in read-only mode.
 Click a path segment to open that directory. Click the ellipsis or press Alt+l
 to choose an ancestor from the full path. You can mark entries, inspect
 listing metadata and copy paths from the SSH pane.
+You can also type a literal alias from your OpenSSH client config. TFM reads
+`~/.ssh/config` and the platform's system SSH config, including matching
+`Include` files. It uses the resolved host, port and user, tries configured
+identity files before the agent, and honours `HostKeyAlias`,
+`UserKnownHostsFile` and `GlobalKnownHostsFile`. Select Private key to enter
+a passphrase for an encrypted key. TFM rejects settings that require
+unsupported routing, authentication or trust. Jump hosts and
+keyboard-interactive authentication are separate M3 follow-ups.
+
 Use Alt+s in an SSH pane to disconnect or connect to another host.
 Disconnecting returns that pane to its previous local directory.
 Press Esc to cancel a connection attempt.

@@ -1,8 +1,8 @@
 //! Connect and fetch the first directory on the existing worker runtime.
 use super::{Arc, Pool};
 use crate::ssh::{
-    Credentials, DISCONNECT_TIMEOUT, Session,
-    dialog::{Auth, Challenge, Connect, secret_text},
+    Credentials, DISCONNECT_TIMEOUT, Session, config,
+    dialog::{Auth, Challenge, Connect, Target, secret_text},
     endpoint::Endpoint,
     key_picker, trust,
 };
@@ -16,6 +16,7 @@ pub(crate) struct Connected {
     pub endpoint: Endpoint,
     pub path: SftpString,
     pub rows: ReadDir,
+    pub manual: bool,
 }
 
 type ResultSlot = Option<Result<Connected, String>>;
@@ -217,8 +218,8 @@ async fn open(
     challenge: oneshot::Sender<Challenge>,
     approval: oneshot::Receiver<bool>,
 ) -> ResultSlot {
-    let endpoint = request.endpoint.clone();
-    let session = tokio::select! {
+    let manual = matches!(&request.target, Target::Manual(_));
+    let (session, endpoint) = tokio::select! {
         biased;
         _ = &mut cancelled => return None,
         result = authenticate(request, challenge, approval) => match result {
@@ -237,6 +238,7 @@ async fn open(
             endpoint,
             path,
             rows,
+            manual,
         })),
         failure => {
             let _ = session.disconnect().await;
@@ -251,16 +253,48 @@ async fn authenticate(
     request: Connect,
     challenge: oneshot::Sender<Challenge>,
     approval: oneshot::Receiver<bool>,
-) -> Result<Session, String> {
-    let home = key_picker::home().map_err(|error| error.to_string())?;
-    let mut session = verify(&request, &home, challenge, approval)
+) -> Result<(Session, Endpoint), String> {
+    let (host, home, auth) = tokio::task::spawn_blocking(move || resolve(request))
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let mut session = verify(&host, challenge, approval)
+        .await
+        .map_err(|e| e.to_string())?;
+    login(&mut session, &host, &home, auth)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((session, host.endpoint))
+}
+
+fn resolve(request: Connect) -> io::Result<(config::Direct, PathBuf, Auth)> {
+    let home = key_picker::home()?;
+    let direct = match request.target {
+        Target::OpenSsh(alias) => config::Config::local(&home)?.resolve(&alias, &request.auth)?,
+        Target::Manual(endpoint) => config::Direct {
+            trust_name: trust::identity(&endpoint.host, endpoint.port),
+            files: trust::Files::for_home(&home),
+            endpoint,
+            require_known: false,
+            identities: Vec::new(),
+            agent: true,
+        },
+    };
+    Ok((direct, home, request.auth))
+}
+
+async fn login(
+    session: &mut Session,
+    host: &config::Direct,
+    home: &std::path::Path,
+    auth: Auth,
+) -> io::Result<()> {
+    let user = &host.endpoint.user;
     let identity;
-    let credentials = match &request.auth {
-        Auth::Agent => Credentials::Agent,
+    let credentials = match &auth {
+        Auth::Agent => return configured_keys(session, host).await,
         Auth::Key(path, passphrase) => {
-            identity = key_picker::expand(path, &home);
+            identity = key_picker::expand(path, home);
             Credentials::PrivateKey {
                 path: &identity,
                 passphrase: (!passphrase.is_empty()).then(|| secret_text(passphrase)),
@@ -268,28 +302,58 @@ async fn authenticate(
         }
         Auth::Password(password) => Credentials::Password(secret_text(password)),
     };
-    session
-        .login(&request.endpoint.user, credentials)
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(session)
+    session.login(user, credentials).await
+}
+
+async fn configured_keys(session: &mut Session, host: &config::Direct) -> io::Result<()> {
+    let mut last = None;
+    for path in &host.identities {
+        let result = session
+            .login(
+                &host.endpoint.user,
+                Credentials::PrivateKey {
+                    path,
+                    passphrase: None,
+                },
+            )
+            .await;
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) => last = Some(error),
+        }
+    }
+    if host.agent {
+        return session.login(&host.endpoint.user, Credentials::Agent).await;
+    }
+    Err(last.unwrap_or_else(|| {
+        io::Error::other(
+            "SSH config disables the agent. Select a private key or another allowed method.",
+        )
+    }))
 }
 
 async fn verify(
-    request: &Connect,
-    home: &std::path::Path,
+    direct: &config::Direct,
     challenge: oneshot::Sender<Challenge>,
     approval: oneshot::Receiver<bool>,
 ) -> io::Result<Session> {
-    let files = Arc::new(trust::Files::for_home(home));
-    let (host, port) = (request.endpoint.host.as_str(), request.endpoint.port);
-    match trust::negotiate(host, port, files.clone()).await? {
+    let files = Arc::new(direct.files.clone());
+    let endpoint = &direct.endpoint;
+    let (host, port, name) = (
+        endpoint.host.as_str(),
+        endpoint.port,
+        direct.trust_name.as_str(),
+    );
+    match trust::negotiate(host, port, name, files.clone()).await? {
         trust::Verified::Known(session) => Ok(session),
+        trust::Verified::FirstUse(_) if direct.require_known => Err(io::Error::other(
+            "StrictHostKeyChecking requires a known SSH host key",
+        )),
         trust::Verified::FirstUse(key) => {
             challenge
                 .send(Challenge {
-                    identity: trust::identity(host, port),
-                    endpoint: request.endpoint.to_string(),
+                    identity: name.into(),
+                    endpoint: endpoint.to_string(),
                     algorithm: key.algorithm().to_string(),
                     fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
                 })
@@ -297,7 +361,7 @@ async fn verify(
             let remember = approval
                 .await
                 .map_err(|_| io::Error::other("SSH connection cancelled"))?;
-            trust::confirmed(host, port, files, key, remember).await
+            trust::confirmed(host, port, name, files, key, remember).await
         }
     }
 }

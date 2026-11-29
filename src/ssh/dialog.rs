@@ -70,8 +70,13 @@ pub(crate) struct Challenge {
 }
 
 pub(crate) struct Connect {
-    pub endpoint: Endpoint,
+    pub target: Target,
     pub auth: Auth,
+}
+
+pub(crate) enum Target {
+    Manual(Endpoint),
+    OpenSsh(String),
 }
 
 pub(crate) enum Auth {
@@ -164,8 +169,13 @@ impl Dialog {
     }
 
     pub fn request(&mut self) -> Result<Connect, &'static str> {
-        let endpoint = Endpoint::parse(&self.endpoint)
-            .ok_or("Enter user@host[:port], using brackets around IPv6 addresses.")?;
+        let target = if let Some(endpoint) = Endpoint::parse(&self.endpoint) {
+            Target::Manual(endpoint)
+        } else if super::config::alias_name(self.endpoint.trim()) {
+            Target::OpenSsh(self.endpoint.trim().to_ascii_lowercase())
+        } else {
+            return Err("Enter an OpenSSH alias or user@host[:port].");
+        };
         let auth = match self.method {
             Method::Agent => Auth::Agent,
             Method::Key if self.identity.is_empty() => return Err("Enter your private key path."),
@@ -178,7 +188,7 @@ impl Dialog {
             Method::Password if self.secret.is_empty() => return Err("Enter your SSH password."),
             Method::Password => Auth::Password(std::mem::take(&mut self.secret)),
         };
-        Ok(Connect { endpoint, auth })
+        Ok(Connect { target, auth })
     }
 }
 
