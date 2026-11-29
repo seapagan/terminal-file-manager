@@ -65,7 +65,8 @@ function Wait-OpenSsh {
             $client.Connect([Net.IPAddress]::Loopback, $Port)
             $client.ReceiveTimeout = 500
             $reader = [IO.StreamReader]::new($client.GetStream())
-            if ($reader.ReadLine() -clike 'SSH-2.0-*') { return }
+            $banner = $reader.ReadLine()
+            if ($banner -clike 'SSH-2.0-*') { return $banner }
         }
         catch [Net.Sockets.SocketException], [IO.IOException] { Write-Verbose -Message $_.Exception.Message }
         finally { $client.Dispose() }
@@ -93,8 +94,6 @@ else {
 }
 if (-not [IO.File]::Exists($sshd)) { throw "Install the native OpenSSH server at $sshd." }
 if ($user -cnotmatch '^[a-zA-Z0-9_.-]+$') { throw 'Use a simple local account name for the OpenSSH fixture.' }
-& $sshd -V
-if ($LASTEXITCODE -ne 0) { throw 'Could not query the OpenSSH server version.' }
 
 $checkout = [IO.Path]::GetFullPath("$PSScriptRoot/../../..")
 Push-Location -LiteralPath $checkout
@@ -123,6 +122,8 @@ try {
     $rootPath = $root.Replace('\', '/')
     if ($rootPath -match '["%\r\n]') { throw 'The temporary path cannot contain quotes, percent signs or line breaks.' }
     $remote = "$rootPath/remote"
+    # Apple OpenSSH splits internal-sftp arguments on spaces without removing quotes.
+    $sftpDirectory = if ($remote -cmatch '^[a-zA-Z0-9_.:/-]+$') { $remote } else { '"' + $remote + '"' }
     $fixture = "$rootPath/fixture"
     $local = "$rootPath/local"
     if ($IsWindows) {
@@ -192,13 +193,13 @@ AllowUsers $user
 DisableForwarding yes
 PermitTTY no
 Subsystem sftp internal-sftp
-ForceCommand internal-sftp -R -d "$remote"
+ForceCommand internal-sftp -R -d $sftpDirectory
 "@ | Set-Content -LiteralPath $config -Encoding utf8NoBOM
     if (-not $IsWindows) { Add-Content -LiteralPath $config -Value "UsePAM no`nPermitUserRC no" }
     # Keep the normal endpoint available for listings and pane navigation.
     Add-Content -LiteralPath $config -Value @"
 Match LocalPort $restrictedPort
-    ForceCommand internal-sftp -R -P opendir -d "$remote"
+    ForceCommand internal-sftp -R -P opendir -d $sftpDirectory
 "@
 
     $environment = @{
@@ -244,7 +245,7 @@ Match LocalPort $restrictedPort
         $daemon.StandardInput.Close()
     }
     Wait-OpenSsh -Port $port -Server $daemon
-    Wait-OpenSsh -Port $restrictedPort -Server $daemon
+    Wait-OpenSsh -Port $restrictedPort -Server $daemon | Out-Null
     $info = Get-ProcessInfo -Program $contract -Arguments @('interoperability::', '--ignored', '--test-threads=1') -Environment $environment
     Invoke-Bounded -Info $info -Seconds 90
     $result = 0

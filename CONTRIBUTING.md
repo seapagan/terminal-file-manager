@@ -327,9 +327,13 @@ GitHub runner label. Full runs all nine container servers and adds Ubuntu
 26.04 x64, Ubuntu 24.04 ARM64, macOS 15 Intel, Windows Server 2022 x64 and
 Windows 11 ARM64 to the native matrix.
 
-The weekly full run starts Mondays at 04:23 UTC on `main`. Use a full run on
-the candidate revision for stage acceptance or release verification. Manual
-dispatch and the schedule become available once the workflow reaches `main`.
+The weekly full run starts Mondays at 04:23 UTC on `main`. The schedule and
+**Run workflow** button require the workflow on `main`. Once GitHub registers
+the workflow, you can use the CLI to run full on a candidate branch:
+
+```sh
+gh workflow run ssh-interoperability.yml --ref feat/m3-ssh-sftp -f tier=full -f target=both
+```
 
 Run interoperability separately from `cargo make verify`. Ordinary CI runs
 the fast SSH regressions.
