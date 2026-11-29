@@ -76,6 +76,7 @@ async fn authentication() {
         credentials.push(Credentials::Password(password));
         assert_error(
             fixture.connect(Credentials::Password("wrong")).await,
+            "password authentication with a wrong password",
             "rejected",
         );
     }
@@ -92,6 +93,7 @@ async fn authentication() {
         fixture
             .connect(key(&fixture.root.join("wrong"), None))
             .await,
+        "private-key authentication with a wrong key",
         "rejected",
     );
 }
@@ -113,14 +115,22 @@ async fn host_identity() {
         key(&fixture.root.join("client"), None),
     )
     .await;
-    assert_error(result, "host key mismatch");
+    assert_error(
+        result,
+        "connection with a wrong host key",
+        "host key mismatch",
+    );
 }
 
-fn assert_error<T>(result: io::Result<T>, message: &str) {
-    let error = result
-        .err()
-        .expect("expected an actionable SSH/SFTP failure");
-    assert!(error.to_string().contains(message), "{error}");
+fn assert_error<T>(result: io::Result<T>, operation: &str, message: &str) -> io::Error {
+    let Err(error) = result else {
+        panic!("{operation} unexpectedly succeeded; expected {message:?}");
+    };
+    assert!(
+        error.to_string().contains(message),
+        "{operation}: expected {message:?}, got {error}"
+    );
+    error
 }
 
 #[tokio::test]
@@ -146,18 +156,45 @@ async fn listings() {
     let (_, mut empty) = ssh.list_sftp(Some(b"suite/empty")).await.unwrap();
     assert!(empty.next().is_none());
 
-    for (path, message) in [
-        (b"suite/denied".as_slice(), "Permission denied"),
-        (b"suite/nonexistent".as_slice(), "No such file"),
-    ] {
-        assert_error(ssh.list_sftp(Some(path)).await, message);
+    let restricted_port = env::var_os("TFM_SSH_INTEROP_RESTRICTED_PORT").map(|port| {
+        port.to_str()
+            .unwrap()
+            .parse()
+            .expect("invalid restricted fixture port")
+    });
+    if restricted_port.is_none() {
+        assert_error(
+            ssh.list_sftp(Some(b"suite/denied")).await,
+            "listing \"suite/denied\"",
+            "Permission denied",
+        );
     }
+    assert_error(
+        ssh.list_sftp(Some(b"suite/nonexistent")).await,
+        "listing \"suite/nonexistent\"",
+        "No such file",
+    );
     let (_, again) = ssh.list_sftp(Some(b"suite")).await.unwrap();
     assert!(
         again
             .into_iter()
             .any(|row| row.file_name().as_bytes() == b"plain-file")
     );
+    ssh.disconnect().await.unwrap();
+
+    if let Some(port) = restricted_port {
+        assert_opendir_denied(Fixture { port, ..fixture }).await;
+    }
+}
+
+async fn assert_opendir_denied(fixture: Fixture) {
+    let ssh = fixture.key_login().await;
+    let error = assert_error(
+        ssh.list_sftp(Some(b"suite/empty")).await,
+        "listing \"suite/empty\" on the endpoint that denies opendir",
+        "Permission denied",
+    );
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
     ssh.disconnect().await.unwrap();
 }
 

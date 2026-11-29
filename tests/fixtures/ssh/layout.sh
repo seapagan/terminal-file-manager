@@ -3,9 +3,12 @@ set -eu
 
 # Build the directory on the container filesystem, including the non-UTF-8 name.
 suite=$1/suite
-mkdir -p "$suite/child" "$suite/empty" "$suite/denied"
+mkdir -p "$suite/child" "$suite/empty"
 chmod 755 "$1" "$suite" "$suite/child" "$suite/empty"
-chmod 000 "$suite/denied"
+if [ "${3:-container}" = container ]; then
+    mkdir -p "$suite/denied"
+    chmod 000 "$suite/denied"
+fi
 touch "$suite/child/child-marker"
 printf 'fixture\n' > "$suite/plain-file"
 chmod 640 "$suite/plain-file"

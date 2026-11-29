@@ -117,15 +117,12 @@ $log = "$root/sshd.log"
 $task = $null
 $daemon = $null
 $agent = $null
-$denied = $null
-$deniedAcl = $null
 # PowerShell can stop the pipeline on Ctrl+C without entering catch.
 $result = 130
 try {
     $rootPath = $root.Replace('\', '/')
     if ($rootPath -match '["%\r\n]') { throw 'The temporary path cannot contain quotes, percent signs or line breaks.' }
     $remote = "$rootPath/remote"
-    $denied = "$remote/suite/denied"
     $fixture = "$rootPath/fixture"
     $local = "$rootPath/local"
     if ($IsWindows) {
@@ -151,7 +148,7 @@ try {
 
     if ($IsWindows) {
         $suite = "$remote/suite"
-        foreach ($name in @('child', 'empty', 'denied')) { [IO.Directory]::CreateDirectory("$suite/$name") | Out-Null }
+        foreach ($name in @('child', 'empty')) { [IO.Directory]::CreateDirectory("$suite/$name") | Out-Null }
         [IO.File]::WriteAllText("$suite/child/child-marker", '')
         [IO.File]::WriteAllText("$suite/plain-file", "fixture`n")
         [IO.File]::SetLastWriteTimeUtc("$suite/plain-file", [DateTimeOffset]::FromUnixTimeSeconds(1700000000).UtcDateTime)
@@ -159,27 +156,31 @@ try {
         [IO.Directory]::CreateSymbolicLink("$suite/linked-dir", 'child') | Out-Null
         [IO.File]::CreateSymbolicLink("$suite/linked-file", 'plain-file') | Out-Null
         [IO.File]::CreateSymbolicLink("$suite/broken-link", 'missing') | Out-Null
-        $deniedAcl = Get-Acl -LiteralPath $denied
-        $acl = Get-Acl -LiteralPath $denied
-        $rule = [Security.AccessControl.FileSystemAccessRule]::new($identity.User, 'ReadAndExecute', 'Deny')
-        $acl.AddAccessRule($rule)
-        Set-Acl -LiteralPath $denied -AclObject $acl
     }
     else {
         $name = if ($IsLinux) { 'raw' } else { 'unicode' }
-        & sh "$PSScriptRoot/layout.sh" $remote $name
+        & sh "$PSScriptRoot/layout.sh" $remote $name native
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the remote directory fixture.' }
     }
 
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-    $listener.Start()
-    try { $port = $listener.LocalEndpoint.Port }
-    finally { $listener.Stop() }
+    $restrictedListener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    try {
+        $listener.Start()
+        $restrictedListener.Start()
+        $port = $listener.LocalEndpoint.Port
+        $restrictedPort = $restrictedListener.LocalEndpoint.Port
+    }
+    finally {
+        $restrictedListener.Stop()
+        $listener.Stop()
+    }
     $config = "$rootPath/sshd_config"
     # The keys file is in a private temporary directory, outside the user's real home.
     @"
-ListenAddress 127.0.0.1
 Port $port
+Port $restrictedPort
+ListenAddress 127.0.0.1
 PidFile "$rootPath/sshd.pid"
 HostKey "$fixture/host"
 AuthorizedKeysFile "$fixture/authorized_keys"
@@ -194,11 +195,17 @@ Subsystem sftp internal-sftp
 ForceCommand internal-sftp -R -d "$remote"
 "@ | Set-Content -LiteralPath $config -Encoding utf8NoBOM
     if (-not $IsWindows) { Add-Content -LiteralPath $config -Value "UsePAM no`nPermitUserRC no" }
+    # Keep the normal endpoint available for listings and pane navigation.
+    Add-Content -LiteralPath $config -Value @"
+Match LocalPort $restrictedPort
+    ForceCommand internal-sftp -R -P opendir -d "$remote"
+"@
 
     $environment = @{
         TFM_SSH_INTEROP_ROOT = $rootPath
         TFM_SSH_INTEROP_HOST = '127.0.0.1'
         TFM_SSH_INTEROP_PORT = "$port"
+        TFM_SSH_INTEROP_RESTRICTED_PORT = "$restrictedPort"
         TFM_SSH_INTEROP_USER = $user
         TFM_SSH_INTEROP_EXAMPLE = $example
         TFM_SSH_INTEROP_PASSPHRASE = $passphrase
@@ -237,6 +244,7 @@ ForceCommand internal-sftp -R -d "$remote"
         $daemon.StandardInput.Close()
     }
     Wait-OpenSsh -Port $port -Server $daemon
+    Wait-OpenSsh -Port $restrictedPort -Server $daemon
     $info = Get-ProcessInfo -Program $contract -Arguments @('interoperability::', '--ignored', '--test-threads=1') -Environment $environment
     Invoke-Bounded -Info $info -Seconds 90
     $result = 0
@@ -257,11 +265,9 @@ finally {
     }
     finally {
         if ($IsWindows) {
-            if ($deniedAcl) { Set-Acl -LiteralPath $denied -AclObject $deniedAcl }
             if ([IO.Directory]::Exists($root)) { Remove-Item -LiteralPath $root -Recurse -Force }
         }
         else {
-            if ($denied -and [IO.Directory]::Exists($denied)) { & chmod 700 $denied }
             # Native rm preserves filenames that PowerShell cannot decode.
             & rm -rf -- $root
             if ($LASTEXITCODE -ne 0) { throw 'Could not remove the native fixture directory.' }

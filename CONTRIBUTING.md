@@ -309,6 +309,10 @@ agent on Unix. The Docker matrix covers password authentication. The Windows
 run leaves the shared agent pipe alone. Linux checks a non-UTF-8 filename.
 macOS and Windows check the exact bytes of a Unicode filename.
 
+The native run checks listings and navigation on one loopback port. On a
+second port, OpenSSH denies `opendir` so the suite can check that TFM reports
+`Permission denied`. The Docker matrix tests filesystem permissions.
+
 Run interoperability separately from `cargo make verify`. Ordinary CI runs
 the fast SSH regressions.
 
