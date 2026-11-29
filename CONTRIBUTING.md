@@ -324,8 +324,9 @@ Use **Run workflow** to choose a ref, `smoke` or `full`, and a target. Use
 `both`, `container`, `native`, `server:debian` or `runner:macos-15`. For a
 single server, use a name from `images.csv`. For a single native job, use its
 GitHub runner label. Full runs all nine container servers and adds Ubuntu
-26.04 x64, Ubuntu 24.04 ARM64, macOS 15 Intel, Windows Server 2022 x64 and
-Windows 11 ARM64 to the native matrix.
+26.04 x64, Ubuntu 24.04 ARM64, macOS 15 Intel and Windows 11 ARM64 to the
+native matrix. Windows Server 2022 remains a candidate pending support for
+its console teardown in the pane test harness.
 
 The weekly full run starts Mondays at 04:23 UTC on `main`. The schedule and
 **Run workflow** button require the workflow on `main`. Once GitHub registers

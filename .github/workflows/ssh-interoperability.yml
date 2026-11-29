@@ -77,7 +77,7 @@ jobs:
           TARGET: ${{ inputs.target || 'both' }}
         run: |
           core='["ubuntu-24.04","macos-15","windows-2025"]'
-          extra='["ubuntu-26.04","ubuntu-24.04-arm","macos-15-intel","windows-2022","windows-11-arm"]'
+          extra='["ubuntu-26.04","ubuntu-24.04-arm","macos-15-intel","windows-11-arm"]'
           full=$(jq -cn --argjson core "$core" --argjson extra "$extra" '$core + $extra')
           case "$TIER" in
             smoke) native=$core ;;
