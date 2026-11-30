@@ -79,8 +79,7 @@ the `+`, `-` and `^` modifiers within TFM’s supported transport algorithms.
 The F3 picker groups recently used connections, TFM saved hosts and OpenSSH
 aliases. Use F3 New for an empty editor, F4 Save to promote a recent manual
 endpoint, F5 Edit for manual or saved entries, and F6 Duplicate to make a new
-saved host from any entry. A copy of an OpenSSH alias lists the settings that
-the saved definition cannot carry. F8 removes a recent entry from history or
+saved host from any entry. TFM warns when an OpenSSH copy leaves out a setting that changes how it connects. F8 removes a recent entry from history or
 removes a definition from the saved section.
 
 TFM stores saved names, endpoints, authentication methods and key paths in

@@ -118,7 +118,11 @@ fn duplicates_supported_fields_and_reports_omitted_routing_and_trust() {
     let (root, config) = fixture(
         "Host lab\n Hostname actual\n User someone\n Port 2200\n IdentityFile ~/.ssh/key\n IdentityFile other\n ProxyJump internal\n HostKeyAlias lab-key\n UserKnownHostsFile custom\n",
     );
-    let (draft, notice) = config.duplicate("lab").unwrap();
+    let Draft {
+        profile: draft,
+        warning: notice,
+    } = config.duplicate("lab").unwrap();
+    let notice = notice.unwrap();
     assert_eq!(draft.endpoint, "someone@actual:2200");
     assert_eq!(
         std::path::Path::new(draft.identity_file.as_deref().unwrap()),
@@ -147,5 +151,31 @@ fn retains_first_transport_preferences_across_matching_sections() {
     assert_eq!(
         direct.preferred.mac.len(),
         russh::Preferred::DEFAULT.mac.len()
+    );
+}
+
+#[test]
+fn duplicating_harmless_settings_and_a_representable_identity_needs_no_warning() {
+    let (_root, config) = fixture(
+        "Host lab\nHostName target\nIdentityFile ~/.ssh/key\nSendEnv LANG\nGSSAPIAuthentication yes\nServerAliveInterval 20\nProxyJump none\nForwardAgent no\nStrictHostKeyChecking ask\nHostKeyAlias target\nHashKnownHosts no\nUserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/known_hosts2\n",
+    );
+    let Draft {
+        profile: draft,
+        warning: notice,
+    } = config.duplicate("lab").unwrap();
+    assert_eq!(draft.endpoint, "local@target:22");
+    assert!(draft.identity_file.is_some());
+    assert_eq!(notice, None);
+}
+
+#[test]
+fn duplicate_warns_for_effective_security_and_algorithm_changes_only() {
+    let (_root, config) = fixture(
+        "Host lab\nSendEnv LANG\nProxyJump none\nProxyCommand ignored\nIdentityAgent none\nIdentitiesOnly no\nCiphers ^chacha20-poly1305@openssh.com\nMACs ^hmac-sha2-256\nStrictHostKeyChecking yes\n",
+    );
+    let notice = config.duplicate("lab").unwrap().warning;
+    assert_eq!(
+        notice.as_deref(),
+        Some("Omitted OpenSSH settings: identityagent, macs, stricthostkeychecking.")
     );
 }

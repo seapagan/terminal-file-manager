@@ -65,9 +65,7 @@ impl Pool {
         }));
     }
 
-    pub(crate) fn ssh_duplicate(
-        &mut self,
-    ) -> Option<io::Result<(crate::ssh::profiles::Profile, String)>> {
+    pub(crate) fn ssh_duplicate(&mut self) -> Option<io::Result<config::Draft>> {
         if !self.ssh_duplicate.as_ref()?.is_finished() {
             return None;
         }

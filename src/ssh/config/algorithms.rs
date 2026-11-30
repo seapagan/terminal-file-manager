@@ -13,30 +13,45 @@ const EXTENSIONS: [kex::Name; 4] = [
 ];
 
 pub(super) fn preferences(options: &Options) -> io::Result<Preferred> {
-    let mut preferred = Preferred::DEFAULT;
-    preferred.cipher = preference(
+    Ok(Preferred {
+        cipher: ciphers(options.value("ciphers"))?,
+        mac: macs(options.value("macs"))?,
+        kex: exchanges(options.value("kexalgorithms"))?,
+        ..Preferred::DEFAULT
+    })
+}
+
+pub(super) fn ciphers(value: Option<&str>) -> io::Result<Cow<'static, [cipher::Name]>> {
+    preference(
         "Ciphers",
-        options.value("ciphers"),
-        preferred.cipher,
+        value,
+        Preferred::DEFAULT.cipher,
         &[cipher::AES_128_GCM],
-    )?;
-    preferred.mac = preference("MACs", options.value("macs"), preferred.mac, &[])?;
-    if let Some(value) = options.value("kexalgorithms") {
-        let defaults = preferred
-            .kex
-            .iter()
-            .copied()
-            .filter(|name| !EXTENSIONS.contains(name))
-            .collect();
-        let allowed = [
-            kex::ECDH_SHA2_NISTP256,
-            kex::ECDH_SHA2_NISTP384,
-            kex::ECDH_SHA2_NISTP521,
-        ];
-        preferred.kex = preference("KexAlgorithms", Some(value), Cow::Owned(defaults), &allowed)?;
-        preferred.kex.to_mut().extend(EXTENSIONS);
-    }
-    Ok(preferred)
+    )
+}
+
+pub(super) fn macs(value: Option<&str>) -> io::Result<Cow<'static, [russh::mac::Name]>> {
+    preference("MACs", value, Preferred::DEFAULT.mac, &[])
+}
+
+pub(super) fn exchanges(value: Option<&str>) -> io::Result<Cow<'static, [kex::Name]>> {
+    let Some(value) = value else {
+        return Ok(Preferred::DEFAULT.kex);
+    };
+    let defaults = Preferred::DEFAULT
+        .kex
+        .iter()
+        .copied()
+        .filter(|name| !EXTENSIONS.contains(name))
+        .collect();
+    let allowed = [
+        kex::ECDH_SHA2_NISTP256,
+        kex::ECDH_SHA2_NISTP384,
+        kex::ECDH_SHA2_NISTP521,
+    ];
+    let mut list = preference("KexAlgorithms", Some(value), Cow::Owned(defaults), &allowed)?;
+    list.to_mut().extend(EXTENSIONS);
+    Ok(list)
 }
 
 fn preference<T: AsRef<str> + Copy + Eq + 'static>(

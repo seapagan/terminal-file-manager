@@ -104,7 +104,7 @@ impl<'a> Reader<'a> {
         if !self.draft {
             return result;
         }
-        if !matches!(keyword, "hostname" | "port" | "user" | "identityfile") || result.is_err() {
+        if result.is_err() {
             self.omitted.insert(keyword.into());
         }
         Ok(())
@@ -208,15 +208,16 @@ impl Options {
     }
 
     fn route(&mut self, key: &str, raw: &str) -> io::Result<()> {
-        if !self.0.contains_key("route") {
-            if !raw.eq_ignore_ascii_case("none") {
-                return Err(invalid(&format!(
-                    "Unsupported SSH routing directive: {key}"
-                )));
-            }
-            self.0.insert("route".into(), vec![raw.into()]);
+        if self.0.contains_key("route") {
+            return Ok(());
         }
-        Ok(())
+        self.0.insert("route".into(), vec![raw.into()]);
+        if raw.eq_ignore_ascii_case("none") {
+            return Ok(());
+        }
+        Err(invalid(&format!(
+            "Unsupported SSH routing directive: {key}"
+        )))
     }
 
     fn single(&mut self, key: String, values: Vec<String>) -> io::Result<()> {

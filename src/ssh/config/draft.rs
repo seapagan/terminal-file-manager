@@ -1,9 +1,16 @@
 use super::{Config, invalid, trust};
 use crate::ssh::{dialog::Method, profiles::Profile};
-use std::io;
+use std::{collections::BTreeSet, io};
+
+use super::{Endpoint, algorithms, read::Options};
+
+pub(crate) struct Draft {
+    pub profile: Profile,
+    pub warning: Option<String>,
+}
 
 impl Config {
-    pub(crate) fn duplicate(&self, alias: &str) -> io::Result<(Profile, String)> {
+    pub(crate) fn duplicate(&self, alias: &str) -> io::Result<Draft> {
         let reader = self.read_with(Some(alias), true)?;
         if !reader.aliases.contains(alias) {
             return Err(invalid("OpenSSH host alias disappeared"));
@@ -15,33 +22,61 @@ impl Config {
             || trust::identity(&endpoint.host, endpoint.port),
             str::to_owned,
         );
+        self.record_trust_changes(&mut omitted, opts, alias, &endpoint, &trust_name);
+        record_transport_changes(&mut omitted, opts);
         let identity_file = self.draft_identity(opts, alias, &endpoint, &trust_name);
         let authentication = method(opts, identity_file.is_some());
         let copy_identity = authentication == Method::Key;
-        if let Some(files) = opts.values("identityfile") {
-            if identity_file.is_none() || !copy_identity {
-                omitted.insert("identityfile".into());
-            }
-            if files.len() > 1 {
-                omitted.insert("additional identity files".into());
-            }
-        }
-        Ok((
-            Profile {
+        record_auth_changes(&mut omitted, opts, authentication, identity_file.is_some());
+        Ok(Draft {
+            profile: Profile {
                 name: format!("{alias} copy"),
                 endpoint: endpoint.to_string(),
                 authentication,
                 identity_file: if copy_identity { identity_file } else { None },
             },
-            notice(omitted),
-        ))
+            warning: notice(omitted),
+        })
+    }
+
+    fn record_trust_changes(
+        &self,
+        omitted: &mut BTreeSet<String>,
+        opts: &Options,
+        alias: &str,
+        endpoint: &Endpoint,
+        name: &str,
+    ) {
+        if name != trust::identity(&endpoint.host, endpoint.port) {
+            omitted.insert("hostkeyalias".into());
+        }
+        let (user, global) = trust::file_defaults(&self.home, self.system.as_deref());
+        for (key, defaults) in [
+            ("userknownhostsfile", user),
+            ("globalknownhostsfile", global),
+        ] {
+            if let Some(values) = opts.values(key)
+                && self
+                    .paths(Some(values), Vec::new(), alias, endpoint, name)
+                    .as_ref()
+                    .ok()
+                    != Some(&defaults)
+            {
+                omitted.insert(key.into());
+            }
+        }
+        for key in ["stricthostkeychecking", "hashknownhosts"] {
+            if opts.value(key) == Some("yes") {
+                omitted.insert(key.into());
+            }
+        }
     }
 
     fn draft_identity(
         &self,
-        opts: &super::read::Options,
+        opts: &Options,
         alias: &str,
-        endpoint: &super::Endpoint,
+        endpoint: &Endpoint,
         trust: &str,
     ) -> Option<String> {
         let value = opts
@@ -56,7 +91,7 @@ impl Config {
     }
 }
 
-fn method(opts: &super::read::Options, has_identity: bool) -> Method {
+fn method(opts: &Options, has_identity: bool) -> Method {
     let password_first = opts
         .value("preferredauthentications")
         .is_some_and(|value| value.split(',').next() == Some("password"));
@@ -69,14 +104,72 @@ fn method(opts: &super::read::Options, has_identity: bool) -> Method {
     }
 }
 
-fn notice(omitted: std::collections::BTreeSet<String>) -> String {
-    let policy = "The copy uses TFM's direct connection and default host trust.";
-    if omitted.is_empty() {
-        policy.into()
-    } else {
-        format!(
-            "Omitted OpenSSH settings: {}. {policy}",
-            omitted.into_iter().collect::<Vec<_>>().join(", ")
-        )
+fn record_auth_changes(
+    omitted: &mut BTreeSet<String>,
+    opts: &Options,
+    method: Method,
+    has_identity: bool,
+) {
+    if method == Method::Agent {
+        for (key, restrictive) in [("identityagent", "none"), ("identitiesonly", "yes")] {
+            if opts.value(key) == Some(restrictive) {
+                omitted.insert(key.into());
+            }
+        }
     }
+    let auth = if method == Method::Password {
+        super::Auth::Password(Default::default())
+    } else {
+        super::Auth::Agent
+    };
+    if opts.check_auth(&auth).is_err() {
+        omitted.insert("authentication restrictions".into());
+    }
+    record_identity_changes(omitted, opts, method, has_identity);
+}
+
+fn record_identity_changes(
+    omitted: &mut BTreeSet<String>,
+    opts: &Options,
+    method: Method,
+    has_identity: bool,
+) {
+    if let Some(files) = opts
+        .values("identityfile")
+        .filter(|_| method != Method::Password)
+    {
+        if method == Method::Key && files.len() > 1 {
+            omitted.insert("additional identity files".into());
+        }
+        if !has_identity && files != ["none"] {
+            omitted.insert("identityfile".into());
+        }
+    }
+}
+
+fn record_transport_changes(omitted: &mut BTreeSet<String>, opts: &Options) {
+    let default = russh::Preferred::DEFAULT;
+    let equivalent = [
+        algorithms::ciphers(opts.value("ciphers")).is_ok_and(|list| list == default.cipher),
+        algorithms::exchanges(opts.value("kexalgorithms")).is_ok_and(|list| list == default.kex),
+        algorithms::macs(opts.value("macs")).is_ok_and(|list| list == default.mac),
+    ];
+    for (key, equivalent) in ["ciphers", "kexalgorithms", "macs"]
+        .into_iter()
+        .zip(equivalent)
+    {
+        if !equivalent {
+            omitted.insert(key.into());
+        }
+    }
+}
+
+fn notice(omitted: BTreeSet<String>) -> Option<String> {
+    if omitted.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Omitted OpenSSH settings: {}.",
+        omitted.into_iter().collect::<Vec<_>>().join(", ")
+    ))
 }

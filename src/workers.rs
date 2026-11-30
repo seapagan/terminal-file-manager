@@ -115,8 +115,7 @@ pub struct Pool {
     owns_sftp: [bool; PANE_COUNT],
     retiring_ssh: tokio::task::JoinSet<io::Result<()>>,
     ssh_attempt: Option<ssh::Attempt>,
-    ssh_duplicate:
-        Option<tokio::task::JoinHandle<io::Result<(crate::ssh::profiles::Profile, String)>>>,
+    ssh_duplicate: Option<tokio::task::JoinHandle<io::Result<crate::ssh::config::Draft>>>,
     ssh_hosts: Option<tokio::task::JoinHandle<io::Result<Vec<String>>>>,
     ssh_keys: Option<tokio::task::JoinHandle<io::Result<Vec<PathBuf>>>>,
     #[cfg(test)]

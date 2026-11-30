@@ -105,9 +105,9 @@ fn collect_duplicate(controller: &mut Controller, pool: &mut Pool) -> bool {
     };
     dialog.duplicate_pending = false;
     match result {
-        Ok((draft, notice)) => {
-            dialog.edit_profile(EditSource::New, Some(draft));
-            dialog.draft_note = Some(notice);
+        Ok(draft) => {
+            dialog.edit_profile(EditSource::New, Some(draft.profile));
+            dialog.draft_note = draft.warning;
         }
         Err(error) => {
             dialog.edit_profile(EditSource::New, None);

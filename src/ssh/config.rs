@@ -1,6 +1,7 @@
 //! Resolve direct connections from OpenSSH client configuration.
 mod algorithms;
 mod draft;
+pub(crate) use draft::Draft;
 mod read;
 
 use super::{dialog::Auth, endpoint::Endpoint, key_picker, trust};
