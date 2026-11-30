@@ -5,6 +5,9 @@ use crate::{
     navigation::remote_parent,
 };
 use russh_sftp::{client::fs::ReadDir, protocol::SftpString};
+use std::collections::HashSet;
+
+mod ignore;
 
 pub(super) struct Location {
     local: Box<Pane>,
@@ -16,6 +19,7 @@ pub(super) struct Location {
     back: Vec<Visit>,
     forward: Vec<Visit>,
     pending: Option<Navigation>,
+    refresh_ignore: bool,
 }
 
 #[derive(Clone)]
@@ -63,6 +67,7 @@ impl App {
             back: Vec::new(),
             forward: Vec::new(),
             pending: None,
+            refresh_ignore: false,
         });
         view.apply(&mut self.panes[id]);
         self.clear_replaced_details(id);
@@ -177,11 +182,12 @@ impl App {
 
     pub(super) fn remote_refresh(&mut self, pane: usize) -> Option<Request> {
         let state = &mut self.panes[pane];
-        let remote = state.remote.as_ref()?;
+        let remote = state.remote.as_mut()?;
         if remote.pending.is_some() {
             state.refresh_pending = true;
             return None;
         }
+        remote.refresh_ignore = true;
         let path = remote.path.clone();
         Some(self.request_remote_entry(pane, path))
     }

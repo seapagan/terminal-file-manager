@@ -1,0 +1,300 @@
+use super::{
+    Attrs, Event, FileAttributes, HOME, LIMIT, PASSWORD, Peer, SftpString, StatusCode, Subsystem,
+    timeout,
+};
+use russh_sftp::protocol::SftpHandle;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
+use terminal_file_manager::{
+    app::{Request, RequestKind},
+    fs::IgnoreContext,
+    workers::{Pool, Value},
+};
+use tokio::sync::{mpsc, oneshot};
+
+pub(super) struct Files {
+    contents: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+    gate: Mutex<Option<oneshot::Receiver<()>>>,
+    opened: mpsc::UnboundedSender<Vec<u8>>,
+}
+
+impl Files {
+    fn new(gate: oneshot::Receiver<()>) -> (Arc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
+        let (opened, reads) = mpsc::unbounded_channel();
+        let root = [
+            (under_home(b".git"), b"gitdir: /worktree".to_vec()),
+            (b"/worktree/commondir".to_vec(), b"/common".to_vec()),
+            (b"/common/info/exclude".to_vec(), b"repo.tmp\n".to_vec()),
+            (
+                under_home(b".gitconfig"),
+                b"[core]\nexcludesFile = ~/global-ignore\n".to_vec(),
+            ),
+            (under_home(b"global-ignore"), b"global.tmp\n".to_vec()),
+            (
+                under_home(b".gitignore"),
+                b"*.tmp\n/root-only\nraw-?.log\nexcluded/\n".to_vec(),
+            ),
+            (
+                under_home(b"nest/.gitignore"),
+                b"!keep.tmp\nonly-here\n".to_vec(),
+            ),
+            (under_home(b"excluded/.gitignore"), b"!keep.tmp\n".to_vec()),
+        ];
+        (
+            Arc::new(Self {
+                contents: Mutex::new(root.into()),
+                gate: Mutex::new(Some(gate)),
+                opened,
+            }),
+            reads,
+        )
+    }
+
+    pub(super) fn browser() -> Arc<Self> {
+        let (release, gate) = oneshot::channel();
+        release.send(()).unwrap();
+        let (files, _results) = Self::new(gate);
+        *files.contents.lock().unwrap() = [
+            (under_home(b".git/info/exclude"), b"entry-?\n".to_vec()),
+            (
+                under_home(b".config/git/ignore"),
+                b"never-present\n".to_vec(),
+            ),
+        ]
+        .into();
+        files
+    }
+
+    pub(super) fn stat(&self, id: u32, path: &[u8]) -> Option<Result<Attrs, StatusCode>> {
+        if path == under_home(b"denied/.gitignore") {
+            return Some(Err(StatusCode::PermissionDenied));
+        }
+        let files = self.contents.lock().unwrap();
+        let (permissions, size) = if let Some(content) = files.get(path) {
+            (0o100600, Some(content.len() as u64))
+        } else if files.contains_key(&[path, b"/info/exclude"].concat()) {
+            (0o040700, None)
+        } else {
+            return None;
+        };
+        Some(Ok(Attrs {
+            id,
+            attrs: FileAttributes {
+                permissions: Some(permissions),
+                size,
+                ..Default::default()
+            },
+        }))
+    }
+
+    pub(super) async fn open(&self, path: SftpString) -> Result<SftpHandle, StatusCode> {
+        let _ = self.opened.send(path.as_bytes().to_vec());
+        if path.as_bytes() == under_home(b".gitignore") {
+            let gate = self.gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.await.map_err(|_| StatusCode::Failure)?;
+            }
+        }
+        Ok(path.as_bytes().to_vec().into())
+    }
+
+    pub(super) fn read(
+        &self,
+        handle: &SftpHandle,
+        offset: u64,
+        len: u32,
+    ) -> Result<Vec<u8>, StatusCode> {
+        let files = self.contents.lock().unwrap();
+        let file = files.get(handle.as_bytes()).ok_or(StatusCode::NoSuchFile)?;
+        let offset = usize::try_from(offset).unwrap();
+        let rest = file
+            .get(offset..)
+            .filter(|rest| !rest.is_empty())
+            .ok_or(StatusCode::Eof)?;
+        Ok(rest[..rest.len().min(len as usize)].to_vec())
+    }
+}
+
+fn under_home(path: &[u8]) -> Vec<u8> {
+    [HOME, b"/", path].concat()
+}
+
+fn request(path: &[u8], refresh: bool, names: &[&[u8]]) -> Request {
+    Request {
+        pane: 1,
+        generation: 1,
+        path: None,
+        kind: RequestKind::SftpIgnore {
+            path: path.into(),
+            entries: names
+                .iter()
+                .map(|name| (SftpString::from(*name), false))
+                .collect(),
+            refresh,
+        },
+    }
+}
+
+fn excluded(pool: &mut Pool) -> Option<HashSet<Vec<u8>>> {
+    let completion = pool.next(LIMIT).expect("Git ignore worker completion");
+    let Value::SftpIgnored(ignored) = completion.value else {
+        panic!("expected remote Git ignore classification")
+    };
+    ignored.map(|names| {
+        names
+            .into_iter()
+            .map(|name| name.as_bytes().to_vec())
+            .collect()
+    })
+}
+
+fn names(entries: &[&[u8]]) -> HashSet<Vec<u8>> {
+    entries.iter().map(|entry| entry.to_vec()).collect()
+}
+
+async fn setup(
+    files: Arc<Files>,
+) -> (
+    Peer,
+    Arc<terminal_file_manager::ssh::Session>,
+    Pool,
+    mpsc::UnboundedReceiver<Event>,
+) {
+    let (events, receiver) = mpsc::unbounded_channel::<Event>();
+    let peer = Peer::start_with(Subsystem {
+        events: Some(events),
+        ignore: Some(files),
+        ..Subsystem::default()
+    })
+    .await;
+    let session = Arc::new(
+        peer.connect(super::Credentials::Password(PASSWORD))
+            .await
+            .unwrap(),
+    );
+    let mut pool = Pool::new(IgnoreContext::isolated()).unwrap();
+    pool.attach_sftp(session.clone());
+    (peer, session, pool, receiver)
+}
+
+const ENTRIES: &[&[u8]] = &[
+    b"global.tmp",
+    b"repo.tmp",
+    b"existing.tmp",
+    b"keep.tmp",
+    b"only-here",
+    b"root-only",
+    b"raw-\xff.log",
+    b"raw-\xef\xbf\xbd.log",
+];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inherited_and_nested_rules_use_raw_names_and_cache_until_refresh() {
+    let (release, gate) = oneshot::channel();
+    let (files, mut reads) = Files::new(gate);
+    let (peer, session, mut pool, _events) = setup(files.clone()).await;
+    let dir = under_home(b"nest");
+    let get = request(&dir, false, ENTRIES);
+    pool.submit(get.clone());
+    wait_for_rule_open(&mut reads).await;
+    pool.submit(Request {
+        kind: RequestKind::SftpListing(HOME.into()),
+        ..get.clone()
+    });
+    assert!(matches!(
+        pool.next(LIMIT).unwrap().value,
+        Value::SftpListing(Ok(_))
+    ));
+    release.send(()).unwrap();
+    let before = names(&[
+        b"global.tmp",
+        b"repo.tmp",
+        b"existing.tmp",
+        b"only-here",
+        b"raw-\xff.log",
+    ]);
+    assert_eq!(excluded(&mut pool), Some(before.clone()));
+    assert_excluded_parent(&mut pool);
+    files
+        .contents
+        .lock()
+        .unwrap()
+        .insert(under_home(b".gitignore"), b"only-here\n".to_vec());
+    while reads.try_recv().is_ok() {}
+    pool.submit(get);
+    assert_eq!(excluded(&mut pool), Some(before));
+    assert!(
+        reads.try_recv().is_err(),
+        "a cached visit re-opened a rule source"
+    );
+    pool.submit(request(&dir, true, ENTRIES));
+    assert_eq!(
+        excluded(&mut pool),
+        Some(names(&[b"global.tmp", b"repo.tmp", b"only-here"]))
+    );
+    pool.submit(request(&under_home(b"denied"), false, ENTRIES));
+    assert_eq!(excluded(&mut pool), None);
+    close_fixture(peer, session, pool).await;
+}
+
+fn assert_excluded_parent(pool: &mut Pool) {
+    pool.submit(request(
+        &under_home(b"excluded"),
+        false,
+        &[b"keep.tmp", b"other"],
+    ));
+    assert_eq!(excluded(pool), Some(names(&[b"keep.tmp", b"other"])));
+}
+
+async fn close_fixture(peer: Peer, session: Arc<terminal_file_manager::ssh::Session>, pool: Pool) {
+    tokio::task::spawn_blocking(move || drop(pool))
+        .await
+        .unwrap();
+    Arc::try_unwrap(session)
+        .ok()
+        .unwrap()
+        .disconnect()
+        .await
+        .unwrap();
+    peer.server_finished().await.unwrap();
+}
+
+async fn wait_for_rule_open(reads: &mut mpsc::UnboundedReceiver<Vec<u8>>) {
+    timeout(LIMIT, async {
+        while reads.recv().await.unwrap() != under_home(b".gitignore") {}
+    })
+    .await
+    .expect("server never received the root rule request");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_superseded_rule_read_releases_the_lane_and_the_ssh_session_remains_usable() {
+    let (release, gate) = oneshot::channel();
+    let (files, mut reads) = Files::new(gate);
+    let (peer, session, mut pool, _events) = setup(files).await;
+    pool.submit(request(HOME, false, ENTRIES));
+    wait_for_rule_open(&mut reads).await;
+    let newest = Request {
+        generation: 2,
+        ..request(&under_home(b"denied"), false, ENTRIES)
+    };
+    pool.submit(newest.clone());
+    let cancelled = pool.next(LIMIT).unwrap();
+    assert_eq!(cancelled.request.generation, 1);
+    assert!(matches!(cancelled.value, Value::Cancelled));
+    release.send(()).unwrap();
+    let result = pool.next(LIMIT).unwrap();
+    assert_eq!(result.request.generation, 2);
+    assert!(matches!(result.value, Value::SftpIgnored(None)));
+    pool.submit(Request {
+        kind: RequestKind::SftpListing(HOME.into()),
+        ..newest
+    });
+    assert!(matches!(
+        pool.next(LIMIT).unwrap().value,
+        Value::SftpListing(Ok(_))
+    ));
+    close_fixture(peer, session, pool).await;
+}

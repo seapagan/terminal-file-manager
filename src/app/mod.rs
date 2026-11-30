@@ -508,6 +508,7 @@ impl App {
             RequestKind::SftpListing(_) | RequestKind::SftpActivate(_) => {
                 self.complete_sftp(request, Err(error))
             }
+            RequestKind::SftpIgnore { .. } => self.complete_sftp_ignore(request, None),
             RequestKind::Listing | RequestKind::ParentListing(_) => {
                 self.complete_listing(request.pane, request.generation, Err(error))
             }

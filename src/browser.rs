@@ -250,11 +250,10 @@ mod tests {
             let request = match kind {
                 RequestKind::Listing => controller.app.request_listing(0, root.path().into()),
                 RequestKind::ParentListing(_) => controller.app.parent().unwrap(),
-                RequestKind::ParentIdentity
-                | RequestKind::SftpListing(_)
-                | RequestKind::SftpActivate(_) => unreachable!(),
+
                 RequestKind::Metadata => metadata,
                 RequestKind::Totals => controller.app.request_totals().unwrap(),
+                _ => unreachable!("native requests only"),
             };
             let mut pool = Pool::new(IgnoreContext::isolated()).unwrap();
             pool.before_execute = Some(Arc::new(|_, _| panic!("visible panic")));
@@ -264,9 +263,7 @@ mod tests {
                 RequestKind::Listing | RequestKind::ParentListing(_) => {
                     controller.app.panes[0].error.as_ref().unwrap()
                 }
-                RequestKind::ParentIdentity
-                | RequestKind::SftpListing(_)
-                | RequestKind::SftpActivate(_) => unreachable!(),
+
                 RequestKind::Metadata => controller.app.details[0]
                     .entry
                     .as_ref()
@@ -280,6 +277,7 @@ mod tests {
                     .unwrap()
                     .as_ref()
                     .unwrap_err(),
+                _ => unreachable!("native requests only"),
             };
             assert!(error.contains("visible panic"));
             assert!(!controller.app.details[0].counting);

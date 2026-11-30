@@ -172,7 +172,7 @@ impl Pool {
     }
 
     pub(crate) fn release_ssh(&mut self, pane: usize) {
-        self.cancel(pane, crate::app::RequestKind::Listing);
+        self.cancel_sftp_reads(pane);
         if let Some(session) = self.sftp[pane].take() {
             let runtime = self.runtime.as_ref().expect("live runtime");
             self.retiring_ssh
@@ -190,7 +190,9 @@ impl Pool {
     pub(crate) fn shutdown_ssh(&mut self) -> io::Result<()> {
         self.cancel_ssh();
         for pane in 0..self.sftp.len() {
-            self.cancel(pane, crate::app::RequestKind::Listing);
+            if self.owns_sftp[pane] {
+                self.cancel_sftp_reads(pane);
+            }
         }
         self.wait_for_ssh_readers();
         for pane in 0..self.sftp.len() {
@@ -204,6 +206,11 @@ impl Pool {
                 .await
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SSH disconnect timed out"))?
         })
+    }
+
+    fn cancel_sftp_reads(&mut self, pane: usize) {
+        self.cancel(pane, crate::app::RequestKind::Listing);
+        self.cancel(pane, crate::app::RequestKind::Metadata);
     }
 
     fn wait_for_ssh_readers(&mut self) {
@@ -414,6 +421,61 @@ async fn verify(
                 .map_err(|_| io::Error::other("SSH connection cancelled"))?;
             trust::confirmed(direct, key, remember).await
         }
+    }
+}
+
+pub(super) async fn execute_sftp(
+    session: Option<Arc<Session>>,
+    kind: &crate::app::RequestKind,
+    cancelled: oneshot::Receiver<()>,
+) -> super::Value {
+    use crate::app::RequestKind;
+    if let RequestKind::SftpIgnore {
+        path,
+        entries,
+        refresh,
+    } = kind
+    {
+        let Some(session) = session else {
+            return super::Value::SftpIgnored(None);
+        };
+        return match session
+            .sftp_ignore(path, entries, *refresh, cancelled)
+            .await
+        {
+            Ok(excluded) => super::Value::SftpIgnored(Some(excluded)),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => super::Value::Cancelled,
+            Err(_) => super::Value::SftpIgnored(None),
+        };
+    }
+    let activate = matches!(kind, RequestKind::SftpActivate(_));
+    read_sftp(
+        session,
+        kind.sftp_path().expect("SFTP listing"),
+        activate,
+        cancelled,
+    )
+    .await
+}
+
+async fn read_sftp(
+    session: Option<Arc<Session>>,
+    path: &russh_sftp::protocol::SftpString,
+    activate: bool,
+    cancelled: oneshot::Receiver<()>,
+) -> super::Value {
+    let Some(session) = session else {
+        return super::Value::SftpListing(Err("SSH session is unavailable".into()));
+    };
+    let listing = session
+        .browse_sftp(path.as_bytes(), activate, cancelled)
+        .await;
+    drop(session);
+    match listing {
+        Ok(Some(entries)) => super::Value::SftpListing(Ok(crate::app::remote_entries(entries))),
+        Ok(None) => super::Value::SftpFile,
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => super::Value::Cancelled,
+        Err(error) => super::Value::SftpListing(Err(error.to_string())),
     }
 }
 

@@ -61,7 +61,7 @@ impl server::Handler for Server {
         reply: server::ChannelOpenHandle,
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        self.sftp.channel = Some(channel);
+        self.sftp.channels.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
     }

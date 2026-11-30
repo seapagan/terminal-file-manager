@@ -115,6 +115,37 @@ fn manages_ssh_hosts_and_keeps_changes_across_restarts() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_git_ignore_display_uses_the_existing_cycle_control() {
+    let (events, _received) = mpsc::unbounded_channel();
+    let peer = Peer::start_with(Subsystem {
+        events: Some(events),
+        ignore: Some(super::ignore::Files::browser()),
+        ..Subsystem::default()
+    })
+    .await;
+    let home = Home::new(peer.port);
+    for i in 0..3 {
+        for prefix in ["", "other/"] {
+            fs::write(
+                home.root.path().join(format!("{prefix}local-extra-{i}")),
+                "",
+            )
+            .unwrap();
+        }
+    }
+    let host = format!("[127.0.0.1]:{}", peer.port);
+    write_hashed_host(&home.known_hosts(), &host, &peer.host_key);
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", &home.password()),
+        ("SSH read-only", "i"),
+        ("1 items", "i"),
+        ("3 items", "q"),
+    ]);
+    peer.server_finished().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stored_ssh_hosts_use_literal_endpoints_and_prompt_for_secrets() {
     let (events, _received) = mpsc::unbounded_channel();
     let peer = Peer::start_with(Subsystem {

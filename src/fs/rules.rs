@@ -1,5 +1,8 @@
 //! lsplus rule precedence, rebuilt per refresh to avoid a lifetime-stale cache.
 
+mod patterns;
+pub(crate) use patterns::Patterns;
+
 use ignore::{
     Match,
     gitignore::{Gitignore, GitignoreBuilder},
@@ -56,18 +59,20 @@ impl Rules {
     }
 
     fn ignored_at(&self, path: &Path, directory: bool) -> bool {
-        for rules in self.matchers.iter().rev() {
-            if !path.starts_with(rules.path()) {
-                continue;
-            }
-            match rules.matched(path, directory) {
-                Match::Ignore(_) => return true,
-                Match::Whitelist(_) => return false,
-                Match::None => {}
-            }
-        }
-        false
+        ignored_by(
+            self.matchers
+                .iter()
+                .rev()
+                .filter(|rules| path.starts_with(rules.path()))
+                .map(|rules| rules.matched(path, directory)),
+        )
     }
+}
+
+pub(crate) fn ignored_by<T>(mut matches: impl Iterator<Item = Match<T>>) -> bool {
+    matches
+        .find(|decision| !decision.is_none())
+        .is_some_and(|decision| decision.is_ignore())
 }
 
 pub(super) fn load(directory: &Path, context: &IgnoreContext) -> (Option<Rules>, Vec<String>) {

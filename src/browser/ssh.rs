@@ -175,6 +175,9 @@ fn complete(
             controller
                 .app
                 .identify_sftp(pane, connected.endpoint.clone(), identity);
+            if let Some(request) = controller.app.request_sftp_ignore(pane) {
+                pool.submit(request);
+            }
             controller.app.ssh_history.record(connected.recent.clone());
             controller.ssh_history_update = Some(connected.recent);
             controller.app.ssh_dialog = None;

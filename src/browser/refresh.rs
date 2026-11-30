@@ -28,39 +28,59 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
         let Some(completion) = pool.next(Duration::ZERO) else {
             break;
         };
-        let request = completion.request;
-        match completion.value {
-            Value::Cancelled => {}
-            Value::Listing(result) => {
-                let pane = request.pane;
-                let before = listing_presentation(&controller.app, pane);
-                controller
-                    .app
-                    .complete_listing(pane, request.generation, result);
-                changed |= before != listing_presentation(&controller.app, pane);
-            }
-            Value::SftpListing(result) => changed |= controller.app.complete_sftp(&request, result),
-            Value::SftpFile => changed |= controller.app.complete_sftp_file(&request),
-            Value::ParentIdentity(identity) => {
-                changed |= controller.app.complete_parent_identity(&request, identity);
-            }
-            Value::Metadata(entry, canonical) => {
-                controller
-                    .app
-                    .complete_metadata(&request, *entry, canonical);
-                changed = true;
-            }
-            Value::Totals(result) => {
-                controller.app.complete_totals(&request, result);
-                changed = true;
-            }
-            Value::Failed(error) => {
-                controller.app.complete_failure(&request, error);
-                changed = true;
-            }
-        }
+        changed |= apply_completion(controller, pool, completion);
     }
     changed
+}
+
+fn apply_completion(
+    controller: &mut Controller,
+    pool: &mut Pool,
+    completion: crate::workers::Completion,
+) -> bool {
+    let request = completion.request;
+    let app = &mut controller.app;
+    match completion.value {
+        Value::Cancelled => false,
+        Value::Listing(result) => {
+            let pane = request.pane;
+            let before = listing_presentation(app, pane);
+            app.complete_listing(pane, request.generation, result);
+            before != listing_presentation(app, pane)
+        }
+        Value::SftpListing(result) => {
+            let completed = app.complete_sftp(&request, result);
+            refresh_sftp_ignore(app, pool, request.pane, completed)
+        }
+        Value::SftpFile => {
+            let completed = app.complete_sftp_file(&request);
+            refresh_sftp_ignore(app, pool, request.pane, completed)
+        }
+        Value::SftpIgnored(excluded) => app.complete_sftp_ignore(&request, excluded),
+        Value::ParentIdentity(identity) => app.complete_parent_identity(&request, identity),
+        Value::Metadata(entry, canonical) => {
+            app.complete_metadata(&request, *entry, canonical);
+            true
+        }
+        Value::Totals(result) => {
+            app.complete_totals(&request, result);
+            true
+        }
+        Value::Failed(error) => {
+            app.complete_failure(&request, error);
+            true
+        }
+    }
+}
+
+fn refresh_sftp_ignore(app: &mut App, pool: &mut Pool, pane: usize, completed: bool) -> bool {
+    if !completed {
+        return false;
+    }
+    if let Some(ignore) = app.request_sftp_ignore(pane) {
+        pool.submit(ignore);
+    }
+    true
 }
 
 #[derive(Debug, PartialEq)]

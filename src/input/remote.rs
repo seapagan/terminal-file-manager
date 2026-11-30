@@ -19,7 +19,6 @@ fn ssh_only(action: Action) -> Option<&'static str> {
     use Action::*;
     match action {
         Count => Some("Recursive totals are unavailable over SSH"),
-        Ignore | IgnoreMenu => Some("Git ignore evaluation is unavailable over SSH"),
         Mkdir | CreateFile | Trash | Delete | Rename | Attributes => {
             Some("SSH panes are read-only")
         }

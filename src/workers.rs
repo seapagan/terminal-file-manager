@@ -28,6 +28,7 @@ pub enum Value {
     Listing(Result<Snapshot, String>),
     SftpListing(Result<Vec<Entry>, String>),
     SftpFile,
+    SftpIgnored(Option<std::collections::HashSet<russh_sftp::protocol::SftpString>>),
     Cancelled,
     ParentIdentity(Option<Identity>),
     Metadata(Box<Entry>, Option<PathBuf>),
@@ -255,13 +256,12 @@ impl Pool {
             };
             let runtime = self.runtime.as_ref().expect("live runtime");
             let sender = self.sender.clone();
-            if let Some(path) = request.kind.sftp_path().cloned() {
+            if request.kind.sftp_path().is_some() {
                 let (signal, cancelled) = oneshot::channel();
                 lane.running[slot] = Some(Cancellation::Sftp(Some(signal)));
                 let sftp = self.sftp[request.pane].clone();
                 runtime.spawn(async move {
-                    let activate = matches!(request.kind, RequestKind::SftpActivate(_));
-                    let value = read_sftp(sftp, &path, activate, cancelled).await;
+                    let value = ssh::execute_sftp(sftp, &request.kind, cancelled).await;
                     let _ = sender.send(finished(index, slot, request, value));
                 });
             } else {
@@ -323,7 +323,7 @@ fn lane_index(pane: usize, kind: &RequestKind) -> Option<usize> {
         | RequestKind::SftpListing(_)
         | RequestKind::SftpActivate(_)
         | RequestKind::ParentListing(_) => 0,
-        RequestKind::Metadata => 1,
+        RequestKind::Metadata | RequestKind::SftpIgnore { .. } => 1,
         RequestKind::Totals => 2,
         RequestKind::ParentIdentity => 3,
     };
@@ -347,7 +347,7 @@ impl RequestKind {
             Self::Listing | Self::SftpListing(_) | Self::SftpActivate(_) => "Directory listing",
             Self::ParentListing(_) => "Parent listing",
             Self::ParentIdentity => "Parent identity lookup",
-            Self::Metadata => "Metadata",
+            Self::Metadata | Self::SftpIgnore { .. } => "Metadata",
             Self::Totals => "Directory totals",
         }
     }
@@ -381,7 +381,9 @@ fn execute(request: &Request, context: &IgnoreContext, cancelled: &AtomicBool) -
         return Value::Failed("Native worker request has no native path".into());
     };
     match &request.kind {
-        RequestKind::SftpListing(_) | RequestKind::SftpActivate(_) => {
+        RequestKind::SftpListing(_)
+        | RequestKind::SftpActivate(_)
+        | RequestKind::SftpIgnore { .. } => {
             unreachable!("SFTP requests execute asynchronously")
         }
         RequestKind::Listing | RequestKind::ParentListing(_) => {
@@ -400,27 +402,6 @@ fn execute(request: &Request, context: &IgnoreContext, cancelled: &AtomicBool) -
         RequestKind::Totals => {
             Value::Totals(fs::totals(path, cancelled).map_err(|e| e.to_string()))
         }
-    }
-}
-
-async fn read_sftp(
-    session: Option<Arc<crate::ssh::Session>>,
-    path: &russh_sftp::protocol::SftpString,
-    activate: bool,
-    cancelled: oneshot::Receiver<()>,
-) -> Value {
-    let Some(session) = session else {
-        return Value::SftpListing(Err("SSH session is unavailable".into()));
-    };
-    let listing = session
-        .browse_sftp(path.as_bytes(), activate, cancelled)
-        .await;
-    drop(session);
-    match listing {
-        Ok(Some(entries)) => Value::SftpListing(Ok(crate::app::remote_entries(entries))),
-        Ok(None) => Value::SftpFile,
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => Value::Cancelled,
-        Err(error) => Value::SftpListing(Err(error.to_string())),
     }
 }
 

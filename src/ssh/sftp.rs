@@ -1,3 +1,5 @@
+pub(super) mod rules;
+
 use std::io;
 
 use russh::{Channel, ChannelMsg, client};
@@ -73,7 +75,20 @@ impl Session {
         target: Target<'_>,
         mut cancelled: Option<oneshot::Receiver<()>>,
     ) -> io::Result<Option<Directory>> {
-        let mut channel = open_channel(self, &mut cancelled).await?.into_stream();
+        self.with_sftp(&mut cancelled, async |sftp| {
+            timeout(CONNECT_TIMEOUT, list_directory(sftp, target))
+                .await
+                .unwrap_or_else(|_| Err(timed_out("SFTP directory listing timed out")))
+        })
+        .await
+    }
+
+    async fn with_sftp<T>(
+        &self,
+        cancelled: &mut Option<oneshot::Receiver<()>>,
+        work: impl AsyncFnOnce(&SftpSession) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut channel = open_channel(self, cancelled).await?.into_stream();
         let (stream, mut bridge) = duplex(SFTP_STREAM_BUFFER);
         // The SFTP library's close only queues shutdown. Keep the SSH stream
         // owned here so a stalled bridge can be dropped, closing the channel.
@@ -85,45 +100,43 @@ impl Session {
                     io::Error::new(error.kind(), format!("SFTP channel I/O failed: {error}"))
                 })
         };
-        let listing = list_over_stream(stream, target);
-        tokio::pin!(forward, listing);
+        let operation = sftp_over_stream(stream, work);
+        tokio::pin!(forward, operation);
         let finish = async {
-            let (listing, closed) = tokio::select! {
-                result = &mut listing => {
+            let (operation, closed) = tokio::select! {
+                result = &mut operation => {
                     let closed = timeout(DISCONNECT_TIMEOUT, &mut forward)
                         .await
                         .unwrap_or_else(|_| Err(timed_out("SFTP channel closure timed out")));
                     (result, closed)
                 }
-                closed = &mut forward => (listing.await, closed),
+                closed = &mut forward => (operation.await, closed),
             };
-            listing.and_then(|listing| closed.map(|()| listing))
+            operation.and_then(|operation| closed.map(|()| operation))
         };
         // Dropping the bridge on cancellation drops the russh stream, which queues CLOSE.
         tokio::select! {
             biased;
-            () = cancellation(&mut cancelled) => Err(interrupted()),
+            () = cancellation(cancelled) => Err(interrupted()),
             result = finish => result,
         }
     }
 }
 
-async fn list_over_stream(
+async fn sftp_over_stream<T>(
     stream: DuplexStream,
-    target: Target<'_>,
-) -> io::Result<Option<Directory>> {
+    work: impl AsyncFnOnce(&SftpSession) -> io::Result<T>,
+) -> io::Result<T> {
     let sftp = timeout(CONNECT_TIMEOUT, SftpSession::new(stream))
         .await
         .map_err(|_| timed_out("SFTP initialization timed out"))?
         .map_err(|error| sftp_error("SFTP initialization", error))?;
-    let listing = timeout(CONNECT_TIMEOUT, list_directory(&sftp, target))
-        .await
-        .unwrap_or_else(|_| Err(timed_out("SFTP directory listing timed out")));
+    let result = work(&sftp).await;
     let closed = sftp
         .close()
         .await
         .map_err(|error| sftp_error("SFTP close", error));
-    listing.and_then(|listing| closed.map(|()| listing))
+    result.and_then(|result| closed.map(|()| result))
 }
 
 async fn open_channel(

@@ -220,7 +220,11 @@ File operations use the visible marked entries. If no marked entries are
 visible, TFM uses the highlighted entry. Filtering or hiding an entry keeps
 its mark but excludes it from operations. The `..` row is for navigation; you
 cannot mark it or use it in file operations. TFM hides hidden entries and dims
-Git-ignored entries by default.
+Git-ignored entries by default. The same display controls work in SSH panes.
+TFM reads the remote checkout’s nested and inherited `.gitignore` files and
+Git exclude files over SFTP. Press `r` to refresh the directory and its rules.
+Entries stay visible if TFM cannot determine their ignore status. For global
+excludes, TFM uses the server’s initial SFTP directory as the remote home.
 
 On Windows, red filenames identify files and directories with the System
 attribute. Windows permissions still determine access.

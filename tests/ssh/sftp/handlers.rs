@@ -1,0 +1,173 @@
+use super::*;
+use russh_sftp::protocol::{Data, OpenFlags};
+
+pub(super) struct Directory {
+    pub(super) events: UnboundedSender<Event>,
+    pub(super) files: Option<Vec<File>>,
+    pub(super) ssh: server::Handle,
+    pub(super) list_gate: Option<oneshot::Receiver<()>>,
+    pub(super) stated_directory: bool,
+    pub(super) ignore: Option<std::sync::Arc<ignore::Files>>,
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = self.events.send(Event::SubsystemEnded);
+    }
+}
+
+impl sftp::Handler for Directory {
+    type Error = sftp::StatusReply;
+
+    fn unimplemented(&self) -> Self::Error {
+        StatusCode::OpUnsupported.into()
+    }
+
+    async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
+        let resolved = if path.as_bytes() == b"." {
+            HOME.into()
+        } else {
+            path
+        };
+        Ok(Name {
+            id,
+            files: vec![File::dummy(resolved)],
+        })
+    }
+
+    async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
+        self.ignore
+            .as_ref()
+            .and_then(|files| files.stat(id, path.as_bytes()))
+            .unwrap_or(Err(StatusCode::NoSuchFile))
+            .map_err(Into::into)
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        flags: OpenFlags,
+        _: FileAttributes,
+    ) -> Result<Handle, Self::Error> {
+        assert_eq!(flags.bits(), OpenFlags::READ.bits());
+        let files = self.ignore.as_ref().ok_or(StatusCode::NoSuchFile)?;
+        Ok(Handle {
+            id,
+            handle: files.open(path).await?,
+        })
+    }
+
+    async fn read(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        len: u32,
+    ) -> Result<Data, Self::Error> {
+        let files = self.ignore.as_ref().ok_or(StatusCode::NoSuchFile)?;
+        Ok(Data {
+            id,
+            data: files.read(&handle, offset, len)?,
+        })
+    }
+
+    async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
+        if let Some(attrs) = self
+            .ignore
+            .as_ref()
+            .and_then(|files| files.stat(id, path.as_bytes()))
+        {
+            return attrs.map_err(Into::into);
+        }
+        if path.as_bytes().ends_with(b"/.git") || self.ignore.is_some() {
+            return Err(StatusCode::NoSuchFile.into());
+        }
+        self.events.send(Event::TargetStat(path.clone())).unwrap();
+        let permissions = match path.as_bytes() {
+            b"/directory-link-\xff" => {
+                self.stated_directory = true;
+                Some(0o040755)
+            }
+            b"/file-link" => Some(0o100644),
+            b"/unknown" => None,
+            b"/inaccessible-link" => return Err(StatusCode::PermissionDenied.into()),
+            _ => return Err(StatusCode::NoSuchFile.into()),
+        };
+        Ok(Attrs {
+            id,
+            attrs: FileAttributes {
+                permissions,
+                ..Default::default()
+            },
+        })
+    }
+
+    async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, Self::Error> {
+        if let Some(gate) = self.list_gate.take() {
+            self.events.send(Event::ListingBlocked).unwrap();
+            gate.await.map_err(|_| StatusCode::Failure)?;
+        }
+        self.files = Some(match path.as_bytes() {
+            HOME => fixture_files(),
+            b"/" => vec![File::new(
+                "root-marker",
+                FileAttributes {
+                    permissions: Some(0o100644),
+                    ..Default::default()
+                },
+            )],
+            b"/directory-link-\xff" => {
+                assert!(
+                    self.stated_directory,
+                    "STAT and OPENDIR must share a channel"
+                );
+                fixture_files()
+            }
+            b"/empty-\xfe" => vec![File::dummy("."), File::dummy("..")],
+            b"/denied" => {
+                return Err(StatusCode::PermissionDenied.with_message("directory is restricted"));
+            }
+            b"/prefixed" => {
+                return Err(StatusCode::PermissionDenied
+                    .with_message("Permission denied: directory is restricted"));
+            }
+            b"/lost" => {
+                self.ssh
+                    .disconnect(
+                        Disconnect::ByApplication,
+                        "fixture closed SSH".into(),
+                        String::new(),
+                    )
+                    .await
+                    .unwrap();
+                return Err(StatusCode::Failure.into());
+            }
+            _ => return Err(StatusCode::NoSuchFile.into()),
+        });
+        Ok(Handle {
+            id,
+            handle: HANDLE.to_vec().into(),
+        })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {
+        assert_eq!(handle.as_bytes(), HANDLE);
+        let files = self.files.take().ok_or(StatusCode::Eof)?;
+        Ok(Name { id, files })
+    }
+
+    async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
+        if handle.as_bytes() == HANDLE {
+            self.events.send(Event::HandleClosed).unwrap();
+        } else {
+            assert!(self.ignore.is_some(), "unknown SFTP handle");
+        }
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: String::new(),
+            language_tag: String::new(),
+        })
+    }
+}

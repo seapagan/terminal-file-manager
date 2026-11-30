@@ -1,5 +1,6 @@
 //! Typed targets for bounded browser worker requests.
-use std::path::PathBuf;
+use russh_sftp::protocol::SftpString;
+use std::{path::PathBuf, sync::Arc};
 
 /// A bounded worker request carries identity independently of display text.
 #[derive(Clone, Debug)]
@@ -15,7 +16,13 @@ pub struct Request {
 pub enum RequestKind {
     Listing,
     SftpListing(russh_sftp::protocol::SftpString),
-    SftpActivate(russh_sftp::protocol::SftpString),
+    SftpActivate(SftpString),
+    /// Classify names from a completed remote listing on the metadata lane.
+    SftpIgnore {
+        path: SftpString,
+        entries: Arc<[(SftpString, bool)]>,
+        refresh: bool,
+    },
     /// Parent listing with a lexical source to inspect if it has never been listed.
     ParentListing(Option<PathBuf>),
     /// Best-effort no-follow identity lookup for a pending or completed Parent request.
@@ -55,7 +62,9 @@ impl Request {
 impl RequestKind {
     pub(crate) fn sftp_path(&self) -> Option<&russh_sftp::protocol::SftpString> {
         match self {
-            Self::SftpListing(path) | Self::SftpActivate(path) => Some(path),
+            Self::SftpListing(path) | Self::SftpActivate(path) | Self::SftpIgnore { path, .. } => {
+                Some(path)
+            }
             _ => None,
         }
     }

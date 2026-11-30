@@ -3,7 +3,7 @@
 mod platform;
 mod refresh;
 pub(crate) use refresh::refresh_metadata;
-mod rules;
+pub(crate) mod rules;
 mod totals;
 #[cfg(windows)]
 mod windows_native;

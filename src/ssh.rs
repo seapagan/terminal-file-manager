@@ -50,6 +50,7 @@ pub struct Session {
     handle: client::Handle<PinnedHost>,
     host_key: PublicKey,
     authentication: Option<Authentication>,
+    ignore: Box<tokio::sync::Mutex<sftp::rules::Cache>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -119,6 +120,7 @@ impl Session {
             handle,
             host_key,
             authentication: None,
+            ignore: Default::default(),
         })
     }
 
