@@ -75,7 +75,6 @@ fn remote_and_local_rows_render_identical_cells_for_equivalent_metadata() {
     });
     app.panes[0].refilter();
     app.install_remote_rows(1, REMOTE_PATH.into(), vec![remote]);
-    app.dual = false;
     let local_row = row(&app);
     app.active = 1;
     assert_eq!(row(&app), local_row);
@@ -88,7 +87,6 @@ fn missing_remote_metadata_uses_the_shared_unavailable_cells() {
     let mut app = App::new("/local".into());
     let remote = entry(b"unknown", FileAttributes::default(), 0);
     app.install_remote_rows(1, REMOTE_PATH.into(), vec![remote]);
-    app.dual = false;
     app.active = 1;
     let entry = app.panes[1].current().unwrap();
     assert_eq!(entry.kind, fs::EntryKind::Unknown);
@@ -138,6 +136,7 @@ fn remote_rows_cannot_dispatch_native_work_and_local_navigation_still_works() {
     let child = root.path().join("subdir");
     std::fs::create_dir(&child).unwrap();
     let mut app = local_app(root.path());
+    app.dual = true;
     app.install_remote_rows(
         1,
         REMOTE_PATH.into(),
@@ -198,6 +197,7 @@ fn assert_remote_actions_blocked(controller: &mut Controller, geometry: &ui::Geo
 
 fn remote_app() -> App {
     let mut app = App::new("/local".into());
+    app.dual = true;
     app.install_remote_rows(1, b"/".as_slice().into(), vec![directory()]);
     app.active = 1;
     app
@@ -388,6 +388,7 @@ fn ssh_pane_borders_and_footer_follow_focus_at_each_colour_depth() {
 
     let mut app = App::new("/local".into());
     app.install_remote_rows(1, REMOTE_PATH.into(), Vec::new());
+    app.dual = true;
     app.panes[1].error = Some("SSH listing error".into());
     let configured = Settings::parse("ssh_pane_border = '#c060d0'").unwrap();
     for level in [
@@ -469,4 +470,5 @@ fn ssh_pane_border_setting_validates_and_round_trips() {
     );
 }
 
+mod layout;
 mod parity;

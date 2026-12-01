@@ -72,8 +72,6 @@ impl App {
         view.apply(&mut self.panes[id]);
         self.clear_replaced_details(id);
         self.close_path_picker_for(id);
-        self.dual = true;
-        self.maximized = false;
     }
 
     pub(crate) fn identify_sftp(

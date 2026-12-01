@@ -15,6 +15,7 @@ pub fn run_sftp_preview(
     // An explicit local path bypasses navigation-session restoration.
     let local = Startup {
         paths: vec![".".into()],
+        two_panes: true,
         ..Default::default()
     };
     let mut app = local.prepare(&settings)?;
