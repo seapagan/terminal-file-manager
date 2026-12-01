@@ -33,13 +33,7 @@ fn config_value(text: &[u8]) -> Option<Vec<u8>> {
                 continue;
             }
             b'#' | b';' if !quoted => break,
-            b'\\' => value.push(match bytes.next()? {
-                b't' => b'\t',
-                b'n' => b'\n',
-                b'b' => 8,
-                byte @ (b'"' | b'\\') => byte,
-                _ => return None,
-            }),
+            b'\\' => value.push(escaped(bytes.next()?)?),
             byte => value.push(byte),
         }
         if quoted || !byte.is_ascii_whitespace() {
@@ -47,7 +41,17 @@ fn config_value(text: &[u8]) -> Option<Vec<u8>> {
         }
     }
     value.truncate(end);
-    (!quoted && !value.contains(&0)).then_some(value)
+    (!quoted).then_some(value).filter(|path| !path.contains(&0))
+}
+
+fn escaped(byte: u8) -> Option<u8> {
+    match byte {
+        b't' => Some(b'\t'),
+        b'n' => Some(b'\n'),
+        b'b' => Some(8),
+        b'"' | b'\\' => Some(byte),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -74,5 +78,14 @@ mod tests {
         );
         assert_eq!(excludes_file(b"[core]\n excludesfile = \"unfinished"), None);
         assert_eq!(excludes_file(b"[core]\n excludesfile = \\q"), None);
+    }
+
+    #[test]
+    fn config_escape_sequences_preserve_control_bytes_but_reject_nul() {
+        assert_eq!(
+            excludes_file(b"[core]\n excludesFile = \"a\\tb\\nc\\bd\\\"e\"").as_deref(),
+            Some(&b"a\tb\nc\x08d\"e"[..])
+        );
+        assert_eq!(excludes_file(b"[core]\n excludesFile = a\0b"), None);
     }
 }

@@ -37,11 +37,11 @@ pub(super) async fn admin(sftp: &SftpSession, path: &[u8]) -> io::Result<Option<
 
 pub(super) async fn global(sftp: &SftpSession, root: &[u8], git: &[u8]) -> io::Result<Vec<u8>> {
     let home = resolve(sftp, &SftpString::from(&b"."[..])).await?;
-    for (file, base) in [
-        (join(git, b"config"), root),
-        (join(&home, b".gitconfig"), home.as_slice()),
-        (join(&home, b".config/git/config"), home.as_slice()),
-        (b"/etc/gitconfig".to_vec(), home.as_slice()),
+    for file in [
+        join(git, b"config"),
+        join(&home, b".gitconfig"),
+        join(&home, b".config/git/config"),
+        b"/etc/gitconfig".to_vec(),
     ] {
         let Some(content) = optional_read(sftp, &file, true).await? else {
             continue;
@@ -49,7 +49,7 @@ pub(super) async fn global(sftp: &SftpSession, root: &[u8], git: &[u8]) -> io::R
         if let Some(path) = excludes_file(&content) {
             return Ok(match path.strip_prefix(b"~/") {
                 Some(relative) => join(&home, relative),
-                None => join(base, &path),
+                None => join(root, &path),
             });
         }
     }

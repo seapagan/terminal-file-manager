@@ -226,7 +226,10 @@ global excludes in local and SSH checkouts. In Dim or Hide mode, SSH panes
 read rules over SFTP. Press `r` to refresh the directory and its rules.
 Entries stay visible if TFM cannot determine their ignore status. For remote
 global excludes, TFM uses the server’s initial SFTP directory as the home.
-TFM does not require Git to read or match ignore rules.
+Ignore rules match case-sensitively, regardless of Git's `core.ignoreCase`
+setting. TFM reads `core.excludesFile` from the configuration files it
+discovers directly. It does not follow Git `include` or `includeIf` directives.
+Git is optional.
 
 On Windows, red filenames identify files and directories with the System
 attribute. Windows permissions still determine access.

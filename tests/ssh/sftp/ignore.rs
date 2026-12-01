@@ -325,3 +325,38 @@ async fn checkout_config_prefers_its_byte_exact_excludes_path_over_home_config()
     assert_eq!(excluded(&mut pool), Some(names(&[b"checkout.cache"])));
     close_fixture(peer, session, pool).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relative_excludes_from_global_configs_use_the_checkout_root() {
+    for config in [
+        under_home(b".gitconfig"),
+        under_home(b".config/git/config"),
+        b"/etc/gitconfig".to_vec(),
+    ] {
+        let (release, gate) = oneshot::channel();
+        release.send(()).unwrap();
+        let (files, _reads) = Files::new(gate);
+        {
+            let mut contents = files.contents.lock().unwrap();
+            contents.remove(&under_home(b".gitconfig"));
+            contents.extend([
+                (config, b"[core]\nexcludesFile = excludes-\xff\n".to_vec()),
+                (under_home(b"repo/.git/info/exclude"), Vec::new()),
+                (under_home(b"repo/excludes-\xff"), b"root.cache\n".to_vec()),
+                (under_home(b"excludes-\xff"), b"home.cache\n".to_vec()),
+                (
+                    under_home(b"repo/sub/excludes-\xff"),
+                    b"sub.cache\n".to_vec(),
+                ),
+            ]);
+        }
+        let (peer, session, mut pool, _events) = setup(files).await;
+        pool.submit(request(
+            &under_home(b"repo/sub"),
+            false,
+            &[b"root.cache", b"home.cache", b"sub.cache"],
+        ));
+        assert_eq!(excluded(&mut pool), Some(names(&[b"root.cache"])));
+        close_fixture(peer, session, pool).await;
+    }
+}

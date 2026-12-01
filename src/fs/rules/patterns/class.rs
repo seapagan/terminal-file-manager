@@ -83,23 +83,29 @@ fn regex_class(out: &mut String, set: &[bool; 256], negated: bool) {
     out.push(']');
 }
 
+type Ranges = &'static [(u8, u8)];
+
+const NAMED_CLASSES: &[(&[u8], Ranges)] = &[
+    (b"alnum", &[(b'0', b'9'), (b'A', b'Z'), (b'a', b'z')]),
+    (b"alpha", &[(b'A', b'Z'), (b'a', b'z')]),
+    (b"blank", &[(b'\t', b'\t'), (b' ', b' ')]),
+    (b"cntrl", &[(0, 31), (127, 127)]),
+    (b"digit", &[(b'0', b'9')]),
+    (b"graph", &[(b'!', b'~')]),
+    (b"lower", &[(b'a', b'z')]),
+    (b"print", &[(b' ', b'~')]),
+    (
+        b"punct",
+        &[(b'!', b'/'), (b':', b'@'), (b'[', b'`'), (b'{', b'~')],
+    ),
+    (b"space", &[(9, 13), (b' ', b' ')]),
+    (b"upper", &[(b'A', b'Z')]),
+    (b"xdigit", &[(b'0', b'9'), (b'A', b'F'), (b'a', b'f')]),
+];
+
 fn named(set: &mut [bool; 256], name: &[u8]) -> Option<()> {
-    let ranges: &[(u8, u8)] = match name {
-        b"alnum" => &[(b'0', b'9'), (b'A', b'Z'), (b'a', b'z')],
-        b"alpha" => &[(b'A', b'Z'), (b'a', b'z')],
-        b"blank" => &[(b'\t', b'\t'), (b' ', b' ')],
-        b"cntrl" => &[(0, 31), (127, 127)],
-        b"digit" => &[(b'0', b'9')],
-        b"graph" => &[(b'!', b'~')],
-        b"lower" => &[(b'a', b'z')],
-        b"print" => &[(b' ', b'~')],
-        b"punct" => &[(b'!', b'/'), (b':', b'@'), (b'[', b'`'), (b'{', b'~')],
-        b"space" => &[(9, 13), (b' ', b' ')],
-        b"upper" => &[(b'A', b'Z')],
-        b"xdigit" => &[(b'0', b'9'), (b'A', b'F'), (b'a', b'f')],
-        _ => return None,
-    };
-    for &(first, last) in ranges {
+    let (_, ranges) = NAMED_CLASSES.iter().find(|(class, _)| *class == name)?;
+    for &(first, last) in *ranges {
         set[usize::from(first)..=usize::from(last)].fill(true);
     }
     Some(())
