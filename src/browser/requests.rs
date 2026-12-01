@@ -12,9 +12,6 @@ pub(super) fn initialize(
     config.load_ssh_profiles(controller);
     if let Some(session) = sftp {
         pool.install_ssh(1, session);
-        if let Some(request) = controller.app.request_sftp_ignore(1) {
-            pool.submit(request);
-        }
     }
     initial_listings(&controller.app, pool);
 }
@@ -37,7 +34,13 @@ fn initial_listings(app: &App, pool: &mut Pool) {
 
 pub(super) fn deferred_listings(app: &mut App, pool: &mut Pool) {
     for pane in 0..2 {
-        if let Some(request) = app.take_refresh(pane) {
+        if app.suspend_sftp_ignore(pane) {
+            pool.cancel(pane, RequestKind::Metadata);
+        }
+        if let Some(request) = app
+            .take_refresh(pane)
+            .or_else(|| app.request_sftp_ignore(pane))
+        {
             pool.submit(request);
         }
     }

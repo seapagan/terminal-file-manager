@@ -28,16 +28,12 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
         let Some(completion) = pool.next(Duration::ZERO) else {
             break;
         };
-        changed |= apply_completion(controller, pool, completion);
+        changed |= apply_completion(controller, completion);
     }
     changed
 }
 
-fn apply_completion(
-    controller: &mut Controller,
-    pool: &mut Pool,
-    completion: crate::workers::Completion,
-) -> bool {
+fn apply_completion(controller: &mut Controller, completion: crate::workers::Completion) -> bool {
     let request = completion.request;
     let app = &mut controller.app;
     match completion.value {
@@ -48,14 +44,8 @@ fn apply_completion(
             app.complete_listing(pane, request.generation, result);
             before != listing_presentation(app, pane)
         }
-        Value::SftpListing(result) => {
-            let completed = app.complete_sftp(&request, result);
-            refresh_sftp_ignore(app, pool, request.pane, completed)
-        }
-        Value::SftpFile => {
-            let completed = app.complete_sftp_file(&request);
-            refresh_sftp_ignore(app, pool, request.pane, completed)
-        }
+        Value::SftpListing(result) => app.complete_sftp(&request, result),
+        Value::SftpFile => app.complete_sftp_file(&request),
         Value::SftpIgnored(excluded) => app.complete_sftp_ignore(&request, excluded),
         Value::ParentIdentity(identity) => app.complete_parent_identity(&request, identity),
         Value::Metadata(entry, canonical) => {
@@ -71,16 +61,6 @@ fn apply_completion(
             true
         }
     }
-}
-
-fn refresh_sftp_ignore(app: &mut App, pool: &mut Pool, pane: usize, completed: bool) -> bool {
-    if !completed {
-        return false;
-    }
-    if let Some(ignore) = app.request_sftp_ignore(pane) {
-        pool.submit(ignore);
-    }
-    true
 }
 
 #[derive(Debug, PartialEq)]

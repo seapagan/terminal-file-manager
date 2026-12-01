@@ -20,6 +20,7 @@ pub(super) struct Location {
     forward: Vec<Visit>,
     pending: Option<Navigation>,
     refresh_ignore: bool,
+    ignore_load: ignore::Load,
 }
 
 #[derive(Clone)]
@@ -68,6 +69,7 @@ impl App {
             forward: Vec::new(),
             pending: None,
             refresh_ignore: false,
+            ignore_load: ignore::Load::Pending,
         });
         view.apply(&mut self.panes[id]);
         self.clear_replaced_details(id);
@@ -247,11 +249,9 @@ impl App {
             return None;
         }
         let path = request.kind.sftp_path()?;
-        let navigation = state
-            .remote
-            .as_mut()?
-            .pending
-            .take_if(|pending| &pending.target == path)?;
+        let remote = state.remote.as_mut()?;
+        let navigation = remote.pending.take_if(|pending| &pending.target == path)?;
+        remote.ignore_load = ignore::Load::Pending;
         state.listing = false;
         Some((path, navigation))
     }
