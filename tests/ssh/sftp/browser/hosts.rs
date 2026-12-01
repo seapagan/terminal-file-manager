@@ -172,12 +172,7 @@ async fn openssh_transport_preferences_apply_during_host_trust_and_authenticatio
 
 #[cfg(unix)]
 pub(crate) async fn restricted_agent_uses_only_the_configured_public_key() {
-    let (events, mut received) = mpsc::unbounded_channel();
-    let accepts = || Subsystem {
-        events: Some(events.clone()),
-        ..Subsystem::default()
-    };
-    let peer = Peer::start_sequence([Subsystem::default(), accepts(), accepts()]).await;
+    let (peer, [allowed, encrypted]) = restricted_agent_peer().await;
     let home = Home::new(peer.port);
     let ssh = home.root.path().join(".ssh");
     for (name, seed) in [("other.pub", 3), ("allowed.pub", 2)] {
@@ -210,7 +205,7 @@ pub(crate) async fn restricted_agent_uses_only_the_configured_public_key() {
     ]);
     let transcript = home.run(&rejected);
     assert!(!transcript.contains("SSH read-only"));
-    for endpoint in ["allowed\r", "encrypted\r"] {
+    for (endpoint, mut received) in [("allowed\r", allowed), ("encrypted\r", encrypted)] {
         home.run(&[
             ("local-marker", "\x1bs"),
             ("Authentication", endpoint),
@@ -220,4 +215,18 @@ pub(crate) async fn restricted_agent_uses_only_the_configured_public_key() {
         expect_event(&mut received, Event::SubsystemEnded).await;
     }
     peer.server_finished().await.unwrap();
+}
+
+#[cfg(unix)]
+async fn restricted_agent_peer() -> (Peer, [mpsc::UnboundedReceiver<Event>; 2]) {
+    // A background SFTP channel can close after a listing on the same connection.
+    let (allowed, allowed_events) = mpsc::unbounded_channel();
+    let (encrypted, encrypted_events) = mpsc::unbounded_channel();
+    let accepts = |events| Subsystem {
+        events: Some(events),
+        ..Subsystem::default()
+    };
+    let peer =
+        Peer::start_sequence([Subsystem::default(), accepts(allowed), accepts(encrypted)]).await;
+    (peer, [allowed_events, encrypted_events])
 }
