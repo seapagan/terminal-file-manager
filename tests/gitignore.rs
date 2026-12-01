@@ -1,4 +1,7 @@
 //! Git oracle fixtures, adapted from lsplus's MIT-licensed gitignore regressions.
+#[path = "gitignore/compatibility.rs"]
+mod compatibility;
+
 use std::{
     fs,
     io::Write,
@@ -219,7 +222,7 @@ fn real_linked_worktree_uses_common_excludes_and_native_paths() {
 }
 
 #[test]
-fn invalid_or_unreadable_rule_sources_are_unknown_not_unignored() {
+fn unreadable_rule_sources_are_unknown_not_unignored() {
     let repo = Repository::new();
     fs::write(repo.path.join("visible"), "fixture").unwrap();
     for rule in [
@@ -228,9 +231,9 @@ fn invalid_or_unreadable_rule_sources_are_unknown_not_unignored() {
         repo.global.clone(),
     ] {
         let previous = fs::read(&rule).ok();
-        fs::write(&rule, "{a,b\n").unwrap();
-        assert_unknown(&repo);
-        fs::remove_file(&rule).unwrap();
+        if previous.is_some() {
+            fs::remove_file(&rule).unwrap();
+        }
         fs::create_dir(&rule).unwrap();
         assert_unknown(&repo);
         fs::remove_dir(&rule).unwrap();

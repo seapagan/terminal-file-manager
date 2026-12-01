@@ -176,11 +176,16 @@ pub fn list(path: &Path, context: &IgnoreContext, cancelled: &AtomicBool) -> io:
             Err(error) => errors.push(error.to_string()),
         }
     }
+    let mut rule_path = Vec::new();
     for entry in &mut entries {
         check_cancelled(cancelled)?;
-        entry.ignored = rules
-            .as_ref()
-            .map(|rules| rules.ignored(entry.local_path(), entry.may_recurse()));
+        entry.ignored = rules.as_ref().map(|rules| {
+            rules.ignored(
+                entry.name.as_encoded_bytes(),
+                entry.may_recurse(),
+                &mut rule_path,
+            )
+        });
     }
     check_cancelled(cancelled)?;
     let directory = verified_directory(initial_directory, directory_identity(path, &mut owners));

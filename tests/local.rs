@@ -139,10 +139,10 @@ fn nested_global_and_linked_worktree_rules_keep_precedence() {
 }
 
 #[test]
-fn malformed_rules_are_unknown_and_cancellation_is_not_partial_success() {
+fn unavailable_rules_are_unknown_and_cancellation_is_not_partial_success() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir(root.path().join(".git")).unwrap();
-    fs::write(root.path().join(".gitignore"), "{a,b\n").unwrap();
+    fs::create_dir(root.path().join(".gitignore")).unwrap();
     let snapshot = list(
         root.path(),
         &IgnoreContext::isolated(),

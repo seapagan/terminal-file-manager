@@ -3,12 +3,11 @@ mod checkout;
 
 use std::{collections::HashMap, io, sync::Arc};
 
-use ignore::Match;
 use russh_sftp::{client::SftpSession, protocol::SftpString};
 use tokio::sync::oneshot;
 
 use crate::{
-    fs::rules::{Patterns, ignored_by},
+    fs::rules::{Admin, Checkout, Patterns, Reader, Rules, discover, load_checkout},
     navigation::remote_parent,
 };
 
@@ -22,15 +21,13 @@ type Source = Option<Arc<Patterns>>;
 #[derive(Default)]
 pub(in crate::ssh) struct Cache {
     sources: HashMap<(Vec<u8>, bool), Source>,
-    directories: HashMap<SftpString, Arc<Rules>>,
-    global: Option<Vec<u8>>,
+    directories: HashMap<SftpString, Arc<CachedRules>>,
+    globals: HashMap<Vec<u8>, Vec<u8>>,
 }
 
-struct Rules {
-    directory: Vec<u8>,
-    checkout: Option<checkout::Checkout>,
-    layers: Vec<(Vec<u8>, Arc<Patterns>)>,
-    ignored_parent: bool,
+struct CachedRules {
+    checkout: Option<Checkout<Vec<u8>>>,
+    rules: Rules,
 }
 
 impl Session {
@@ -45,11 +42,12 @@ impl Session {
         let rules = self.sftp_rules(path, refresh, &mut cancelled).await?;
         let mut cancelled = cancelled.expect("SFTP cancellation receiver");
         let mut ignored = std::collections::HashSet::new();
+        let mut path = Vec::new();
         for (name, directory) in entries {
             if cancelled.try_recv().is_ok() {
                 return Err(super::interrupted());
             }
-            if rules.ignored(name.as_bytes(), *directory) {
+            if rules.rules.ignored(name.as_bytes(), *directory, &mut path) {
                 ignored.insert(name.clone());
             }
         }
@@ -61,7 +59,7 @@ impl Session {
         path: &SftpString,
         refresh: bool,
         cancelled: &mut Option<oneshot::Receiver<()>>,
-    ) -> io::Result<Arc<Rules>> {
+    ) -> io::Result<Arc<CachedRules>> {
         let mut cache = self.ignore.lock().await;
         if refresh {
             *cache = Cache::default();
@@ -85,114 +83,93 @@ impl Session {
 }
 
 impl Cache {
-    async fn load(&mut self, sftp: &SftpSession, path: &SftpString) -> io::Result<Arc<Rules>> {
+    async fn load(
+        &mut self,
+        sftp: &SftpSession,
+        path: &SftpString,
+    ) -> io::Result<Arc<CachedRules>> {
         let directory = checkout::resolve(sftp, path).await?;
-        let mut rules = Rules {
-            checkout: self.repository(sftp, &directory).await?,
-            directory,
-            layers: Vec::new(),
-            ignored_parent: false,
+        let mut reader = Remote { sftp, cache: self };
+        let checkout = discover(&mut reader, &directory, MAX_DEPTH).await?;
+        let rules = match &checkout {
+            Some(checkout) => load_checkout(&mut reader, &directory, checkout).await?,
+            None => Rules::default(),
         };
-        if let Some(repository) = &rules.checkout {
-            rules.layers = self.layers(sftp, &rules.directory, repository).await?;
-            rules.ignored_parent = ancestors(&rules.directory)
-                .take_while(|path| *path != repository.root)
-                .any(|path| rules.matches(path, true));
-        }
-        Ok(Arc::new(rules))
+        Ok(Arc::new(CachedRules { checkout, rules }))
+    }
+}
+
+struct Remote<'a> {
+    sftp: &'a SftpSession,
+    cache: &'a mut Cache,
+}
+
+impl Reader for Remote<'_> {
+    type Path = Vec<u8>;
+
+    fn parent(path: &Self::Path) -> Option<Self::Path> {
+        remote_parent(path).map(<[u8]>::to_vec)
     }
 
-    async fn repository(
-        &self,
-        sftp: &SftpSession,
-        directory: &[u8],
-    ) -> io::Result<Option<checkout::Checkout>> {
-        for parent in ancestors(directory).take(MAX_DEPTH) {
-            if let Some(cached) = self.directories.get(&SftpString::from(parent)) {
-                return Ok(cached.checkout.clone());
-            }
-            if let Some(checkout) = checkout::find(sftp, parent).await? {
-                return Ok(Some(checkout));
-            }
-            if remote_parent(parent).is_none() {
-                return Ok(None);
-            }
-        }
-        Err(io::Error::other(
-            "SFTP repository search exceeded the directory depth limit",
-        ))
+    fn join(path: &Self::Path, part: &[u8]) -> io::Result<Self::Path> {
+        Ok(join(path, part))
     }
 
-    async fn layers(
+    fn relative(path: &Self::Path, root: &Self::Path) -> io::Result<Vec<u8>> {
+        if path == root {
+            return Ok(Vec::new());
+        }
+        path.strip_prefix(root.as_slice())
+            .and_then(|relative| {
+                root.ends_with(b"/")
+                    .then_some(relative)
+                    .or_else(|| relative.strip_prefix(b"/"))
+            })
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| io::Error::other("SFTP path is outside its Git checkout"))
+    }
+
+    async fn admin(&mut self, path: &Self::Path) -> io::Result<Option<Admin>> {
+        checkout::admin(self.sftp, path).await
+    }
+
+    async fn read(&mut self, path: &Self::Path, follow: bool) -> io::Result<Option<Vec<u8>>> {
+        checkout::optional_read(self.sftp, path, follow).await
+    }
+
+    fn cached_checkout(&self, path: &Self::Path) -> Option<Option<Checkout<Self::Path>>> {
+        self.cache
+            .directories
+            .get(&SftpString::from(path.as_slice()))
+            .map(|rules| rules.checkout.clone())
+    }
+
+    async fn globals(
         &mut self,
-        sftp: &SftpSession,
-        directory: &[u8],
-        checkout: &checkout::Checkout,
-    ) -> io::Result<Vec<(Vec<u8>, Arc<Patterns>)>> {
-        let mut result = Vec::new();
-        if self.global.is_none() {
-            self.global = Some(checkout::global(sftp).await?);
+        root: &Self::Path,
+        git: &Self::Path,
+    ) -> io::Result<Vec<Self::Path>> {
+        if let Some(global) = self.cache.globals.get(root) {
+            return Ok(vec![global.clone()]);
         }
-        let global = self.global.clone().expect("remote excludes path");
-        for path in [global, join(&checkout.git, b"info/exclude")] {
-            if let Some(source) = self.source(sftp, path, true).await? {
-                result.push((checkout.root.clone(), source));
-            }
-        }
-        let parents: Vec<_> = ancestors(directory)
-            .take_while(|path| *path != checkout.root)
-            .collect();
-        for parent in std::iter::once(checkout.root.as_slice()).chain(parents.into_iter().rev()) {
-            if let Some(source) = self
-                .source(sftp, join(parent, b".gitignore"), false)
-                .await?
-            {
-                result.push((parent.to_vec(), source));
-            }
-        }
-        Ok(result)
+        let global = checkout::global(self.sftp, root, git).await?;
+        self.cache.globals.insert(root.clone(), global.clone());
+        Ok(vec![global])
     }
 
-    async fn source(
-        &mut self,
-        sftp: &SftpSession,
-        path: Vec<u8>,
-        follow: bool,
-    ) -> io::Result<Source> {
+    async fn source(&mut self, path: Self::Path, follow: bool) -> io::Result<Source> {
         let key = (path, follow);
-        if let Some(value) = self.sources.get(&key) {
+        if let Some(value) = self.cache.sources.get(&key) {
             return Ok(value.clone());
         }
-        let source = checkout::text(sftp, &key.0, follow)
+        let source = self
+            .read(&key.0, follow)
             .await?
-            .map(|text| Patterns::compile(&text).map(Arc::new))
+            .map(|bytes| Patterns::compile(&bytes, 512 * 1024).map(Arc::new))
             .transpose()?;
-        self.sources.insert(key, source.clone());
+        self.cache.sources.insert(key, source.clone());
         Ok(source)
     }
-}
-
-impl Rules {
-    fn ignored(&self, name: &[u8], directory: bool) -> bool {
-        self.ignored_parent || self.matches(&join(&self.directory, name), directory)
-    }
-
-    fn matches(&self, path: &[u8], directory: bool) -> bool {
-        ignored_by(self.layers.iter().rev().map(|(base, source)| {
-            let relative = path.strip_prefix(base.as_slice()).and_then(|rest| {
-                if base.ends_with(b"/") {
-                    Some(rest)
-                } else {
-                    rest.strip_prefix(b"/")
-                }
-            });
-            relative.map_or(Match::None, |relative| source.matched(relative, directory))
-        }))
-    }
-}
-
-fn ancestors(path: &[u8]) -> impl Iterator<Item = &[u8]> {
-    std::iter::successors(Some(path), |path| remote_parent(path))
 }
 
 fn join(base: &[u8], part: &[u8]) -> Vec<u8> {

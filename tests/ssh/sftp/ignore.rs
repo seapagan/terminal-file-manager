@@ -34,11 +34,11 @@ impl Files {
             (under_home(b"global-ignore"), b"global.tmp\n".to_vec()),
             (
                 under_home(b".gitignore"),
-                b"*.tmp\n/root-only\nraw-?.log\nexcluded/\n".to_vec(),
+                b"*.tmp\n/root-only\nraw-?.log\nexcluded/\nexact-\xff\n".to_vec(),
             ),
             (
                 under_home(b"nest/.gitignore"),
-                b"!keep.tmp\nonly-here\n".to_vec(),
+                b"!keep.tmp\nonly-here\n/a\\\\b\n".to_vec(),
             ),
             (under_home(b"excluded/.gitignore"), b"!keep.tmp\n".to_vec()),
         ];
@@ -188,6 +188,8 @@ const ENTRIES: &[&[u8]] = &[
     b"root-only",
     b"raw-\xff.log",
     b"raw-\xef\xbf\xbd.log",
+    b"exact-\xff",
+    b"a\\b",
 ];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -214,6 +216,8 @@ async fn inherited_and_nested_rules_use_raw_names_and_cache_until_refresh() {
         b"existing.tmp",
         b"only-here",
         b"raw-\xff.log",
+        b"exact-\xff",
+        b"a\\b",
     ]);
     assert_eq!(excluded(&mut pool), Some(before.clone()));
     assert_excluded_parent(&mut pool);
@@ -232,7 +236,7 @@ async fn inherited_and_nested_rules_use_raw_names_and_cache_until_refresh() {
     pool.submit(request(&dir, true, ENTRIES));
     assert_eq!(
         excluded(&mut pool),
-        Some(names(&[b"global.tmp", b"repo.tmp", b"only-here"]))
+        Some(names(&[b"global.tmp", b"repo.tmp", b"only-here", b"a\\b"]))
     );
     pool.submit(request(&under_home(b"denied"), false, ENTRIES));
     assert_eq!(excluded(&mut pool), None);
@@ -296,5 +300,28 @@ async fn a_superseded_rule_read_releases_the_lane_and_the_ssh_session_remains_us
         pool.next(LIMIT).unwrap().value,
         Value::SftpListing(Ok(_))
     ));
+    close_fixture(peer, session, pool).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkout_config_prefers_its_byte_exact_excludes_path_over_home_config() {
+    let (release, gate) = oneshot::channel();
+    release.send(()).unwrap();
+    let (files, _reads) = Files::new(gate);
+    {
+        let mut contents = files.contents.lock().unwrap();
+        contents.insert(
+            b"/common/config".to_vec(),
+            b"[core]\n excludesFile = \"private-\xff excludes\"\n".to_vec(),
+        );
+        contents.insert(
+            under_home(b"private-\xff excludes"),
+            b"checkout.cache\n".to_vec(),
+        );
+        contents.insert(under_home(b"global-ignore"), b"home.cache\n".to_vec());
+    }
+    let (peer, session, mut pool, _events) = setup(files).await;
+    pool.submit(request(HOME, false, &[b"home.cache", b"checkout.cache"]));
+    assert_eq!(excluded(&mut pool), Some(names(&[b"checkout.cache"])));
     close_fixture(peer, session, pool).await;
 }
