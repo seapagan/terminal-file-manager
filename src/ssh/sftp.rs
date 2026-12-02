@@ -1,4 +1,6 @@
 pub(super) mod rules;
+#[cfg(test)]
+mod tests;
 
 use std::io;
 
@@ -102,7 +104,7 @@ impl Session {
         let result = exchange(&mut channel, cancelled, work).await;
         // Queue CLOSE here, before the request releases its connection ownership.
         // russh's channel stream instead spawns a close on drop.
-        let closed = close_channel(&channel).await;
+        let closed = close_channel(channel).await;
         result.and_then(|value| closed.map(|()| value))
     }
 }
@@ -144,10 +146,22 @@ async fn exchange<T>(
     }
 }
 
-async fn close_channel(channel: &Channel<client::Msg>) -> io::Result<()> {
-    timeout(DISCONNECT_TIMEOUT, channel.close())
-        .await
-        .map_err(|_| timed_out("SFTP channel closure timed out"))?
+async fn close_channel(channel: Channel<client::Msg>) -> io::Result<()> {
+    let (reader, writer) = channel.split();
+    let close = writer.close();
+    tokio::pin!(close);
+    let deadline = tokio::time::Instant::now() + DISCONNECT_TIMEOUT;
+    let submitted = match timeout(DISCONNECT_TIMEOUT / 2, &mut close).await {
+        Ok(result) => result,
+        Err(_) => {
+            // russh may be blocked delivering data to this unread channel.
+            drop(reader);
+            tokio::time::timeout_at(deadline, close)
+                .await
+                .map_err(|_| timed_out("SFTP channel closure timed out"))?
+        }
+    };
+    submitted
         .map_err(|error| io::Error::other(format!("Could not close the SFTP channel: {error}")))
 }
 
@@ -192,7 +206,7 @@ async fn open_channel(
         }
     };
     if let Err(error) = requested {
-        let _ = close_channel(&channel).await;
+        let _ = close_channel(channel).await;
         return Err(error);
     }
     Ok(channel)
