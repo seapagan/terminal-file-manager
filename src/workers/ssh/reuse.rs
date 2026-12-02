@@ -1,0 +1,104 @@
+use std::{path::Path, sync::Arc};
+
+use ring::{hmac, rand::SystemRandom};
+use russh::keys::HashAlg;
+
+use crate::ssh::{
+    Authentication, agent_proves,
+    config::Direct,
+    dialog::{Auth, secret_text},
+    key_picker, read_private_key,
+};
+
+use super::{Candidates, Connection};
+
+pub(super) struct Reuse {
+    host: Direct,
+    password: Option<(hmac::Key, hmac::Tag)>,
+}
+
+impl Reuse {
+    pub(super) fn new(host: Direct, auth: &Auth) -> Option<Self> {
+        let password = match auth {
+            Auth::Password(password) => {
+                let key = hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new()).ok()?;
+                let tag = hmac::sign(&key, password);
+                Some((key, tag))
+            }
+            _ => None,
+        };
+        Some(Self { host, password })
+    }
+
+    async fn matches(&self, connection: &Connection, auth: &Auth, home: &Path) -> bool {
+        match (auth, connection.authentication()) {
+            (Auth::Password(password), Authentication::Password) => self
+                .password
+                .as_ref()
+                .is_some_and(|(key, tag)| hmac::verify(key, password, tag.as_ref()).is_ok()),
+            (Auth::Key(path, passphrase), Authentication::Key(expected)) => {
+                key_matches(
+                    &key_picker::expand(path, home),
+                    (!passphrase.is_empty()).then(|| secret_text(passphrase)),
+                    *expected,
+                )
+                .await
+            }
+            (Auth::Agent, Authentication::Key(expected)) => self.agent_matches(*expected).await,
+            _ => false,
+        }
+    }
+
+    async fn agent_matches(&self, expected: russh::keys::ssh_key::Fingerprint) -> bool {
+        for path in &self.host.identities {
+            if key_matches(path, None, expected).await {
+                return true;
+            }
+        }
+        let allowed = self
+            .host
+            .identities_only
+            .then_some(self.host.identities.as_slice());
+        self.host.agent && agent_proves(expected, allowed).await
+    }
+}
+
+async fn key_matches(
+    path: &Path,
+    passphrase: Option<&str>,
+    expected: russh::keys::ssh_key::Fingerprint,
+) -> bool {
+    read_private_key(path, passphrase)
+        .await
+        .is_ok_and(|key| key.public_key().fingerprint(HashAlg::Sha256) == expected)
+}
+
+pub(super) async fn find(
+    candidates: Candidates,
+    host: &Direct,
+    home: &Path,
+    auth: &Auth,
+) -> Option<Arc<Connection>> {
+    for candidate in candidates.into_iter().flatten() {
+        let Some(connection) = candidate.upgrade().filter(|session| !session.is_closed()) else {
+            continue;
+        };
+        let Some(reuse) = connection
+            .reuse
+            .as_ref()
+            .filter(|reuse| reuse.host.compatible(host))
+        else {
+            continue;
+        };
+        if host
+            .files
+            .trusts(&host.trust_name, connection.host_key())
+            .await
+            && reuse.matches(&connection, auth, home).await
+            && !connection.is_closed()
+        {
+            return Some(connection);
+        }
+    }
+    None
+}

@@ -88,6 +88,10 @@ when you connect.
 
 Use Alt+s in an SSH pane to disconnect or connect to another host.
 Disconnecting returns that pane to its previous local directory.
+Both panes can share one SSH connection and browse independently when they
+use the same endpoint, compatible settings and credentials, and a matching
+`known_hosts` entry.
+The connection stays open until both panes disconnect or you quit TFM.
 Press Esc to cancel a connection attempt.
 
 ## Keyboard shortcuts

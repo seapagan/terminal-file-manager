@@ -60,7 +60,11 @@ impl Session {
         refresh: bool,
         cancelled: &mut Option<oneshot::Receiver<()>>,
     ) -> io::Result<Arc<CachedRules>> {
-        let mut cache = self.ignore.lock().await;
+        let mut cache = tokio::select! {
+            biased;
+            () = super::cancellation(cancelled) => return Err(super::interrupted()),
+            cache = self.ignore.lock() => cache,
+        };
         if refresh {
             *cache = Cache::default();
         }

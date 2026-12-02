@@ -21,7 +21,10 @@ use russh::{
     Disconnect, client,
     keys::{
         Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
-        agent::{AgentIdentity, client::AgentClient},
+        agent::{
+            AgentIdentity,
+            client::{AgentClient, AgentStream},
+        },
         load_secret_key,
     },
 };
@@ -144,15 +147,7 @@ impl Session {
         user: &str,
         paths: &[std::path::PathBuf],
     ) -> io::Result<()> {
-        let paths = paths.to_vec();
-        let allowed = tokio::task::spawn_blocking(move || {
-            paths
-                .iter()
-                .filter_map(|path| identity_key(path))
-                .collect::<Vec<_>>()
-        })
-        .await
-        .map_err(io::Error::other)?;
+        let allowed = identity_keys(paths).await?;
         let authentication = timeout(
             CONNECT_TIMEOUT,
             agent(&mut self.handle, user, Some(&allowed)),
@@ -186,8 +181,14 @@ impl Session {
         self.handle.is_closed()
     }
 
-    pub(crate) async fn send_disconnect(&self) -> io::Result<()> {
-        send_disconnect(&self.handle).await
+    pub(crate) fn host_key(&self) -> &PublicKey {
+        &self.host_key
+    }
+
+    pub(crate) fn authentication(&self) -> &Authentication {
+        self.authentication
+            .as_ref()
+            .expect("authenticated SSH session")
     }
 }
 
@@ -317,25 +318,22 @@ fn identity_key(path: &Path) -> Option<PublicKey> {
         })
 }
 
+async fn identity_keys(paths: &[std::path::PathBuf]) -> io::Result<Vec<PublicKey>> {
+    let paths = paths.to_vec();
+    tokio::task::spawn_blocking(move || {
+        paths.iter().filter_map(|path| identity_key(path)).collect()
+    })
+    .await
+    .map_err(io::Error::other)
+}
+
 async fn private_key(
     handle: &mut client::Handle<PinnedHost>,
     user: &str,
     path: &Path,
     passphrase: Option<&str>,
 ) -> io::Result<Option<Authentication>> {
-    let path = path.to_path_buf();
-    let passphrase = passphrase.map(russh::CryptoVec::from);
-    let key = tokio::task::spawn_blocking(move || {
-        let passphrase = passphrase.as_ref().map(dialog::secret_text);
-        load_secret_key(&path, passphrase).map_err(|error| {
-            io::Error::other(format!(
-                "Could not load SSH private key {}: {error}",
-                path.display()
-            ))
-        })
-    })
-    .await
-    .map_err(io::Error::other)??;
+    let key = read_private_key(path, passphrase).await?;
     let hash = if key.algorithm().is_rsa() {
         Some(rsa_hash(handle).await?.ok_or_else(|| {
             io::Error::other("SSH server offers no RSA/SHA-2 signature algorithm")
@@ -349,6 +347,25 @@ async fn private_key(
         .await
         .map_err(|e| io::Error::other(format!("SSH private-key authentication failed: {e}")))
         .map(|result| result.success().then_some(identity))
+}
+
+pub(crate) async fn read_private_key(
+    path: &Path,
+    passphrase: Option<&str>,
+) -> io::Result<russh::keys::PrivateKey> {
+    let path = path.to_path_buf();
+    let passphrase = passphrase.map(russh::CryptoVec::from);
+    tokio::task::spawn_blocking(move || {
+        let passphrase = passphrase.as_ref().map(dialog::secret_text);
+        load_secret_key(&path, passphrase).map_err(|error| {
+            io::Error::other(format!(
+                "Could not load SSH private key {}: {error}",
+                path.display()
+            ))
+        })
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 async fn rsa_hash(handle: &client::Handle<PinnedHost>) -> io::Result<Option<HashAlg>> {
@@ -366,13 +383,7 @@ async fn agent(
     user: &str,
     allowed: Option<&[PublicKey]>,
 ) -> io::Result<Option<Authentication>> {
-    #[cfg(unix)]
-    let agent = AgentClient::connect_env().await;
-    #[cfg(windows)]
-    let agent = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await;
-
-    let mut agent =
-        agent.map_err(|e| io::Error::other(format!("Could not open local SSH agent: {e}")))?;
+    let mut agent = open_agent().await?;
     let identities = agent
         .request_identities()
         .await
@@ -397,6 +408,55 @@ async fn agent(
         }
     }
     Ok(None)
+}
+
+async fn open_agent() -> io::Result<AgentClient<impl AgentStream + Send + Unpin>> {
+    #[cfg(unix)]
+    let agent = AgentClient::connect_env().await;
+    #[cfg(windows)]
+    let agent = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await;
+    agent.map_err(|e| io::Error::other(format!("Could not open local SSH agent: {e}")))
+}
+
+pub(crate) async fn agent_proves(
+    expected: russh::keys::ssh_key::Fingerprint,
+    allowed: Option<&[std::path::PathBuf]>,
+) -> bool {
+    timeout(CONNECT_TIMEOUT, prove_agent_key(expected, allowed))
+        .await
+        .is_ok_and(|result| result.is_ok())
+}
+
+async fn prove_agent_key(
+    expected: russh::keys::ssh_key::Fingerprint,
+    allowed: Option<&[std::path::PathBuf]>,
+) -> io::Result<()> {
+    use ring::rand::{SecureRandom, SystemRandom};
+
+    let mut agent = open_agent().await?;
+    let identities = agent.request_identities().await.map_err(io::Error::other)?;
+    let allowed = if let Some(paths) = allowed {
+        Some(identity_keys(paths).await?)
+    } else {
+        None
+    };
+    let key = select_agent_keys(identities, allowed.as_deref())?
+        .into_iter()
+        .find(|key| key.fingerprint(HashAlg::Sha256) == expected)
+        .ok_or_else(rejected_credentials)?;
+    let mut nonce = [0; 32];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| rejected_credentials())?;
+    let hash = key.algorithm().is_rsa().then_some(HashAlg::Sha256);
+    let signature = agent
+        .sign_request_signature(&key, hash, &nonce)
+        .await
+        .map_err(io::Error::other)?;
+    if signature.algorithm() == (Algorithm::Rsa { hash: None }) {
+        return Err(rejected_credentials());
+    }
+    russh::keys::signature::Verifier::verify(&key, &nonce, &signature).map_err(io::Error::other)
 }
 
 fn select_agent_keys(
@@ -441,6 +501,9 @@ async fn send_disconnect(handle: &client::Handle<PinnedHost>) -> io::Result<()> 
 }
 
 async fn close(handle: client::Handle<PinnedHost>) -> io::Result<()> {
+    // A keepalive reply drains preceding channel traffic before russh exits its
+    // read loop on DISCONNECT. Leave time for disconnect if the peer stalls.
+    let _ = timeout(DISCONNECT_TIMEOUT / 2, handle.send_ping()).await;
     send_disconnect(&handle).await?;
     match handle.await {
         // Russh reports Disconnect when its local disconnect loop has finished.

@@ -126,7 +126,7 @@ impl Peer {
         let attempts = Arc::new(AtomicUsize::new(0));
         let counter = attempts.clone();
         let task = tokio::spawn(async move {
-            let mut result = Ok(());
+            let mut connections = Vec::with_capacity(N);
             for sftp in subsystems {
                 let (socket, _) = listener.accept().await.unwrap();
                 let handler = Server {
@@ -134,7 +134,11 @@ impl Peer {
                     client_key: fixture_key(2).public_key().clone(),
                     sftp,
                 };
-                result = match server::run_stream(config.clone(), socket, handler).await {
+                connections.push(server::run_stream(config.clone(), socket, handler).await);
+            }
+            let mut result = Ok(());
+            for connection in connections {
+                result = match connection {
                     Ok(session) => session.await,
                     Err(error) => Err(error),
                 };
@@ -327,6 +331,7 @@ mod agent {
         assert_agent_error("rejected").await;
         agent.add_identity(&fixture_key(2), &[]).await.unwrap();
         super::sftp::browser::hosts::restricted_agent_uses_only_the_configured_public_key().await;
+        super::sftp::browser::pooling::shares_an_agent_login().await;
         let peer = Peer::start().await;
         let session = peer.connect(Credentials::Agent).await.unwrap();
         session.disconnect().await.unwrap();

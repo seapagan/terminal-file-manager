@@ -112,8 +112,9 @@ pub struct Pool {
     receiver: mpsc::Receiver<Finished>,
     context: IgnoreContext,
     metrics: Arc<Metrics>,
-    sftp: [Option<Arc<crate::ssh::Session>>; PANE_COUNT],
-    owns_sftp: [bool; PANE_COUNT],
+    sftp: [Option<Arc<ssh::Connection>>; PANE_COUNT],
+    retire: Option<ssh::Retire>,
+    retirements: ssh::Retirements,
     retiring_ssh: tokio::task::JoinSet<io::Result<()>>,
     ssh_attempt: Option<ssh::Attempt>,
     ssh_duplicate: Option<tokio::task::JoinHandle<io::Result<crate::ssh::config::Draft>>>,
@@ -138,6 +139,7 @@ impl Pool {
             .enable_all()
             .build()?;
         let (sender, receiver) = mpsc::sync_channel(WORKER_COUNT);
+        let (retire, retirements) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
             runtime: Some(runtime),
             lanes: std::array::from_fn(|_| Lane::default()),
@@ -146,7 +148,8 @@ impl Pool {
             context,
             metrics: Arc::default(),
             sftp: Default::default(),
-            owns_sftp: [false; PANE_COUNT],
+            retire: Some(retire),
+            retirements,
             retiring_ssh: tokio::task::JoinSet::new(),
             ssh_attempt: None,
             ssh_duplicate: None,
@@ -159,7 +162,7 @@ impl Pool {
 
     /// Attach the example or test session to the preview pane on the right.
     pub fn attach_sftp(&mut self, session: Arc<crate::ssh::Session>) {
-        self.sftp[1] = Some(session);
+        self.install_connection(1, ssh::Connection::borrowed(session));
     }
 
     /// Replace queued work and cooperatively cancel the old read; never block input.

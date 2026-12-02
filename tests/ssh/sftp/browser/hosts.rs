@@ -179,7 +179,7 @@ async fn openssh_transport_preferences_apply_during_host_trust_and_authenticatio
 #[cfg(unix)]
 pub(crate) async fn restricted_agent_uses_only_the_configured_public_key() {
     let (peer, [allowed, encrypted]) = restricted_agent_peer().await;
-    let home = Home::new(peer.port);
+    let home = super::pooling::listing_home(&peer);
     let ssh = home.root.path().join(".ssh");
     for (name, seed) in [("other.pub", 3), ("allowed.pub", 2)] {
         fs::write(
@@ -198,11 +198,6 @@ pub(crate) async fn restricted_agent_uses_only_the_configured_public_key() {
     fs::write(ssh.join("config"), format!(
         "Host excluded\n{address}\nIdentityFile ~/.ssh/other.pub\nHost allowed\n{address}\nIdentityFile ~/.ssh/allowed\nHost encrypted\n{address}\nIdentityFile ~/.ssh/encrypted\n",
     )).unwrap();
-    write_hashed_host(
-        &home.known_hosts(),
-        &format!("[127.0.0.1]:{}", peer.port),
-        &peer.host_key,
-    );
     let enter = [("local-marker", "\x1bs"), ("Authentication", "excluded\r")];
     let mut rejected = enter.to_vec();
     rejected.extend([
@@ -215,10 +210,14 @@ pub(crate) async fn restricted_agent_uses_only_the_configured_public_key() {
         home.run(&[
             ("local-marker", "\x1bs"),
             ("Authentication", endpoint),
+            ("SSH read-only", "\t\x1bs"),
+            ("Authentication", endpoint),
             ("SSH read-only", "q"),
         ]);
-        expect_event(&mut received, Event::HandleClosed).await;
-        expect_event(&mut received, Event::SubsystemEnded).await;
+        for _ in 0..2 {
+            expect_event(&mut received, Event::HandleClosed).await;
+            expect_event(&mut received, Event::SubsystemEnded).await;
+        }
     }
     peer.server_finished().await.unwrap();
 }

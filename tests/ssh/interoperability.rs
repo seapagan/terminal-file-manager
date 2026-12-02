@@ -258,7 +258,11 @@ fn browsing() {
         ("suite/", "\r"),
         ("plain-file", "\x1b[B\r"),
         ("child-marker", "\u{7f}"),
-        ("plain-file", "\x1bs"),
+        ("plain-file", "\t\x1bs"),
+        ("Authentication", form.as_str()),
+        ("suite/", "\x1bs"),
+        (&format!("Connected to {endpoint}"), "\t\t\r"),
+        ("other-local", "\t\x1bs"),
         (&format!("Connected to {endpoint}"), "\t\t\r"),
         ("local-marker", "q"),
     ];

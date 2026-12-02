@@ -1,4 +1,7 @@
 //! Connect and fetch the first directory on the existing worker runtime.
+mod connection;
+mod reuse;
+
 use super::{Arc, Pool};
 use crate::ssh::{
     Credentials, DISCONNECT_TIMEOUT, Session, config,
@@ -6,13 +9,16 @@ use crate::ssh::{
     endpoint::Endpoint,
     key_picker, trust,
 };
+pub(crate) use connection::Connection;
+pub(super) use connection::{Retire, Retirements};
+use reuse::Reuse;
 use russh::keys::HashAlg;
 use russh_sftp::{client::fs::ReadDir, protocol::SftpString};
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, sync::Weak};
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 
 pub(crate) struct Connected {
-    pub session: Session,
+    pub session: Arc<Connection>,
     pub endpoint: Endpoint,
     pub path: SftpString,
     pub rows: ReadDir,
@@ -35,7 +41,27 @@ impl Pool {
         let (cancel, cancelled) = oneshot::channel();
         let (send_challenge, challenge) = oneshot::channel();
         let (approve, approval) = oneshot::channel();
-        let result = runtime.spawn(open(request, cancelled, send_challenge, approval));
+        let [first, mut second] = self
+            .sftp
+            .each_ref()
+            .map(|pane| pane.as_ref().map(Arc::downgrade));
+        if first
+            .as_ref()
+            .zip(second.as_ref())
+            .is_some_and(|(left, right)| left.ptr_eq(right))
+        {
+            second = None;
+        }
+        let candidates = [first, second];
+        let retirement = self.retirement();
+        let result = runtime.spawn(open(
+            request,
+            cancelled,
+            send_challenge,
+            approval,
+            candidates,
+            retirement,
+        ));
         self.ssh_attempt = Some(Attempt {
             cancel: Some(cancel),
             result,
@@ -146,9 +172,16 @@ impl Pool {
     }
 
     pub(crate) fn install_ssh(&mut self, pane: usize, session: Session) {
+        self.install_connection(pane, Connection::owned(session, self.retirement(), None));
+    }
+
+    fn retirement(&self) -> Retire {
+        self.retire.as_ref().expect("live SSH pool").clone()
+    }
+
+    pub(crate) fn install_connection(&mut self, pane: usize, session: Arc<Connection>) {
         self.release_ssh(pane);
-        self.sftp[pane] = Some(Arc::new(session));
-        self.owns_sftp[pane] = true;
+        self.sftp[pane] = Some(session);
     }
 
     pub(crate) fn sftp_directory_check(
@@ -173,15 +206,15 @@ impl Pool {
 
     pub(crate) fn release_ssh(&mut self, pane: usize) {
         self.cancel_sftp_reads(pane);
-        if let Some(session) = self.sftp[pane].take() {
-            let runtime = self.runtime.as_ref().expect("live runtime");
-            self.retiring_ssh
-                .spawn_on(retire(session), runtime.handle());
-        }
-        self.owns_sftp[pane] = false;
+        self.sftp[pane] = None;
     }
 
     pub(crate) fn retired_ssh(&mut self) -> Option<io::Result<()>> {
+        let runtime = self.runtime.as_ref().expect("live runtime");
+        while let Ok(session) = self.retirements.try_recv() {
+            self.retiring_ssh
+                .spawn_on(connection::retire(session), runtime.handle());
+        }
         self.retiring_ssh
             .try_join_next()
             .map(|result| result.map_err(io::Error::other).and_then(|result| result))
@@ -190,48 +223,34 @@ impl Pool {
     pub(crate) fn shutdown_ssh(&mut self) -> io::Result<()> {
         self.cancel_ssh();
         for pane in 0..self.sftp.len() {
-            if self.owns_sftp[pane] {
-                self.cancel_sftp_reads(pane);
-            }
+            self.release_ssh(pane);
         }
-        self.wait_for_ssh_readers();
-        for pane in 0..self.sftp.len() {
-            if self.owns_sftp[pane] {
-                self.release_ssh(pane);
-            }
-        }
+        self.retire.take();
         let runtime = self.runtime.as_ref().expect("live runtime");
         runtime.block_on(async {
-            timeout(DISCONNECT_TIMEOUT, finish_retiring(&mut self.retiring_ssh))
+            // A request may still be closing its channel after pane cancellation.
+            let released = timeout(DISCONNECT_TIMEOUT, async {
+                while let Some(session) = self.retirements.recv().await {
+                    self.retiring_ssh.spawn(connection::retire(session));
+                }
+            })
+            .await
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "SSH requests did not release their connections",
+                )
+            });
+            let closed = timeout(DISCONNECT_TIMEOUT, finish_retiring(&mut self.retiring_ssh))
                 .await
-                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SSH disconnect timed out"))?
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SSH disconnect timed out"))?;
+            released.and(closed)
         })
     }
 
     fn cancel_sftp_reads(&mut self, pane: usize) {
         self.cancel(pane, crate::app::RequestKind::Listing);
         self.cancel(pane, crate::app::RequestKind::Metadata);
-    }
-
-    fn wait_for_ssh_readers(&mut self) {
-        // Cancelled listing workers drop their references before sending completion.
-        let started = std::time::Instant::now();
-        while self
-            .sftp
-            .iter()
-            .zip(self.owns_sftp)
-            .any(|(session, owned)| {
-                owned
-                    && session
-                        .as_ref()
-                        .is_some_and(|session| Arc::strong_count(session) > 1)
-            })
-        {
-            let remaining = DISCONNECT_TIMEOUT.saturating_sub(started.elapsed());
-            if remaining.is_zero() || self.next(remaining).is_none() {
-                break;
-            }
-        }
     }
 }
 
@@ -244,58 +263,39 @@ async fn finish_retiring(retiring: &mut tokio::task::JoinSet<io::Result<()>>) ->
 }
 
 async fn discard(attempt: Attempt) -> io::Result<()> {
-    if let Ok(Some(Ok(connected))) = attempt.result.await {
-        let _ = connected.session.disconnect().await;
-    }
+    let _ = attempt.result.await;
     Ok(())
 }
 
-async fn retire(session: Arc<Session>) -> io::Result<()> {
-    if session.is_closed() {
-        return Ok(());
-    }
-    match Arc::try_unwrap(session) {
-        Ok(session) => session.disconnect().await,
-        Err(session) => timeout(DISCONNECT_TIMEOUT, session.send_disconnect())
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SSH disconnect timed out"))?,
-    }
-}
+type Candidates = [Option<Weak<Connection>>; super::PANE_COUNT];
 
 async fn open(
     request: Connect,
     mut cancelled: oneshot::Receiver<()>,
     challenge: oneshot::Sender<Challenge>,
     approval: oneshot::Receiver<bool>,
+    candidates: Candidates,
+    retirement: Retire,
 ) -> ResultSlot {
     let recent = request.target.recent();
     let (session, endpoint) = tokio::select! {
         biased;
         _ = &mut cancelled => return None,
-        result = authenticate(request, challenge, approval) => match result {
+        result = authenticate(request, challenge, approval, candidates, retirement) => match result {
             Ok(session) => session,
             Err(error) => return Some(Err(error)),
         },
     };
-    let result = tokio::select! {
-        biased;
-        _ = &mut cancelled => None,
-        result = session.list_sftp(None) => Some(result),
-    };
-    match result {
-        Some(Ok((path, rows))) => Some(Ok(Connected {
+    match session.initial_sftp(cancelled).await {
+        Ok((path, rows)) => Some(Ok(Connected {
             session,
             endpoint,
             path,
             rows,
             recent,
         })),
-        failure => {
-            let _ = session.disconnect().await;
-            failure
-                .and_then(Result::err)
-                .map(|error| Err(error.to_string()))
-        }
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => None,
+        Err(error) => Some(Err(error.to_string())),
     }
 }
 
@@ -303,18 +303,27 @@ async fn authenticate(
     request: Connect,
     challenge: oneshot::Sender<Challenge>,
     approval: oneshot::Receiver<bool>,
-) -> Result<(Session, Endpoint), String> {
+    candidates: Candidates,
+    retirement: Retire,
+) -> Result<(Arc<Connection>, Endpoint), String> {
     let (host, home, auth) = tokio::task::spawn_blocking(move || resolve(request))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
+    let endpoint = host.endpoint.clone();
+    if let Some(session) = reuse::find(candidates, &host, &home, &auth).await {
+        return Ok((session, endpoint));
+    }
     let mut session = verify(&host, challenge, approval)
         .await
         .map_err(|e| e.to_string())?;
-    login(&mut session, &host, &home, auth)
+    login(&mut session, &host, &home, &auth)
         .await
         .map_err(|e| e.to_string())?;
-    Ok((session, host.endpoint))
+    Ok((
+        Connection::owned(session, retirement, Reuse::new(host, &auth)),
+        endpoint,
+    ))
 }
 
 fn resolve(request: Connect) -> io::Result<(config::Direct, PathBuf, Auth)> {
@@ -339,11 +348,11 @@ async fn login(
     session: &mut Session,
     host: &config::Direct,
     home: &std::path::Path,
-    auth: Auth,
+    auth: &Auth,
 ) -> io::Result<()> {
     let user = &host.endpoint.user;
     let identity;
-    let credentials = match &auth {
+    let credentials = match auth {
         Auth::Agent => return configured_keys(session, host).await,
         Auth::Key(path, passphrase) => {
             identity = key_picker::expand(path, home);
@@ -425,7 +434,7 @@ async fn verify(
 }
 
 pub(super) async fn execute_sftp(
-    session: Option<Arc<Session>>,
+    session: Option<Arc<Connection>>,
     kind: &crate::app::RequestKind,
     cancelled: oneshot::Receiver<()>,
 ) -> super::Value {
@@ -459,7 +468,7 @@ pub(super) async fn execute_sftp(
 }
 
 async fn read_sftp(
-    session: Option<Arc<Session>>,
+    session: Option<Arc<Connection>>,
     path: &russh_sftp::protocol::SftpString,
     activate: bool,
     cancelled: oneshot::Receiver<()>,

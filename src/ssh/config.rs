@@ -21,6 +21,39 @@ pub(crate) struct Direct {
     pub preferred: russh::Preferred,
 }
 
+impl Direct {
+    pub(crate) fn compatible(&self, other: &Self) -> bool {
+        (
+            &self.endpoint,
+            &self.trust_name,
+            &self.files,
+            self.require_known,
+            &self.identities,
+            self.agent,
+            self.identities_only,
+        ) == (
+            &other.endpoint,
+            &other.trust_name,
+            &other.files,
+            other.require_known,
+            &other.identities,
+            other.agent,
+            other.identities_only,
+        ) && transport(&self.preferred) == transport(&other.preferred)
+    }
+}
+
+fn transport(preferred: &russh::Preferred) -> impl Eq + use<'_> {
+    (
+        &preferred.kex,
+        &preferred.key,
+        &preferred.host_key_certificates,
+        &preferred.cipher,
+        &preferred.mac,
+        &preferred.compression,
+    )
+}
+
 pub(crate) struct Config {
     home: PathBuf,
     system: Option<PathBuf>,

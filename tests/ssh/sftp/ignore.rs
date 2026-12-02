@@ -52,10 +52,10 @@ impl Files {
         )
     }
 
-    pub(super) fn browser() -> Arc<Self> {
+    pub(super) fn browser() -> (Arc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (release, gate) = oneshot::channel();
         release.send(()).unwrap();
-        let (files, _results) = Self::new(gate);
+        let (files, reads) = Self::new(gate);
         *files.contents.lock().unwrap() = [
             (under_home(b".git/info/exclude"), b"entry-?\n".to_vec()),
             (
@@ -64,7 +64,7 @@ impl Files {
             ),
         ]
         .into();
-        files
+        (files, reads)
     }
 
     pub(super) fn stat(&self, id: u32, path: &[u8]) -> Option<Result<Attrs, StatusCode>> {

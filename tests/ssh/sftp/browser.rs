@@ -1,6 +1,8 @@
 //! Exercise the instrumented application against the owned loopback SSH fixture.
 #[path = "browser/hosts.rs"]
 pub(crate) mod hosts;
+#[path = "browser/pooling.rs"]
+pub(crate) mod pooling;
 
 use super::{Event, LIMIT, PASSWORD, Peer, Subsystem, expect_event};
 use crate::{
@@ -117,9 +119,10 @@ fn manages_ssh_hosts_and_keeps_changes_across_restarts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_git_ignore_display_uses_the_existing_cycle_control() {
     let (events, _received) = mpsc::unbounded_channel();
+    let (files, _reads) = super::ignore::Files::browser();
     let peer = Peer::start_with(Subsystem {
         events: Some(events),
-        ignore: Some(super::ignore::Files::browser()),
+        ignore: Some(files),
         ..Subsystem::default()
     })
     .await;
@@ -289,7 +292,7 @@ async fn cancelling_a_stalled_first_listing_closes_ssh_without_installing_the_pa
     let (release, gate) = oneshot::channel();
     let peer = Peer::start_with(Subsystem {
         events: Some(events),
-        list_gates: [gate].into(),
+        list_gates: [Some(gate)].into(),
         ..Subsystem::default()
     })
     .await;

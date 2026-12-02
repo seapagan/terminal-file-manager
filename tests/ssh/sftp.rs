@@ -48,7 +48,7 @@ pub(super) struct Subsystem {
     refused_close_ping: Option<oneshot::Sender<()>>,
     events: Option<UnboundedSender<Event>>,
     stall_close: bool,
-    list_gates: VecDeque<oneshot::Receiver<()>>,
+    list_gates: VecDeque<Option<oneshot::Receiver<()>>>,
     listing_closes: Option<UnboundedSender<ChannelId>>,
     gated_channels: Vec<ChannelId>,
     stalled: Option<(ChannelId, oneshot::Sender<()>)>,
@@ -66,7 +66,7 @@ impl Subsystem {
             && name == "sftp"
         {
             session.channel_success(id)?;
-            let list_gate = self.list_gates.pop_front();
+            let list_gate = self.list_gates.pop_front().flatten();
             if list_gate.is_some() {
                 self.gated_channels.push(id);
             }

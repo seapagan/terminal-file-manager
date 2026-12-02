@@ -6,7 +6,7 @@ async fn delayed_sftp_listing_leaves_native_listing_lane_available() {
     let (release, list_gate) = oneshot::channel();
     let peer = Peer::start_with(Subsystem {
         events: Some(events),
-        list_gates: [list_gate].into(),
+        list_gates: [Some(list_gate)].into(),
         ..Subsystem::default()
     })
     .await;
@@ -71,7 +71,7 @@ async fn superseded_sftp_listings_close_both_channels_and_release_the_latest_req
     let (release_second, second) = oneshot::channel();
     let peer = Peer::start_with(Subsystem {
         events: Some(events),
-        list_gates: [first, second].into(),
+        list_gates: [Some(first), Some(second)].into(),
         listing_closes: Some(listing_closes),
         ..Subsystem::default()
     })

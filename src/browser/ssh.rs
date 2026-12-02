@@ -168,7 +168,7 @@ fn complete(
                 .expect("SSH dialogue")
                 .pane;
             let identity = connected.session.filesystem_identity();
-            pool.install_ssh(pane, connected.session);
+            pool.install_connection(pane, connected.session);
             controller
                 .app
                 .install_sftp(pane, connected.path, connected.rows);

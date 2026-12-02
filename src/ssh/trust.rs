@@ -19,7 +19,7 @@ pub(super) enum Verdict {
     CertificateAuthority,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct Files {
     user: Option<PathBuf>,
     hash: bool,
@@ -38,6 +38,17 @@ impl Files {
             user: user.first().cloned(),
             paths: user.into_iter().chain(global).collect(),
         }
+    }
+
+    pub(crate) async fn trusts(&self, identity: &str, key: &PublicKey) -> bool {
+        let (files, identity, key) = (self.clone(), identity.to_owned(), key.clone());
+        tokio::task::spawn_blocking(move || {
+            files
+                .load(&identity)
+                .is_ok_and(|records| records.verify(&key) == Verdict::Known)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     pub(super) fn load(&self, identity: &str) -> io::Result<Records> {
