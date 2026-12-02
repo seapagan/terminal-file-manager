@@ -157,6 +157,8 @@ async fn bench_sftp(leaf: &Path, port: u16, secrets: &Path) {
 }
 
 pub fn run() {
+    // Skip the executable argument. The remaining arguments select benchmark inputs.
+    // nosemgrep: rust.lang.security.args.args
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [cmd, root, leaf] if cmd == "match" => bench_match(root.as_ref(), leaf.as_ref()),

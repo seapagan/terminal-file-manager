@@ -156,6 +156,11 @@ async fn openssh_transport_preferences_apply_during_host_trust_and_authenticatio
     };
     let peer = Peer::start_with_preferences([Subsystem::default(), listing], preferred).await;
     let home = Home::new(peer.port);
+    // Keep this transport test to the listing channel. A Git ignore lookup can open
+    // another channel just as the terminal driver quits.
+    let config = home.root.path().join("config/tfm");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config.toml"), "ignore = \"off\"\n").unwrap();
     fs::write(home.root.path().join(".ssh/config"), format!(
         "Host lab\nHostName 127.0.0.1\nPort {}\nUser {USER}\nIdentityFile ~/.ssh/fixture-identity\nIdentityAgent none\nKexAlgorithms ^ecdh-sha2-nistp256\nCiphers aes128-ctr\nMACs hmac-sha2-256\n",
         peer.port
@@ -167,6 +172,7 @@ async fn openssh_transport_preferences_apply_during_host_trust_and_authenticatio
         ("SSH read-only", "q"),
     ]);
     expect_event(&mut received, Event::HandleClosed).await;
+    expect_event(&mut received, Event::SubsystemEnded).await;
     peer.server_finished().await.unwrap();
 }
 
