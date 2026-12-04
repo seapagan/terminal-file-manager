@@ -32,14 +32,14 @@ async fn standalone_interactive_obeys_echo_and_sends_both_rounds() {
     let output = home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &request),
-        FIRST,
-        SECOND,
+        // Wait for each rendered answer before submitting or moving focus.
+        (FIRST.0, "\x1b[200~office\x1b[201~"),
+        ("Answer: office", "\t\x1b[200~secret?123\x1b[201~"),
+        ("Answer: *********", "\r"),
+        (SECOND.0, "\x1b[200~987654\x1b[201~"),
+        ("Answer: ******", "\r"),
         ("SSH read-only", "q"),
     ]);
-    assert!(
-        output.contains("office"),
-        "echo-enabled answer should be rendered"
-    );
     assert!(!output.contains("secret?123"));
     assert!(!output.contains("987654"));
     peer.server_finished().await.unwrap();
