@@ -1,38 +1,77 @@
+use std::sync::Arc;
+
 use russh::{Channel, ChannelMsg, client};
 use tokio::{sync::oneshot, time::timeout};
 
 use super::PROBE_TIMEOUT;
 use crate::ssh::sftp::{cancellation, close_channel};
 
-// No account, path, or configuration data goes into this command. A framed
-// result distinguishes a successful check from a forced command or a login banner.
-const COMMAND: &str = "printf 'tfm-capabilities-v1\\n'; \
-    if command -v zoxide >/dev/null 2>&1; then \
-    if zoxide --version >/dev/null 2>&1; then printf 'zoxide-runs\\n'; \
-    else printf 'zoxide-failed\\n'; fi; else printf 'zoxide-missing\\n'; fi; \
-    if command -v trash-put >/dev/null 2>&1; then printf 'trash-put\\n'; fi; \
-    if command -v gio >/dev/null 2>&1; then printf 'gio\\n'; fi; \
-    printf 'tfm-end\\n'";
+// Only fixed names enter the lookup. Paths come from the remote shell and
+// remain quoted data when tested, executed, or written to the NUL-delimited reply.
+const COMMAND: &str = r#"
+cwd=$(pwd -P && printf .) || exit 1
+cwd=${cwd%??}
+
+executable() {
+    case $1 in
+        /*) candidate=${1%/}/$2 ;;
+        *) candidate=${cwd%/}/${1:+$1/}$2 ;;
+    esac
+    [ -f "$candidate" ] && [ -x "$candidate" ]
+}
+
+find_tool() {
+    if [ "${PATH+x}" = x ]; then
+        directories=$PATH
+        while :; do
+            executable "${directories%%:*}" "$1" && return 0
+            case $directories in
+                *:*) directories=${directories#*:} ;;
+                *) break ;;
+            esac
+        done
+    fi
+    if [ -n "${HOME-}" ] && executable "${HOME%/}/.local/bin" "$1"; then
+        return 0
+    fi
+    cargo_home=${CARGO_HOME:-${HOME:+${HOME%/}/.cargo}}
+    [ -n "$cargo_home" ] && executable "${cargo_home%/}/bin" "$1"
+}
+
+printf '\ntfm-capabilities-v2\000'
+if find_tool zoxide; then
+    if "$candidate" --version </dev/null >/dev/null 2>&1; then
+        printf 'zoxide-runs\000%s\000' "$candidate"
+    else
+        printf 'zoxide-failed\000'
+    fi
+else
+    printf 'zoxide-missing\000'
+fi
+if find_tool trash-put; then printf 'trash-put\000'; fi
+if find_tool gio; then printf 'gio\000'; fi
+printf 'tfm-end\000'
+"#;
 const OUTPUT_LIMIT: usize = 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Exec {
     Checked(Tools),
     Restricted,
     Unavailable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Tools {
     pub zoxide: Zoxide,
     pub trash_put: bool,
     pub gio: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Zoxide {
-    Runs,
-    Missing,
+    Runs(Arc<[u8]>),
+    NotFound,
     Failed,
 }
 
@@ -87,23 +126,35 @@ fn consume(remaining: &mut usize, data: &[u8]) -> bool {
 }
 
 fn parse(output: &[u8]) -> Option<Tools> {
-    let lines = std::str::from_utf8(output).ok()?;
-    let mut lines = lines.lines();
-    let mut fields = lines
-        .find(|&line| line == "tfm-capabilities-v1")
-        .map(|_| lines)?;
-    let zoxide = match fields.next()? {
-        "zoxide-runs" => Zoxide::Runs,
-        "zoxide-missing" => Zoxide::Missing,
-        "zoxide-failed" => Zoxide::Failed,
-        _ => return None,
-    };
+    let mut fields = output
+        .split_inclusive(|&byte| byte == 0)
+        .map_while(|field| field.strip_suffix(b"\0"));
+    let header = fields.next()?.rsplit(|&byte| byte == b'\n').next()?;
+    if header != b"tfm-capabilities-v2" {
+        return None;
+    }
+    let zoxide = parse_zoxide(&mut fields)?;
     let mut fields = fields.peekable();
-    let trash_put = fields.next_if_eq(&"trash-put").is_some();
-    let gio = fields.next_if_eq(&"gio").is_some();
-    (fields.next()? == "tfm-end").then_some(Tools {
+    let trash_put = fields.next_if_eq(&b"trash-put".as_slice()).is_some();
+    let gio = fields.next_if_eq(&b"gio".as_slice()).is_some();
+    (fields.next()? == b"tfm-end").then_some(Tools {
         zoxide,
         trash_put,
         gio,
     })
 }
+
+fn parse_zoxide<'a>(fields: &mut impl Iterator<Item = &'a [u8]>) -> Option<Zoxide> {
+    match fields.next()? {
+        b"zoxide-runs" => {
+            let path = fields.next()?;
+            (path.starts_with(b"/") && path.len() > 1).then(|| Zoxide::Runs(Arc::from(path)))
+        }
+        b"zoxide-missing" => Some(Zoxide::NotFound),
+        b"zoxide-failed" => Some(Zoxide::Failed),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

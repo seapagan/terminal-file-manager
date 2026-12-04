@@ -101,7 +101,9 @@ when you connect.
 
 Use Alt+s in an SSH pane to disconnect, connect to another host or check
 remote capabilities. TFM checks SFTP support and runs a fixed, read-only SSH
-probe after the first listing loads. If a server has too few SSH session slots,
+probe after the first listing loads. It looks for executables in the remote
+`PATH`, then `$HOME/.local/bin` and the Cargo bin directory
+(`${CARGO_HOME:-$HOME/.cargo}/bin`). If a server has too few SSH session slots,
 TFM keeps them available for browsing and reports the skipped checks as
 unavailable. Browsing works on SFTP-only servers. Advertised extensions and
 detected tools do not grant permission to modify remote files.

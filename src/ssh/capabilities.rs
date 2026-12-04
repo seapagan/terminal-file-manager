@@ -9,12 +9,14 @@ use tokio::sync::{oneshot, watch};
 
 use super::Session;
 pub(super) use capacity::Capacity;
+#[cfg(test)]
+pub(crate) use exec::Tools;
 pub(crate) use exec::{Exec, Zoxide};
 pub(crate) use protocol::Protocol;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Capabilities {
     pub sftp: Option<Result<Protocol, ()>>,
     pub exec: Option<Exec>,

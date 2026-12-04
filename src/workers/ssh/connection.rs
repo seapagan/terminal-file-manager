@@ -66,7 +66,7 @@ impl Connection {
         self.discovery
             .get()
             .map_or_else(Capabilities::default, |discovery| {
-                *discovery.result.borrow()
+                discovery.result.borrow().clone()
             })
     }
 

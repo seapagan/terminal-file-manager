@@ -24,7 +24,7 @@ impl ExecProbe {
         command: &[u8],
         connection: &mut server::Session,
     ) -> Result<(), russh::Error> {
-        assert!(command.starts_with(b"printf 'tfm-capabilities-v1\\n'"));
+        assert!(command.ends_with(b"printf 'tfm-end\\000'\n"));
         assert!(self.active.replace(id).is_none());
         if let Some(opened) = &self.opened {
             opened.send(id).unwrap();
@@ -56,9 +56,10 @@ impl ExecProbe {
     }
 }
 
-const SUPPORTED: &[u8] = b"welcome\ntfm-capabilities-v1\nzoxide-runs\ntrash-put\ngio\ntfm-end\n";
-const MISSING: &[u8] = b"tfm-capabilities-v1\nzoxide-missing\ntfm-end\n";
-const BROKEN: &[u8] = b"tfm-capabilities-v1\nzoxide-failed\ntfm-end\n";
+const SUPPORTED: &[u8] =
+    b"welcome\ntfm-capabilities-v2\0zoxide-runs\0/usr/bin/zoxide\0trash-put\0gio\0tfm-end\0";
+const MISSING: &[u8] = b"tfm-capabilities-v2\0zoxide-missing\0tfm-end\0";
+const BROKEN: &[u8] = b"tfm-capabilities-v2\0zoxide-failed\0tfm-end\0";
 
 fn subsystem(
     reply: Reply,
@@ -92,7 +93,7 @@ async fn observed(events: &mut UnboundedReceiver<ChannelId>) -> ChannelId {
 async fn reports_sftp_and_exec_evidence_on_the_authenticated_connection() {
     for (reply, expected) in [
         (Reply::Output(SUPPORTED), "zoxide: available"),
-        (Reply::Output(MISSING), "zoxide: unsupported"),
+        (Reply::Output(MISSING), "zoxide: not found"),
         (Reply::Output(BROKEN), "zoxide: unavailable"),
         (
             Reply::Output(b"This service allows sftp connections only.\n"),

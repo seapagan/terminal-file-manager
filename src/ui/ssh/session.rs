@@ -48,7 +48,7 @@ pub(super) fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
         Some(endpoint) => prose(&format!("Connected to {endpoint}"), Role::Value, width),
         None => prose("Connected over SSH", Role::Value, width),
     });
-    rows.extend(capabilities::rows(dialog.capabilities, width));
+    rows.extend(capabilities::rows(&dialog.capabilities, width));
     rows
 }
 

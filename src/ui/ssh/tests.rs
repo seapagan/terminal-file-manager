@@ -198,6 +198,38 @@ fn connection_details_render_three_sections_and_distinguish_evidence_in_colour_a
     }
 }
 
+#[test]
+fn connection_details_show_verified_zoxide_and_unverified_trash() {
+    use crate::ssh::capabilities::{Exec, Tools, Zoxide};
+    use colored_text::ColorLevel;
+    let mut dialog = Dialog::default();
+    dialog.session_menu = true;
+    dialog.capabilities.exec = Some(Exec::Checked(Tools {
+        zoxide: Zoxide::Runs(b"/bin/zoxide".as_slice().into()),
+        trash_put: true,
+        gio: false,
+    }));
+    let area = Rect::new(0, 0, 100, 24);
+    let layout = layout(&dialog, area);
+    for colors in [ColorLevel::Ansi16, ColorLevel::NoColor] {
+        let theme = Theme::new(colors);
+        let rows = connection_cells(&layout, area, &theme);
+        for (label, value, role) in [
+            ("zoxide", "available", Role::Status),
+            ("Trash", "candidate found, unverified", Role::Label),
+        ] {
+            let (text, styles) = rows.iter().find(|(text, _)| text.contains(label)).unwrap();
+            assert!(text.trim_end_matches([' ', '│']).ends_with(value));
+            let index = text[..text.find(value).unwrap()].chars().count();
+            let color = ratatui::style::Color::Reset;
+            assert_eq!(
+                styles[index].fg.unwrap_or(color),
+                theme.style(role).fg.unwrap_or(color)
+            );
+        }
+    }
+}
+
 fn connection_cells(
     layout: &Layout,
     area: Rect,
