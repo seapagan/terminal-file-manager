@@ -19,12 +19,3 @@ RUN case "$SERVER" in \
     *) exit 1 ;; \
     esac
 COPY openssh.sh asyncssh_server.py /usr/local/lib/tfm-ssh/
-
-ARG MANUAL=0
-RUN if [ "$MANUAL" = 1 ]; then \
-        apt-get update \
-        && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            libpam-oath=2.6.12-1 oathtool=2.6.12-1 \
-        && rm -rf /var/lib/apt/lists/*; \
-    fi
-COPY manual-server.sh /usr/local/lib/tfm-ssh/

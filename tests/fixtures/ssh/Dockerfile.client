@@ -1,4 +1,4 @@
-FROM rust:1.100.0-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS tools
+FROM rust:1.100.0-trixie AS tools
 RUN apt-get update && apt-get install -y --no-install-recommends jq openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
@@ -18,6 +18,15 @@ RUN --mount=type=cache,id=tfm-ssh-registry,target=/usr/local/cargo/registry,shar
     && install "$binary" /out/contract \
     && install "$CARGO_TARGET_DIR/debug/tfm" /out/tfm
 
-FROM tools
+FROM tools AS runtime
 COPY --from=build /out/ /opt/tfm-ssh/
 COPY tests/fixtures/ssh/client.sh tests/fixtures/ssh/layout.sh tests/fixtures/ssh/sftpgo.sh /opt/tfm-ssh/
+
+FROM runtime AS manual
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        openssh-server zsh libpam-oath oathtool qrencode \
+    && rm -rf /var/lib/apt/lists/*
+COPY tests/fixtures/ssh/manual-server.sh tests/fixtures/ssh/manual.zsh /opt/tfm-ssh/
+
+FROM runtime AS matrix

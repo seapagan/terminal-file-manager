@@ -2,36 +2,53 @@
 set -eu
 umask 077
 
-fixture=/run/tfm-mfa
-mkdir -p "$fixture" /run/sshd
-ssh-keygen -q -t ed25519 -N '' -f "$fixture/host"
-ssh-keygen -q -t ed25519 -N '' -f "$fixture/client"
-od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$fixture/password"
-od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$fixture/passphrase"
-ssh-keygen -q -t ed25519 -N "$(cat "$fixture/passphrase")" -f "$fixture/encrypted"
+fixture=$1
+seed=$2
+stored=/var/lib/tfm-ssh-totp/seed
+
+prepare_totp_seed() (
+    pending=$(mktemp "${stored}.XXXXXX")
+    trap 'rm -f "$pending"' 0
+    head -c 20 /dev/urandom > "$pending"
+    if [ "$1" = regenerate ]; then
+        mv -f "$pending" "$stored"
+    else
+        # Another fixture may have created the initial seed.
+        ln "$pending" "$stored" 2>/dev/null || test -f "$stored"
+    fi
+)
+
+if [ "$3" = regenerate ] || [ ! -f "$stored" ]; then
+    prepare_totp_seed "$3"
+fi
+cp "$stored" "$fixture/seed"
+if [ "$(wc -c < "$fixture/seed")" -ne 20 ]; then
+    echo 'Invalid manual fixture TOTP seed. Restart with --regenerate-totp.' >&2
+    exit 1
+fi
+base32 "$fixture/seed" > "$fixture/enroll"
+printf 'HOTP/T30/6 mfa - %s\n' "$(od -An -v -tx1 "$fixture/seed" | tr -d ' \n')" > "$fixture/users.oath"
+rm "$fixture/seed"
+
+mkdir -p /run/sshd
 for account in ordinary challenge mfa; do
     useradd --create-home --shell /bin/sh "$account"
-    printf '%s:%s\n' "$account" "$(cat "$fixture/password")" | chpasswd
+    printf '%s:%s\n' "$account" "$(cat "$seed/password")" | chpasswd
     mkdir -m 700 "/home/$account/.ssh"
-    cat "$fixture/client.pub" "$fixture/encrypted.pub" > "/home/$account/.ssh/authorized_keys"
+    cp "$seed/authorized_keys" "/home/$account/.ssh/authorized_keys"
     touch "/home/$account/$account-marker"
     chown -R "$account" "/home/$account"
 done
 
-head -c 20 /dev/urandom > "$fixture/seed"
-base32 "$fixture/seed" > "$fixture/enroll"
-printf 'HOTP/T30/6 mfa - %s\n' "$(od -An -v -tx1 "$fixture/seed" | tr -d ' \n')" > "$fixture/users.oath"
-rm "$fixture/seed"
-cat > /etc/pam.d/sshd <<'PAM'
-auth [success=1 default=ignore] pam_succeed_if.so user != mfa
-auth [success=done default=die] pam_oath.so usersfile=/run/tfm-mfa/users.oath window=1 digits=6
-auth required pam_unix.so
+# Keep password and standalone keyboard-interactive on Debian's SSH PAM stack.
+cat > /etc/pam.d/tfm-mfa <<PAM
+auth required pam_oath.so usersfile=$fixture/users.oath window=1 digits=6
 account required pam_unix.so
 session required pam_unix.so
 PAM
-cat > "$fixture/sshd_config" <<'SSH'
+cat > "$fixture/sshd_config" <<SSH
 Port 2022
-HostKey /run/tfm-mfa/host
+HostKey $seed/host
 UsePAM yes
 PubkeyAuthentication yes
 PasswordAuthentication yes
@@ -45,6 +62,7 @@ Match User ordinary
 Match User challenge
     AuthenticationMethods keyboard-interactive:pam
 Match User mfa
+    PAMServiceName tfm-mfa
     AuthenticationMethods publickey,keyboard-interactive:pam
 SSH
 exec /usr/sbin/sshd -D -e -f "$fixture/sshd_config"

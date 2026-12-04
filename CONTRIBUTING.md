@@ -256,8 +256,8 @@ tests/fixtures/ssh/run.sh full
 tests/fixtures/ssh/run.sh debian
 ```
 
-On Windows, start Docker Desktop in Linux-container mode and run from the
-checkout in PowerShell.
+On Windows, use a Linux-container engine and run from the checkout in a
+Windows PowerShell terminal.
 
 ```powershell
 .\tests\fixtures\ssh\run.ps1 smoke
@@ -291,8 +291,11 @@ Run the applicable matrix on the candidate revision before committing.
 If both tiers apply, the full run covers smoke. If Docker is unavailable,
 explicitly report which matrix verification remains outstanding.
 
-For interactive authentication and real TOTP, use the
-[manual Docker fixture](tests/fixtures/ssh/README.md#manual-totp-fixture).
+For interactive SSH and TOTP, run `tests/fixtures/ssh/run.sh manual` or
+`.\tests\fixtures\ssh\run.ps1 manual`. The fixture supplies Zsh, OpenSSH,
+TOTP tools and TFM inside Docker. Pass the path to a native TFM executable
+as the next argument to test it against the same disposable server.
+[Manual fixture quick start and phone enrolment](tests/fixtures/ssh/README.md#manual-ssh-and-totp-fixture)
 
 ### Native client and server
 

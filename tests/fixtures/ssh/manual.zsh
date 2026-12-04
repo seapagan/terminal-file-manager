@@ -1,4 +1,4 @@
-PROMPT="%B%F{cyan}TFM fixture%f%b %F{yellow}:${TFM_MFA_PORT}%f %F{blue}%~%f %F{green}❯%f "
+PROMPT="%B%F{cyan}TFM fixture%f%b %F{yellow}:${TFM_MFA_PORT} (host :${TFM_MFA_HOST_PORT})%f %F{blue}%~%f %F{green}❯%f "
 HISTFILE=$ZDOTDIR/.zsh_history
 HISTSIZE=1000
 SAVEHIST=1000
@@ -30,47 +30,23 @@ sftp-mfa-key() {
 }
 sftp-mfa-agent() { _fixture_sftp -o PreferredAuthentications=publickey,keyboard-interactive mfa; }
 
-totp() { docker exec -i "$TFM_MFA_CONTAINER" oathtool --totp --base32 - < "$TFM_MFA_DIR/enroll"; }
-tfm() { command cargo run --locked --manifest-path "$TFM_MFA_MANIFEST" --bin tfm -- "$@"; }
+totp() { bash /opt/tfm-ssh/client.sh totp; }
+totp-qr() { bash /opt/tfm-ssh/client.sh totp-qr; }
+tfm() { /opt/tfm-ssh/tfm "$@"; }
 
 _fixture_default_key() (
     local key=$1
-    shift
+    local filename=$2
+    shift 2
     export HOME="$TFM_MFA_DIR/$key-home"
     mkdir -p "$HOME/.ssh" &&
-        cp "$TFM_MFA_DIR/.ssh/known_hosts" "$HOME/.ssh/" &&
-        cp "$TFM_MFA_DIR/$key" "$HOME/.ssh/id_ed25519" || return
+        cp "$ZDOTDIR/.ssh/known_hosts" "$HOME/.ssh/" &&
+        cp "$TFM_MFA_DIR/$key" "$HOME/.ssh/$filename" || return
     unset SSH_AUTH_SOCK SSH_AGENT_PID
     tfm "$@"
 )
-tfm-plain() { _fixture_default_key client "$@"; }
-tfm-encrypted() { _fixture_default_key encrypted "$@"; }
+tfm-plain() { _fixture_default_key client id_rsa "$@"; }
+tfm-encrypted() { _fixture_default_key encrypted id_ed25519 "$@"; }
 
-help() {
-    print -P '\n%B%F{cyan}TFM SSH/MFA fixture%f%b'
-    printf '  %s@127.0.0.1:%s\n' ordinary "$TFM_MFA_PORT" challenge "$TFM_MFA_PORT" mfa "$TFM_MFA_PORT"
-    printf '\n  Password          %s\n  Key passphrase    %s\n  TOTP seed         %s\n  Plain key         %s/client\n' \
-        "$(<"$TFM_MFA_DIR/password")" "$(<"$TFM_MFA_DIR/passphrase")" \
-        "$(<"$TFM_MFA_DIR/enroll")" "$TFM_MFA_DIR"
-    cat <<'COMMANDS'
-
-  sftp-key        Plain private key
-  sftp-encrypted  Encrypted private key
-  sftp-agent      Fixture SSH agent
-  sftp-password   Password
-  sftp-challenge  Keyboard-interactive
-  sftp-mfa-key    Key + TOTP
-  sftp-mfa-agent  Agent + TOTP
-
-  tfm             Launch TFM
-  tfm-plain       Test the plain default key with the agent disconnected
-  tfm-encrypted   Test the encrypted default key with the agent disconnected
-  totp            Print the current code
-
-  help            Show this summary
-  exit            Clean up the fixture
-
-COMMANDS
-}
-
+help() { bash /opt/tfm-ssh/client.sh manual-info "$TFM_MFA_HOST_PORT"; }
 help

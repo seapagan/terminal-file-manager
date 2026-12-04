@@ -2,29 +2,75 @@
 set -eu
 
 fixtures=$(CDPATH='' cd "$(dirname "$0")" && pwd)
-cd "$fixtures/../../.."
-if [ "$#" -gt 1 ]; then
-    echo "Usage: $0 [smoke|full|SERVER]" >&2
+selection=${1:-smoke}
+native=
+query=
+totp_mode=keep
+if [ "$#" -gt 0 ]; then shift; fi
+if [ "$selection" = manual ] && [ "$#" -eq 1 ]; then
+    case "$1" in
+        info|totp-qr) query=$1; shift ;;
+    esac
+fi
+if [ "$selection" = manual ] && [ "${1:-}" = --regenerate-totp ]; then
+    totp_mode=regenerate
+    shift
+fi
+if [ "$selection" = manual ] && [ "$#" -eq 1 ]; then
+    case "$1" in
+        /*) native=$1 ;;
+        *) native=$PWD/$1 ;;
+    esac
+    if [ ! -f "$native" ] || [ ! -x "$native" ]; then
+        echo "Native TFM executable not found: $native" >&2
+        exit 2
+    fi
+elif [ "$#" -gt 0 ]; then
+    echo "Usage: $0 [smoke|full|SERVER|manual [info|totp-qr|[--regenerate-totp] [TFM]]]" >&2
     exit 2
 fi
-selection=${1:-smoke}
-rows=$(awk -F, -v selection="$selection" 'NR > 1 && (selection == $1 || selection == "full" ||
-    (selection == "smoke" && $1 ~ /^(debian|asyncssh|sftpgo)$/)) { print }' "$fixtures/images.csv")
-if [ -z "$rows" ]; then
-    echo "Unknown SSH fixture: $selection (see images.csv)" >&2
-    exit 2
+cd "$fixtures/../../.."
+if [ "$selection" != manual ]; then
+    rows=$(awk -F, -v selection="$selection" 'NR > 1 && (selection == $1 || selection == "full" ||
+        (selection == "smoke" && $1 ~ /^(debian|asyncssh|sftpgo)$/)) { print }' "$fixtures/images.csv")
+    if [ -z "$rows" ]; then
+        echo "Unknown SSH fixture: $selection (see images.csv)" >&2
+        exit 2
+    fi
 fi
 
-if ! command -v docker >/dev/null || ! docker buildx version >/dev/null; then
-    echo "The SSH matrix requires Docker with BuildKit (buildx)." >&2
+if ! command -v docker >/dev/null; then
+    echo "The SSH fixtures require Docker." >&2
+    exit 2
+fi
+manual_label=org.tfm.fixture.ssh=manual
+if [ -n "$query" ]; then
+    names=$(docker ps --filter "label=$manual_label" --format '{{.Names}}')
+    if [ -z "$names" ]; then
+        echo "No manual SSH fixture is running." >&2
+        exit 1
+    fi
+    for name in $names; do
+        address=$(docker port "$name" 2022/tcp)
+        if [ "$query" = info ]; then
+            docker exec "$name" bash /opt/tfm-ssh/client.sh manual-info "${address##*:}"
+        else
+            printf 'TFM fixture on host port %s\n' "${address##*:}"
+            docker exec "$name" bash /opt/tfm-ssh/client.sh totp-qr
+        fi
+    done
+    exit
+fi
+if ! docker buildx version >/dev/null; then
+    echo "The SSH fixtures require Docker with BuildKit (buildx)." >&2
     exit 2
 fi
 if [ "$(docker info --format '{{.OSType}}')" != linux ]; then
-    echo "Start Docker with a Linux container engine before running the SSH matrix." >&2
+    echo "Start Docker with a Linux container engine before running the SSH fixtures." >&2
     exit 2
 fi
 
-# The host keeps only Docker image IDs. Credentials stay in the containers and fixture volume.
+# Native mode also stores a disposable client profile in this temporary directory.
 state=$(mktemp -d "${TMPDIR:-/tmp}/tfm-ssh-interop.XXXXXX")
 prefix=tfm-ssh-interop-${state##*.}
 client=$prefix-client
@@ -46,11 +92,45 @@ finish() {
     exit "$status"
 }
 trap finish 0
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-docker build --load --pull --iidfile "$state/client" -f "$fixtures/Dockerfile.client" .
+run_manual() {
+    network=$(docker network create "$prefix")
+    docker run -d --init --name "$server" --network "$network" -p 127.0.0.1::2022 \
+        --label "$manual_label" \
+        --mount type=volume,src=tfm-ssh-manual-totp,dst=/var/lib/tfm-ssh-totp,volume-nocopy \
+        "$client_image" bash /opt/tfm-ssh/client.sh manual-server "$totp_mode" >/dev/null
+    address=$(docker port "$server" 2022/tcp)
+    port=${address##*:}
+    if [ -z "$native" ]; then
+        docker exec -it "$server" bash /opt/tfm-ssh/client.sh manual-shell "$port"
+        return
+    fi
+    docker exec "$server" bash /opt/tfm-ssh/client.sh native-profile "$port"
+    profile=$state/native
+    mkdir -m 700 "$profile"
+    docker cp "$server:/tmp/tfm-ssh/native/." "$profile"
+    printf '\nOpenSSH aliases in TFM: ordinary, challenge, mfa\n'
+    printf 'Private keys: %s/client and %s/encrypted\n' "$profile" "$profile"
+    printf 'Run the fixture info subcommand in another terminal for a fresh code.\n'
+    (
+        cd "$profile"
+        unset SSH_AUTH_SOCK SSH_AGENT_PID
+        env HOME="$profile" XDG_CONFIG_HOME="$profile/config" \
+            XDG_DATA_HOME="$profile/data" XDG_CACHE_HOME="$profile/cache" "$native"
+    )
+}
+
+target=matrix
+if [ "$selection" = manual ]; then target=manual; fi
+docker build --load --pull --target "$target" --iidfile "$state/client" -f "$fixtures/Dockerfile.client" .
 client_image=$(cat "$state/client")
+if [ "$selection" = manual ]; then
+    run_manual
+    exit
+fi
 network=$(docker network create --internal "$prefix")
 volume=$(docker volume create "$prefix")
 docker run -d --init --name "$client" --network "$network" \

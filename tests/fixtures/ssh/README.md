@@ -13,55 +13,250 @@ The Debian row also starts a second OpenSSH listener. It requires a public
 key followed by a PAM keyboard-interactive response. The Linux client tests
 both a private key and the fixture agent against this listener.
 
-The CSV lists the server name, pinned base image and any required architecture.
-Both launchers rebuild the distribution and AsyncSSH images from pinned bases
-without cached install layers. SFTPGo uses its pinned upstream image.
-Distribution builds refresh their package indexes and install the current
-OpenSSH package from those repositories. Each row logs the installed daemon
-version. The Linux client keeps its Cargo caches.
+[images.csv](images.csv) lists the server tags and any required architecture.
+The runners pull the current images for those tags and rebuild each
+distribution server with its current repository packages. The Linux client
+reuses BuildKit Cargo caches and builds with `Cargo.lock`.
 
-## Manual TOTP fixture
+## Manual SSH and TOTP fixture
 
-With Zsh installed on Linux, macOS or WSL2, start Docker's Linux engine and
-run this from the checkout. The launcher opens a Zsh shell with its own home,
-known-hosts file and agent, and publishes a port on IPv4 loopback. Use Up and
-Down to recall commands, edit them before pressing Enter, and use Tab to
-complete paths. History is available until you exit the fixture shell.
+### 1. Start the fixture
 
-```sh
-tests/fixtures/ssh/manual.sh
-```
+Use a Docker Linux-container engine with BuildKit (`docker buildx`). Run
+the command for your host from the repository root. On Windows, use a
+PowerShell terminal. Docker supplies Zsh, OpenSSH, an isolated agent, the
+TOTP tools and the Linux TFM build.
 
-The prompt shows the fixture port and your current directory. Startup prints
-the three endpoints and the disposable password, key passphrase and TOTP
-enrolment seed. Run `help` to see them again.
+Run `docker info --format '{{.OSType}}'` and expect `linux`. Run
+`docker buildx version` and expect a version number.
+Exit other manual fixtures before starting so `info` reports only this run.
 
-| Command | Use |
+| Host | Start the fixture |
 | --- | --- |
-| `sftp-key` | OpenSSH private key login as `ordinary` |
-| `sftp-encrypted` | OpenSSH encrypted private key login as `ordinary` |
-| `sftp-agent` | OpenSSH fixture agent login as `ordinary` |
-| `sftp-password` | OpenSSH password login as `ordinary` |
-| `sftp-challenge` | OpenSSH keyboard-interactive login as `challenge` |
-| `sftp-mfa-key` | OpenSSH private key plus TOTP as `mfa` |
-| `sftp-mfa-agent` | OpenSSH fixture agent plus TOTP as `mfa` |
-| `totp` | Print the current code |
-| `tfm` | Launch TFM |
-| `tfm-plain` | Launch TFM with a plain default private key in a temporary home and the agent disconnected |
-| `tfm-encrypted` | Launch TFM with an encrypted default private key in a temporary home and the agent disconnected |
+| POSIX shell | `tests/fixtures/ssh/manual.sh` |
+| Windows (PowerShell) | `.\tests\fixtures\ssh\run.ps1 manual` |
 
-Use the SFTP commands to check the fixture first. Run `ls` to see the
-account’s marker file and `bye` to return to the fixture shell. For MFA,
-run `totp` before connecting, or enrol the Base32 seed as a SHA-1, six-digit,
-30-second entry in your authenticator. Wait for the next code before starting
-another MFA login.
+Wait for the coloured **TFM fixture** prompt. Run `help`. The summary
+lists **Password**, **Key passphrase**, **TOTP seed** and **Current TOTP**.
+Use `tfm-test` for both the manual fixture password and the private-key
+passphrase. Inside Docker, use port `2022`. For native TFM, use the
+**Native loopback port** or the provided OpenSSH aliases. The launcher
+preloads the disposable server's host key for both clients.
 
-In TFM, press Alt+s, enter a literal endpoint from `help` and choose
-Automatic. With `tfm-encrypted`, enter the displayed passphrase in the masked
-prompt. Use the `mfa` endpoint to test a key followed by TOTP. Open the same
-endpoint in the other pane to check that TFM reuses the live session. For an
-explicit private-key test, use the key path shown by `help`.
+To check the shell, press Up to recall `help`, then Down to clear the
+line. Type `totp-q`, press Tab to complete `totp-qr`, then press Enter.
+Expect the enrolment QR. Run `totp` and expect a six-digit code.
 
-Exit TFM, then type `exit` to remove the container, temporary agent and
-disposable files. Remove the fixture entry from your authenticator if you
-enrolled one.
+### 2. Enrol a phone authenticator
+
+1. Run `totp-qr` in the fixture shell, or use the matching host command
+   below while TFM is open. Enlarge the terminal if the code wraps or
+   scrolls out of view. In your authenticator, add an account by scanning
+   the QR code. Expect an entry for **TFM fixture** and the account `mfa`.
+
+   | Host | Show the enrolment QR for the running fixture |
+   | --- | --- |
+   | POSIX shell | `tests/fixtures/ssh/manual.sh totp-qr` |
+   | Windows (PowerShell) | `.\tests\fixtures\ssh\run.ps1 manual totp-qr` |
+
+2. For manual entry, run `help` and copy the **TOTP seed**. Add a setup
+   key named **TFM fixture**. Select time-based (TOTP), SHA-1, six digits
+   and 30 seconds if your app asks.
+3. Enable automatic date and time on the phone. Run `totp` near the
+   start of a 30-second window and compare the code
+   with the phone. They should match. Use a fresh code at each new MFA
+   prompt. After the server accepts a code, wait for the phone and
+   `totp` to show the next code before starting another MFA login in
+   the same fixture run.
+
+### Choose a TFM command
+
+`tfm`, `tfm-plain` and `tfm-encrypted` all launch the same production
+executable, `/opt/tfm-ssh/tfm`. Each gives TFM an isolated SSH environment.
+Use `tfm` for the general walkthrough. Use the other two specifically to
+test **Automatic** discovery of standard private-key files without an agent.
+
+| Command | Agent and default key | Expected with Automatic |
+| --- | --- | --- |
+| `tfm` | The isolated agent holds an unencrypted RSA key from `/tmp/tfm-ssh/client`. There are no default keys in `/tmp/tfm-ssh/local/.ssh`. | `ordinary` connects through the agent without a prompt. `challenge` prompts for `tfm-test`. `mfa` uses the agent and asks for a TOTP code. |
+| `tfm-plain` | Agent disabled. An unencrypted RSA key lives at `/tmp/tfm-ssh/client-home/.ssh/id_rsa`. | `ordinary` connects by discovering the default key, without a prompt. |
+| `tfm-encrypted` | Agent disabled. An encrypted Ed25519 key lives at `/tmp/tfm-ssh/encrypted-home/.ssh/id_ed25519`. | `ordinary` prompts for **Key passphrase**. Enter `tfm-test` to unlock the discovered default key. |
+
+### 3. Check TFM authentication modes
+
+Use a fresh TFM process for each row so every login establishes its own
+transport. From Zsh, type `tfm` and press Enter. In the active local pane,
+press Alt+s, type the endpoint into **SSH host**, then press Tab to focus
+**Authentication**. The row starts on **Automatic**. Apply the keys in the
+table. After the SSH pane shows its marker and the **SSH · … · Alt+s
+Manage** footer, press `q` to return to Zsh.
+
+| Endpoint | Keys from **Authentication** | Expected result |
+| --- | --- | --- |
+| `ordinary@127.0.0.1:2022` | Enter on **Automatic**. | `ordinary-marker` without a credential prompt. |
+| `ordinary@127.0.0.1:2022` | Right three times to **SSH agent**, then Enter. | `ordinary-marker` using the fixture agent. |
+| `ordinary@127.0.0.1:2022` | Right once to **Private key**, Tab, type `/tmp/tfm-ssh/client`, then Enter. | `ordinary-marker` without a passphrase. |
+| `ordinary@127.0.0.1:2022` | Right once to **Private key**, Tab, type `/tmp/tfm-ssh/encrypted`, Tab, type `tfm-test`, then Enter. | `ordinary-marker` after unlocking the key. |
+| `ordinary@127.0.0.1:2022` | Left once to **Password**, Tab, type `tfm-test`, then Enter. | `ordinary-marker` after password authentication. |
+| `challenge@127.0.0.1:2022` | Right twice to **Keyboard-interactive**, then Enter. | At **SSH authentication challenge**, enter `tfm-test` in **Answer** and press Enter. Expect `challenge-marker`. |
+| `challenge@127.0.0.1:2022` | Enter on **Automatic**. | TFM selects keyboard-interactive. Enter `tfm-test` at the challenge and press Enter. Expect `challenge-marker`. |
+
+Next, exercise discovery of standard private keys without an agent.
+
+1. Run `tfm-plain`. Press Alt+s, type `ordinary@127.0.0.1:2022` and
+   press Enter with **Automatic** selected. Expect `ordinary-marker`
+   without a prompt. Press `q`.
+2. Run `tfm-encrypted` and repeat. At **SSH authentication challenge**,
+   enter `tfm-test`, then press Enter. Expect
+   `ordinary-marker`. Press `q`.
+
+### 4. Check TFM MFA, external info and session reuse
+
+Open a second host terminal at the repository root. Use it for these
+read-only commands while TFM occupies the first terminal.
+
+| Host | Read the running fixture |
+| --- | --- |
+| POSIX shell | `tests/fixtures/ssh/manual.sh info` |
+| Windows (PowerShell) | `.\tests\fixtures\ssh\run.ps1 manual info` |
+
+1. Use a fresh code. In Zsh, run
+   `tfm`. Press Alt+s, type `mfa@127.0.0.1:2022`, press
+   Tab, Right once to **Private key**, Tab, type `/tmp/tfm-ssh/client`
+   and press Enter. Leave the **SSH authentication challenge** open at
+   the one-time password prompt.
+2. Run `info` using the command for your host in the second terminal.
+   Expect the same endpoints, credentials, command list and current TOTP as
+   `help`. Return to TFM, enter a fresh
+   **Current TOTP** from that terminal and press Enter. Expect
+   `mfa-marker`.
+3. Run `info` again from the second terminal. The same fixture should
+   respond while the SSH pane stays open. Return to TFM. If you see only
+   one pane, press Alt+p to open the second. Press Tab if needed to
+   focus the local pane, then press Alt+s. Type
+   `mfa@127.0.0.1:2022` and press Enter on **Automatic**. Expect
+   `mfa-marker` in both panes without a second MFA prompt.
+4. In the active SSH pane, press Alt+s. Press Shift+Tab once from
+   **Cancel** to **Disconnect**, then Enter. That pane should
+   return to its local directory. The other pane should still show
+   `mfa-marker`. Press Tab to focus it and press Backspace. Expect
+   the path to change from `/home/mfa` to `/home`. Press `q` to return
+   to Zsh.
+5. Wait for a new code. Run `tfm`. Press Alt+s, type
+   `mfa@127.0.0.1:2022`, press Tab, Right three times to **SSH agent**,
+   and press Enter. At the one-time password prompt, enter the new
+   code and press Enter. Expect `mfa-marker`. Press `q`.
+6. Wait for another new code. Run `tfm`, press Alt+s, type
+   `mfa@127.0.0.1:2022` and press Enter on **Automatic**. TFM uses the
+   fixture agent and prompts for a code on the new transport. Enter
+   it and press Enter. Expect `mfa-marker`, then press `q`.
+
+If Automatic fails before the code prompt, record the error and the
+preceding authentication steps. Use the
+[OpenSSH fixture checks](#8-openssh-fixture-validation) to check the server
+independently.
+
+### 5. Check seed persistence and regeneration
+
+1. At the Zsh prompt, run `help` and keep the current **TOTP seed**
+   available for comparison. Type
+   `exit` to stop the fixture. Run `info` from the other terminal.
+   Expect `No manual SSH fixture is running.` and exit status 1. Check
+   it immediately with `echo $?` on POSIX or `$LASTEXITCODE` in PowerShell.
+2. Start the fixture again with the command in [Start the fixture](#1-start-the-fixture).
+   The startup summary should show the same seed and `tfm-test` for the
+   password and passphrase. Each new run generates fresh SSH keys. Run
+   `tfm`, press Alt+s, type `mfa@127.0.0.1:2022` and press
+   Enter on **Automatic**. Enter the current code from the existing phone
+   entry and press Enter. Expect `mfa-marker`. Press `q`, then type `exit`.
+3. Start it with seed regeneration.
+
+   | Host | Replace the saved seed and start |
+   | --- | --- |
+   | POSIX shell | `tests/fixtures/ssh/manual.sh --regenerate-totp` |
+   | Windows (PowerShell) | `.\tests\fixtures\ssh\run.ps1 manual --regenerate-totp` |
+
+4. Expect a new **TOTP seed**. Run `totp-qr` to show the new enrolment
+   QR. Rename the existing phone entry if your app supports it, then scan
+   the QR into a second entry.
+   You can also use manual enrolment with the new seed and name it
+   **TFM fixture new**. Run `totp` and check that the new entry matches.
+   To check rejection, wait for a window in which the old and new phone
+   entries show different codes. Run `tfm`, press Alt+s, type
+   `mfa@127.0.0.1:2022` and press Enter on **Automatic**. Enter the old
+   entry's code at the challenge and press Enter. Expect a rejected
+   login and a local pane. If the dialogue stays open, press Esc.
+5. Press Alt+s, enter `mfa@127.0.0.1:2022` and press Enter on
+   **Automatic**. Enter a fresh code from the new phone entry and press
+   Enter. Expect `mfa-marker`. Press `q`, delete the old phone entry, then
+   type `exit` to stop the fixture.
+
+### 6. Use a native TFM build
+
+From the repository root, run `cargo build --locked` with your native Rust
+toolchain, or use an existing native build of this checkout. Use a Docker
+engine that publishes loopback ports to the same host. Pass the executable
+path to the launcher.
+
+| Host | Start native TFM against the fixture |
+| --- | --- |
+| POSIX shell | `tests/fixtures/ssh/manual.sh ./target/debug/tfm` |
+| Windows (PowerShell) | `.\tests\fixtures\ssh\run.ps1 manual .\target\debug\tfm.exe` |
+
+The launcher creates a temporary profile with the disposable keys, trusted
+host key and aliases `ordinary`, `challenge` and `mfa`. It prints the
+native key paths and disables the host agent for those aliases.
+
+1. In native TFM, press Alt+s, type `ordinary` and press Enter on
+   **Automatic**. Expect `ordinary-marker` using the configured private
+   key.
+2. Press Alt+s in the SSH pane. Press Tab once from **Cancel** to
+   **Connect to another host**, then Enter. Type `mfa` and press Enter
+   on **Automatic**. At the
+   one-time password prompt, run `info` in the other terminal and use
+   **Current TOTP**, or use the new phone entry. Press Enter and expect
+   `mfa-marker`.
+3. Press `q`. The launcher removes the temporary native profile and
+   stops the server. Run `info` again and expect status 1.
+
+### 7. Clean up
+
+Exit TFM with `q`. If you started it from the fixture's Zsh shell, also
+type `exit`. This removes the container, network and disposable
+credentials. The Docker volume `tfm-ssh-manual-totp` retains the seed
+across launches on the same Docker engine. The automated matrix uses
+its own disposable state.
+
+To discard the seed, exit the fixture and run
+`docker volume rm tfm-ssh-manual-totp` from the host, then delete the phone
+entry. The next manual launch creates a new seed.
+
+### 8. OpenSSH Fixture Validation
+
+Use these stock OpenSSH helpers to verify the disposable server and its
+authentication independently of TFM. Run them for fixture validation or
+troubleshooting. Use steps 3 and 4 for routine TFM acceptance testing.
+
+Start a fixture with the command in [Start the fixture](#1-start-the-fixture).
+Run these commands in order at its Zsh prompt. For each row,
+wait for `sftp>`, type `ls` and press Enter. Check the marker listed in
+the last column, then type `bye` and press Enter to return to Zsh.
+
+| Command | Answer at the prompt | Expected marker |
+| --- | --- | --- |
+| `sftp-key` | No prompt | `ordinary-marker` |
+| `sftp-encrypted` | `tfm-test` at the key passphrase prompt | `ordinary-marker` |
+| `sftp-agent` | No prompt | `ordinary-marker` |
+| `sftp-password` | `tfm-test` at the password prompt | `ordinary-marker` |
+| `sftp-challenge` | `tfm-test` at the server's keyboard-interactive prompt | `challenge-marker` |
+| `sftp-mfa-key` | A fresh six-digit code at the one-time password prompt | `mfa-marker` |
+| `sftp-mfa-agent` | The next six-digit code after the previous login | `mfa-marker` |
+
+These commands use the fixture's key files and agent. To generate an MFA
+answer without the phone, run `totp` from Zsh just before starting the
+helper. The `challenge` account uses Debian's standard SSH
+keyboard-interactive password prompt. The `mfa` account uses a separate
+OATH PAM service for its code.
+
+Type `exit` at the Zsh prompt when you finish. Follow [Clean up](#7-clean-up)
+if you want to discard the seed as well.
