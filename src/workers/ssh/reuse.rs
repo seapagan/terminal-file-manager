@@ -5,7 +5,7 @@ use russh::keys::HashAlg;
 
 use crate::ssh::{
     Authentication, agent_proves,
-    config::Direct,
+    config::Route,
     dialog::{Auth, secret_text},
     key_picker, read_private_key,
 };
@@ -13,13 +13,19 @@ use crate::ssh::{
 use super::{Candidates, Connection};
 
 pub(super) struct Reuse {
-    pub(super) host: Direct,
+    pub(super) route: Route,
+    pub(super) jump_auth: Vec<super::recovery::Authentication>,
     pub(super) authentication: super::recovery::Authentication,
     password: Option<(hmac::Key, hmac::Tag)>,
 }
 
 impl Reuse {
-    pub(super) fn new(host: Direct, home: &Path, auth: &Auth) -> Self {
+    pub(super) fn new(
+        route: Route,
+        home: &Path,
+        auth: &Auth,
+        jump_auth: Vec<super::recovery::Authentication>,
+    ) -> Self {
         let password = match auth {
             Auth::Password(password) => {
                 hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())
@@ -32,7 +38,8 @@ impl Reuse {
             _ => None,
         };
         Self {
-            host,
+            route,
+            jump_auth,
             password,
             authentication: super::recovery::Authentication::capture(home, auth),
         }
@@ -65,16 +72,14 @@ impl Reuse {
     }
 
     async fn agent_matches(&self, expected: russh::keys::ssh_key::Fingerprint) -> bool {
-        for path in self.host.identity_files() {
+        let host = &self.route.destination;
+        for path in host.identity_files() {
             if key_matches(path, None, expected).await {
                 return true;
             }
         }
-        let allowed = self
-            .host
-            .identities_only
-            .then_some(self.host.identity_files());
-        self.host.agent && agent_proves(expected, allowed).await
+        let allowed = host.identities_only.then_some(host.identity_files());
+        host.agent && agent_proves(expected, allowed).await
     }
 }
 
@@ -90,7 +95,7 @@ async fn key_matches(
 
 pub(super) async fn find(
     candidates: Candidates,
-    host: &Direct,
+    route: &Route,
     home: &Path,
     auth: &Auth,
 ) -> Option<Arc<Connection>> {
@@ -102,14 +107,11 @@ pub(super) async fn find(
         let Some(reuse) = connection
             .reuse
             .as_ref()
-            .filter(|reuse| reuse.host.compatible(host))
+            .filter(|reuse| reuse.route.compatible(route))
         else {
             continue;
         };
-        if host
-            .files
-            .trusts(&host.trust_name, connection.host_key())
-            .await
+        if trusts(route, &connection).await
             && reuse.matches(&connection, auth, home).await
             && !connection.is_closed()
         {
@@ -125,8 +127,26 @@ pub(super) async fn find(
     found
 }
 
+async fn trusts(route: &Route, connection: &Connection) -> bool {
+    let hosts = route.jumps.iter().chain([&route.destination]);
+    let sessions = connection.jumps().iter().chain([&**connection]);
+    for (host, session) in hosts.zip(sessions) {
+        if !host
+            .files
+            .trusts(&host.trust_name, session.host_key())
+            .await
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn same_identity(left: &Connection, right: &Connection) -> bool {
-    use Authentication::{Key, KeyMfa};
-    matches!((left.authentication(), right.authentication()), (Key(a), Key(b)) | (KeyMfa(a), KeyMfa(b)) if a == b)
-        && left.host_key().key_data() == right.host_key().key_data()
+    let route = left.jumps().iter().zip(right.jumps());
+    std::iter::once((&**left, &**right)).chain(route).all(|(left, right)| {
+        use Authentication::{Key, KeyMfa};
+        matches!((left.authentication(), right.authentication()), (Key(a), Key(b)) | (KeyMfa(a), KeyMfa(b)) if a == b)
+            && left.host_key().key_data() == right.host_key().key_data()
+    })
 }

@@ -74,9 +74,12 @@ to choose an ancestor from the full path. You can mark entries, inspect
 listing metadata and copy paths from the SSH pane.
 Type a configured alias on its own to use OpenSSH settings. TFM reads
 `~/.ssh/config` and the system SSH config, including matching `Include` files.
-A literal `user@host[:port]` uses the entered address. An alias resolves to
-its configured host, port and user. Both connect directly. For aliases, TFM
-uses configured identity files and the agent, and honours `HostKeyAlias`,
+A literal `user@host[:port]` connects directly. An alias uses its configured
+host, port, user and `ProxyJump` route. List up to eight jump hosts in order,
+using aliases or `[user@]host[:port]` entries separated by commas. TFM
+verifies and authenticates each host separately. Edit jump routes in
+OpenSSH configuration. TFM rejects executable `ProxyCommand` settings.
+TFM uses configured identity files and the agent, and honours `HostKeyAlias`,
 `UserKnownHostsFile` and `GlobalKnownHostsFile`. Select Private key to enter
 a passphrase for an encrypted key. TFM rejects settings that require
 unsupported routing, authentication or trust. For aliases, TFM honours
@@ -99,8 +102,8 @@ when you connect.
 Use Alt+s in an SSH pane to disconnect or connect to another host.
 Disconnecting returns that pane to its previous local directory.
 Both panes can share one SSH connection and browse independently when they
-use the same endpoint, compatible settings and credentials, and a matching
-`known_hosts` entry.
+use the same route, compatible settings and credentials, and matching
+`known_hosts` entries.
 The connection stays open until both panes disconnect or you quit TFM.
 Press Esc to cancel a connection attempt.
 

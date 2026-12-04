@@ -1,8 +1,10 @@
-//! Resolve direct connections from OpenSSH client configuration.
+//! Resolve SSH connections from OpenSSH client configuration.
 mod algorithms;
 mod draft;
 pub(crate) use draft::Draft;
 mod read;
+mod route;
+pub(crate) use route::Route;
 
 use super::{
     dialog::{Auth, Method},
@@ -17,6 +19,7 @@ use std::{
 #[derive(Clone)]
 pub(crate) struct Direct {
     pub endpoint: Endpoint,
+    pub jump: bool,
     pub trust_name: String,
     pub files: trust::Files,
     pub require_known: bool,
@@ -28,6 +31,14 @@ pub(crate) struct Direct {
 }
 
 impl Direct {
+    pub(crate) fn description(&self) -> String {
+        if self.jump {
+            format!("Jump host {}", self.endpoint)
+        } else {
+            self.endpoint.to_string()
+        }
+    }
+
     pub(crate) fn identity_files(&self) -> &[PathBuf] {
         self.identities.as_deref().unwrap_or_default()
     }
@@ -111,8 +122,20 @@ impl Config {
     }
 
     fn read_with(&self, host: Option<&str>, draft: bool) -> io::Result<read::Reader<'_>> {
+        self.read_routed(host, draft, false)
+    }
+
+    fn read_routed(
+        &self,
+        host: Option<&str>,
+        draft: bool,
+        routed: bool,
+    ) -> io::Result<read::Reader<'_>> {
         let mut reader = read::Reader::new(&self.home, host);
         reader.draft = draft;
+        if routed {
+            reader.options.route("proxyjump", "none")?;
+        }
         let user = self.home.join(".ssh");
         reader.file(&user.join("config"), &user)?;
         if let Some(system) = &self.system {
@@ -125,20 +148,17 @@ impl Config {
         Ok(self.read(None)?.aliases.into_iter().collect())
     }
 
-    pub(crate) fn resolve(&self, alias: &str, auth: &Auth) -> io::Result<Direct> {
-        let reader = self.read(Some(alias))?;
-        let opts = reader.options;
-        opts.check_auth(auth)?;
-        if !reader.aliases.contains(alias) {
-            return Err(invalid(
-                "Unknown OpenSSH host alias. Choose a configured host or enter user@host[:port]",
-            ));
-        }
-        let endpoint = self.endpoint(alias, &opts)?;
-        self.connection(alias, endpoint, opts)
+    fn endpoint(&self, alias: &str, opts: &read::Options) -> io::Result<Endpoint> {
+        self.endpoint_with(alias, opts, None, None)
     }
 
-    fn endpoint(&self, alias: &str, opts: &read::Options) -> io::Result<Endpoint> {
+    fn endpoint_with(
+        &self,
+        alias: &str,
+        opts: &read::Options,
+        user: Option<&str>,
+        port: Option<&str>,
+    ) -> io::Result<Endpoint> {
         let host = expand(
             opts.value("hostname").unwrap_or(alias),
             |token| match token {
@@ -155,8 +175,10 @@ impl Config {
         } else {
             host
         };
-        let user = opts.value("user").unwrap_or(&self.local_user);
-        let port = opts.value("port").unwrap_or("22");
+        let user = user
+            .or_else(|| opts.value("user"))
+            .unwrap_or(&self.local_user);
+        let port = port.or_else(|| opts.value("port")).unwrap_or("22");
         Endpoint::parse(&format!("{user}@{host}:{port}"))
             .ok_or_else(|| invalid("Invalid HostName, User or Port in SSH config"))
     }
@@ -182,6 +204,7 @@ impl Config {
         }
         Ok(Direct {
             endpoint,
+            jump: false,
             trust_name,
             identities: Some(identities),
             agent: opts.value("identityagent") != Some("none"),

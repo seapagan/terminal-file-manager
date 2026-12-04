@@ -12,6 +12,9 @@ use terminal_file_manager::ssh::{Credentials, Session};
 #[path = "../terminal_driver.rs"]
 pub(super) mod terminal_driver;
 
+#[path = "interop_jumps.rs"]
+pub(super) mod jumps;
+
 struct Fixture {
     root: PathBuf,
     host: String,
@@ -473,6 +476,7 @@ fn interop_terminal(mut command: CommandBuilder) -> (CommandBuilder, &'static [u
 
 pub(super) fn check_openssh_mfa() {
     let fixture = Fixture::from_env();
+    let mfa_key = load_public_key(fixture.root.join("fixture/jump-mfa.pub")).unwrap();
     let local = tempfile::tempdir().unwrap();
     let home = local.path();
     fs::create_dir(home.join(".ssh")).unwrap();
@@ -486,7 +490,7 @@ pub(super) fn check_openssh_mfa() {
     write_hashed_host(
         &home.join(".ssh/known_hosts"),
         &format!("[{}]:{}", fixture.host, fixture.port),
-        &fixture.host_key,
+        &mfa_key,
     );
     let endpoint = format!("{}@{}:{}", fixture.user, fixture.host, fixture.port);
     let password = fs::read_to_string(fixture.root.join("fixture/password")).unwrap();

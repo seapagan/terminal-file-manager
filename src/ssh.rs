@@ -31,6 +31,7 @@ use russh::{
             AgentIdentity,
             client::{AgentClient, AgentStream},
         },
+        ssh_key::Fingerprint,
     },
 };
 use tokio::time::timeout;
@@ -56,6 +57,7 @@ pub enum Credentials<'a> {
 /// An authenticated SSH session.
 pub struct Session {
     handle: client::Handle<PinnedHost>,
+    jumps: Vec<Session>,
     host_key: PublicKey,
     authentication: Option<Authentication>,
     ignore: Box<tokio::sync::Mutex<sftp::rules::Cache>>,
@@ -96,6 +98,7 @@ impl Session {
             port,
             PinnedHost::Pinned(trusted_key),
             &russh::Preferred::DEFAULT,
+            None,
         )
         .await?;
         session.login(user, credentials).await?;
@@ -107,16 +110,21 @@ impl Session {
         port: u16,
         check: PinnedHost,
         preferred: &russh::Preferred,
+        via: Option<&Self>,
     ) -> io::Result<Self> {
         let config = check.config(preferred.clone())?;
         let proof = match &check {
             PinnedHost::Pinned(key) => Ok(key.clone()),
             PinnedHost::Known(_, observation) => Err(observation.clone()),
         };
-        let handle = timeout(
-            CONNECT_TIMEOUT,
-            handshake::connect(config, (host, port), check),
-        )
+        let handle = timeout(CONNECT_TIMEOUT, async {
+            match via {
+                Some(parent) => {
+                    handshake::forward(config, (host, port), check, &parent.handle).await
+                }
+                None => handshake::connect(config, (host, port), check).await,
+            }
+        })
         .await
         .map_err(|_| timed_out("SSH connection timed out"))?
         .map_err(connection_error)?;
@@ -129,6 +137,7 @@ impl Session {
         };
         Ok(Self {
             handle,
+            jumps: Vec::new(),
             host_key,
             authentication: None,
             ignore: Default::default(),
@@ -158,15 +167,19 @@ impl Session {
         .map_err(|_| timed_out("SSH authentication timed out"))?
     }
 
-    pub(crate) async fn configured_agent_factor(
+    pub(crate) async fn agent_factor(
         &mut self,
         user: &str,
-        paths: &[std::path::PathBuf],
+        paths: Option<&[std::path::PathBuf]>,
+        expected: Option<Fingerprint>,
     ) -> io::Result<Factor> {
-        let allowed = identity_keys(paths).await?;
+        let allowed = match paths {
+            Some(paths) => Some(identity_keys(paths).await?),
+            None => None,
+        };
         timeout(
             CONNECT_TIMEOUT,
-            agent(&mut self.handle, user, Some(&allowed)),
+            agent(&mut self.handle, user, allowed.as_deref(), expected),
         )
         .await
         .map_err(|_| timed_out("SSH authentication timed out"))??
@@ -187,13 +200,39 @@ impl Session {
     ///
     /// # Errors
     /// Returns an error if disconnect cannot be sent or the transport fails to close.
-    pub async fn disconnect(self) -> io::Result<()> {
-        timeout(DISCONNECT_TIMEOUT, close(self.handle))
-            .await
-            .map_err(|_| timed_out("SSH disconnect timed out"))?
+    pub async fn disconnect(mut self) -> io::Result<()> {
+        let jumps = std::mem::take(&mut self.jumps);
+        // Leave time for the remaining transports even if an inner hop stalls.
+        let budget = if jumps.is_empty() {
+            DISCONNECT_TIMEOUT
+        } else {
+            Duration::from_secs(4) / (jumps.len() as u32 + 1)
+        };
+        let mut result = Ok(());
+        for session in std::iter::once(self).chain(jumps.into_iter().rev()) {
+            // Russh waits only for an answer during keyboard-interactive.
+            // Dropping the unauthenticated handle releases that wait.
+            if session.authentication.is_some() && !session.handle.is_closed() {
+                let closed = timeout(budget, close(session.handle, budget))
+                    .await
+                    .map_err(|_| timed_out("SSH disconnect timed out"))
+                    .and_then(|result| result);
+                result = result.and(closed);
+            }
+        }
+        result
     }
     pub(crate) fn is_closed(&self) -> bool {
-        self.handle.is_closed()
+        self.handle.is_closed() || self.jumps.iter().any(|hop| hop.handle.is_closed())
+    }
+
+    pub(crate) fn jumps(&self) -> &[Self] {
+        &self.jumps
+    }
+
+    pub(crate) fn with_jumps(mut self, jumps: Vec<Self>) -> Self {
+        self.jumps = jumps;
+        self
     }
 
     pub(crate) fn host_key(&self) -> &PublicKey {
@@ -315,7 +354,7 @@ async fn authenticate(
                     io::Error::other(format!("SSH password authentication failed: {e}"))
                 })?,
         ),
-        Credentials::Agent => agent(handle, user, None).await?,
+        Credentials::Agent => agent(handle, user, None, None).await?,
     };
     accepted.ok_or_else(rejected_credentials)
 }
@@ -353,6 +392,7 @@ async fn agent(
     handle: &mut client::Handle<PinnedHost>,
     user: &str,
     allowed: Option<&[PublicKey]>,
+    expected: Option<Fingerprint>,
 ) -> io::Result<Option<Factor>> {
     let mut agent = open_agent().await?;
     let identities = agent
@@ -360,7 +400,10 @@ async fn agent(
         .await
         .map_err(|e| io::Error::other(format!("Could not list SSH agent identities: {e}")))?;
     let keys = select_agent_keys(identities, allowed)?;
-    for key in keys {
+    for key in keys
+        .into_iter()
+        .filter(|key| expected.is_none_or(|expected| key.fingerprint(HashAlg::Sha256) == expected))
+    {
         let hash = if key.algorithm().is_rsa() {
             let Some(hash) = rsa_hash(handle).await? else {
                 continue;
@@ -471,10 +514,10 @@ async fn send_disconnect(handle: &client::Handle<PinnedHost>) -> io::Result<()> 
         .map_err(|e| io::Error::other(format!("Could not send SSH disconnect: {e}")))
 }
 
-async fn close(handle: client::Handle<PinnedHost>) -> io::Result<()> {
+async fn close(handle: client::Handle<PinnedHost>, budget: Duration) -> io::Result<()> {
     // A keepalive reply drains preceding channel traffic before russh exits its
     // read loop on DISCONNECT. Leave time for disconnect if the peer stalls.
-    let _ = timeout(DISCONNECT_TIMEOUT / 2, handle.send_ping()).await;
+    let _ = timeout(budget / 2, handle.send_ping()).await;
     send_disconnect(&handle).await?;
     match handle.await {
         // Russh reports Disconnect when its local disconnect loop has finished.

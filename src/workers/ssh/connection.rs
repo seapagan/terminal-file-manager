@@ -56,8 +56,5 @@ impl Drop for Connection {
 }
 
 pub(super) async fn retire(session: Session) -> io::Result<()> {
-    if session.is_closed() {
-        return Ok(());
-    }
     session.disconnect().await
 }

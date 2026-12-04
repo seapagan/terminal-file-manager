@@ -3,6 +3,8 @@
 pub(crate) mod hosts;
 #[path = "browser/interactive.rs"]
 pub(crate) mod interactive;
+#[path = "browser/jumps.rs"]
+pub(crate) mod jumps;
 #[path = "browser/pooling.rs"]
 pub(crate) mod pooling;
 #[path = "browser/recovery.rs"]

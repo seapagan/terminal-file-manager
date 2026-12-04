@@ -31,7 +31,7 @@ printf 'HOTP/T30/6 mfa - %s\n' "$(od -An -v -tx1 "$fixture/seed" | tr -d ' \n')"
 rm "$fixture/seed"
 
 mkdir -p /run/sshd
-for account in ordinary challenge mfa; do
+for account in ordinary challenge mfa gateway; do
     useradd --create-home --shell /bin/sh "$account"
     printf '%s:%s\n' "$account" "$(cat "$seed/password")" | chpasswd
     mkdir -m 700 "/home/$account/.ssh"
@@ -53,10 +53,16 @@ UsePAM yes
 PubkeyAuthentication yes
 PasswordAuthentication yes
 KbdInteractiveAuthentication yes
-AllowUsers ordinary challenge mfa
-DisableForwarding yes
+AllowUsers ordinary challenge mfa gateway
+AllowTcpForwarding no
+AllowAgentForwarding no
+X11Forwarding no
 ForceCommand internal-sftp -R
 Subsystem sftp internal-sftp
+Match User gateway
+    AuthenticationMethods password
+    AllowTcpForwarding local
+    PermitOpen 127.0.0.1:2023 127.0.0.1:2024
 Match User ordinary
     KbdInteractiveAuthentication no
 Match User challenge
@@ -65,4 +71,14 @@ Match User mfa
     PAMServiceName tfm-mfa
     AuthenticationMethods publickey,keyboard-interactive:pam
 SSH
+
+/usr/sbin/sshd -D -e -f /dev/null -p 2023 -h "$seed/jump-mfa" \
+    -o ListenAddress=127.0.0.1 -o 'UsePAM yes' -o PAMServiceName=tfm-mfa \
+    -o 'AuthenticationMethods publickey,keyboard-interactive:pam' -o 'KbdInteractiveAuthentication yes' \
+    -o 'AllowUsers mfa' -o 'AllowTcpForwarding local' -o 'PermitOpen 127.0.0.1:2024' \
+    -o 'AllowAgentForwarding no' -o 'ForceCommand internal-sftp -R' &
+/usr/sbin/sshd -D -e -f /dev/null -p 2024 -h "$seed/jump-target" \
+    -o ListenAddress=127.0.0.1 -o 'AuthenticationMethods publickey' \
+    -o 'AllowUsers ordinary' -o 'DisableForwarding yes' \
+    -o 'ForceCommand internal-sftp -R' -o 'Subsystem sftp internal-sftp' &
 exec /usr/sbin/sshd -D -e -f "$fixture/sshd_config"

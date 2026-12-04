@@ -4,7 +4,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use russh::{CryptoVec, keys::Error as KeyError};
+use russh::{
+    CryptoVec,
+    keys::{Error as KeyError, HashAlg, ssh_key::Fingerprint},
+};
 
 use crate::ssh::{
     Credentials, Factor, Session,
@@ -58,7 +61,7 @@ async fn agent_then_files(
 ) -> io::Result<(Factor, Auth)> {
     let user = &host.endpoint.user;
     let factor = if host.identities_only {
-        session.configured_agent_factor(user, paths).await
+        session.agent_factor(user, Some(paths), None).await
     } else {
         session.first_factor(user, Credentials::Agent).await
     };
@@ -77,7 +80,7 @@ async fn file_factors(
     mut last: Option<io::Error>,
 ) -> io::Result<(Factor, Auth)> {
     for path in paths {
-        match file_factor(session, host, path, exchange).await {
+        match file_factor(session, host, path, exchange, None).await {
             Ok(result) => return Ok(result),
             Err(error) if stop_search(session, &error) => return Err(error),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -93,11 +96,12 @@ async fn file_factors(
     }))
 }
 
-async fn file_factor(
+pub(super) async fn file_factor(
     session: &mut Session,
     host: &Direct,
     path: &Path,
     exchange: Option<&Exchange>,
+    expected: Option<Fingerprint>,
 ) -> io::Result<(Factor, Auth)> {
     let (key, passphrase) = match (read_private_key(path, None).await, exchange) {
         (Ok(key), _) => (key, CryptoVec::new()),
@@ -118,6 +122,11 @@ async fn file_factor(
         }
         (Err(error), _) => return Err(key_load_error(path, error)),
     };
+    if expected.is_some_and(|expected| key.public_key().fingerprint(HashAlg::Sha256) != expected) {
+        return Err(super::denied(
+            "SSH private key changed since the pane was connected",
+        ));
+    }
     let factor = session.key_factor(&host.endpoint.user, key).await?;
     Ok((factor, Auth::Key(path.to_owned(), passphrase)))
 }

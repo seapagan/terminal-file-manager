@@ -1,12 +1,13 @@
 mod keys;
-use keys::{automatic_keys, configured_keys, stop_search};
+use super::recovery::Authentication as Recipe;
+use keys::{automatic_keys, configured_keys, file_factor, stop_search};
 
 use crate::ssh::{
     Authentication, Credentials, Factor, Session, config,
     dialog::{Auth, Exchange, Method, Round, secret_text},
     key_picker,
 };
-use russh::{MethodKind, MethodSet, client::Prompt};
+use russh::{MethodKind, MethodSet, client::Prompt, keys::ssh_key::Fingerprint};
 use std::{io, path::Path};
 
 pub(super) async fn login(
@@ -21,6 +22,43 @@ pub(super) async fn login(
     }
     selected(session, host, home, auth, exchange).await?;
     Ok(None)
+}
+
+pub(super) async fn resume_jump(
+    session: &mut Session,
+    host: &config::Direct,
+    recipe: &Recipe,
+    identity: &Authentication,
+    exchange: Option<&Exchange>,
+) -> io::Result<()> {
+    let factor = match recipe {
+        Recipe::Password => {
+            let auth = password(host, prompts(exchange)?).await?;
+            return selected(session, host, Path::new(""), &auth, exchange).await;
+        }
+        Recipe::Interactive => {
+            return selected(session, host, Path::new(""), &Auth::Interactive, exchange).await;
+        }
+        Recipe::Key(path, _) => {
+            file_factor(session, host, path, exchange, Some(original_key(identity)))
+                .await?
+                .0
+        }
+        Recipe::Agent => {
+            let allowed = host.identities_only.then_some(host.identity_files());
+            session
+                .agent_factor(&host.endpoint.user, allowed, Some(original_key(identity)))
+                .await?
+        }
+    };
+    finish_factor(session, host, factor, exchange).await
+}
+
+fn original_key(identity: &Authentication) -> Fingerprint {
+    match identity {
+        Authentication::Key(key) | Authentication::KeyMfa(key) => *key,
+        _ => unreachable!("SSH key recovery recipe requires a key identity"),
+    }
 }
 
 async fn automatic(
@@ -112,7 +150,7 @@ async fn ask_secret(
 ) -> io::Result<russh::CryptoVec> {
     let mut answers = Round::ask(
         exchange,
-        host.endpoint.to_string(),
+        host.description(),
         name.into(),
         String::new(),
         vec![Prompt {
@@ -133,11 +171,7 @@ async fn selected(
 ) -> io::Result<()> {
     if matches!(auth, Auth::Interactive) {
         return session
-            .interactive(
-                &host.endpoint,
-                Authentication::Interactive,
-                prompts(exchange)?,
-            )
+            .interactive(host, Authentication::Interactive, prompts(exchange)?)
             .await;
     }
     let factor = first_factor(session, host, home, auth).await?;
@@ -157,7 +191,7 @@ async fn finish_factor(
             ));
         }
         return session
-            .interactive(&host.endpoint, identity, prompts(exchange)?)
+            .interactive(host, identity, prompts(exchange)?)
             .await;
     }
     session.finish(factor.complete()?);

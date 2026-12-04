@@ -1,23 +1,22 @@
 //! Connect and fetch the first directory on the existing worker runtime.
 mod connection;
 mod login;
-use login::login;
 mod recovery;
 mod reuse;
+mod route;
 pub(super) use recovery::Lost;
 pub(crate) use recovery::RecoveryEvent;
 
 use super::{Arc, Pool};
 use crate::ssh::{
     DISCONNECT_TIMEOUT, Session, config,
-    dialog::{Auth, Challenge, Connect, Exchange, Offer, Target, wait},
+    dialog::{Auth, Connect, Exchange, Offer, Target},
     endpoint::Endpoint,
     key_picker, trust,
 };
 pub(crate) use connection::Connection;
 pub(super) use connection::{Retire, Retirements};
 use reuse::Reuse;
-use russh::keys::HashAlg;
 use russh_sftp::{client::fs::ReadDir, protocol::SftpString};
 use std::{io, path::PathBuf, sync::Weak};
 use tokio::{
@@ -321,75 +320,39 @@ async fn authenticate(
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    let endpoint = host.endpoint.clone();
+    let endpoint = host.destination.endpoint.clone();
     if let Some(session) = reuse::find(candidates, &host, &home, &auth).await {
         return Ok((session, endpoint));
     }
-    let mut session = verify(&host, &exchange).await.map_err(|e| e.to_string())?;
-    let effective = login(&mut session, &host, &home, &auth, Some(&exchange))
+    let connection = route::establish(host, &home, &auth, Some(&exchange), retirement, None)
         .await
         .map_err(|e| e.to_string())?;
-    Ok((
-        Connection::owned(
-            session,
-            retirement,
-            Some(Reuse::new(host, &home, effective.as_ref().unwrap_or(&auth))),
-        ),
-        endpoint,
-    ))
+    Ok((connection, endpoint))
 }
 
-fn resolve(request: Connect) -> io::Result<(config::Direct, PathBuf, Auth)> {
+fn resolve(request: Connect) -> io::Result<(config::Route, PathBuf, Auth)> {
     let home = key_picker::home()?;
-    let direct = match request.target {
-        Target::OpenSsh(alias) => config::Config::local(&home)?.resolve(&alias, &request.auth)?,
-        Target::Manual(endpoint) | Target::Managed(endpoint, _) => config::Direct {
-            trust_name: trust::identity(&endpoint.host, endpoint.port),
-            files: trust::Files::for_home(&home),
-            endpoint,
-            require_known: false,
-            identities: None,
-            agent: true,
-            identities_only: false,
-            auth_policy: config::AuthPolicy::default(),
-            preferred: russh::Preferred::DEFAULT,
+    let route = match request.target {
+        Target::OpenSsh(alias) => {
+            config::Config::local(&home)?.resolve_route(&alias, &request.auth)?
+        }
+        Target::Manual(endpoint) | Target::Managed(endpoint, _) => config::Route {
+            jumps: Vec::new(),
+            destination: config::Direct {
+                jump: false,
+                trust_name: trust::identity(&endpoint.host, endpoint.port),
+                files: trust::Files::for_home(&home),
+                endpoint,
+                require_known: false,
+                identities: None,
+                agent: true,
+                identities_only: false,
+                auth_policy: config::AuthPolicy::default(),
+                preferred: russh::Preferred::DEFAULT,
+            },
         },
     };
-    Ok((direct, home, request.auth))
-}
-
-async fn verify(direct: &config::Direct, exchange: &Exchange) -> io::Result<Session> {
-    match trust::negotiate(direct).await? {
-        trust::Verified::Known(session) => Ok(session),
-        trust::Verified::FirstUse(key) => confirm_trust(direct, key, exchange).await,
-    }
-}
-
-async fn confirm_trust(
-    direct: &config::Direct,
-    key: russh::keys::PublicKey,
-    exchange: &Exchange,
-) -> io::Result<Session> {
-    if direct.require_known {
-        return Err(io::Error::other(
-            "StrictHostKeyChecking requires a known SSH host key",
-        ));
-    }
-    let (reply, response) = oneshot::channel();
-    exchange
-        .send(Offer::Trust(
-            Challenge {
-                identity: direct.trust_name.clone(),
-                endpoint: direct.endpoint.to_string(),
-                algorithm: key.algorithm().to_string(),
-                fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
-            },
-            reply,
-        ))
-        .await
-        .map_err(|_| io::Error::other("SSH connection cancelled"))?;
-    let remember = wait(response).await?;
-    trust::confirmed(direct, key, remember).await
+    Ok((route, home, request.auth))
 }
 
 pub(super) async fn execute_sftp(
@@ -450,7 +413,7 @@ async fn read_sftp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fs::IgnoreContext;
+    use crate::{fs::IgnoreContext, ssh::dialog::Challenge};
 
     fn queue_challenge(pool: &mut Pool, name: &str) {
         let (cancel, cancelled) = oneshot::channel();

@@ -250,11 +250,14 @@ pub(super) fn refusal(verdict: Verdict, identity: &str) -> io::Error {
 }
 
 pub(crate) enum Verified {
-    Known(super::Session),
+    Known(Box<super::Session>),
     FirstUse(PublicKey),
 }
 
-pub(crate) async fn negotiate(direct: &super::config::Direct) -> io::Result<Verified> {
+pub(crate) async fn negotiate(
+    direct: &super::config::Direct,
+    via: Option<&super::Session>,
+) -> io::Result<Verified> {
     let name = &direct.trust_name;
     let lookup = name.clone();
     let files = direct.files.clone();
@@ -268,10 +271,11 @@ pub(crate) async fn negotiate(direct: &super::config::Direct) -> io::Result<Veri
         direct.endpoint.port,
         check,
         &direct.preferred,
+        via,
     )
     .await
     {
-        Ok(session) => Ok(Verified::Known(session)),
+        Ok(session) => Ok(Verified::Known(Box::new(session))),
         Err(error) => match observation.get() {
             Some(super::HostObservation::FirstUse(key)) => Ok(Verified::FirstUse(key.clone())),
             Some(super::HostObservation::Refused(verdict)) => Err(refusal(*verdict, name)),
@@ -284,6 +288,7 @@ pub(crate) async fn confirmed(
     direct: &super::config::Direct,
     key: PublicKey,
     remember: bool,
+    via: Option<&super::Session>,
 ) -> io::Result<super::Session> {
     let files = direct.files.clone();
     let expected = key.clone();
@@ -297,6 +302,7 @@ pub(crate) async fn confirmed(
         direct.endpoint.port,
         super::PinnedHost::Pinned(key),
         &direct.preferred,
+        via,
     )
     .await
 }

@@ -210,13 +210,20 @@ impl Options {
         Ok(())
     }
 
-    fn route(&mut self, key: &str, raw: &str) -> io::Result<()> {
+    pub(super) fn route(&mut self, key: &str, raw: &str) -> io::Result<()> {
         if self.0.contains_key("route") {
             return Ok(());
         }
-        self.0.insert("route".into(), vec![raw.into()]);
+        self.0.insert("route".into(), vec![key.into()]);
         if raw.eq_ignore_ascii_case("none") {
             return Ok(());
+        }
+        if key == "proxyjump" {
+            let values = required_words(raw)?;
+            if values.len() == 1 && !values[0].eq_ignore_ascii_case("none") {
+                self.0.insert(key.into(), values);
+                return Ok(());
+            }
         }
         Err(invalid(&format!(
             "Unsupported SSH routing directive: {key}"

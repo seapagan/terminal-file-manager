@@ -12,13 +12,20 @@ chown -R tfm /home/tfm
 cp /fixture/host /tmp/tfm-host
 chmod 600 /tmp/tfm-host
 sshd -V
-# Debian's PAM stack supplies a real second factor for the separate MFA contract.
+# Debian's PAM stack supplies a second factor for the MFA and jump contracts.
 if [ "${1:-}" = debian ]; then
-    /usr/sbin/sshd -D -e -f /dev/null -p 2023 -h /tmp/tfm-host \
+    cp /fixture/jump-mfa /fixture/jump-entry /tmp/
+    chmod 600 /tmp/jump-mfa /tmp/jump-entry
+    /usr/sbin/sshd -D -e -f /dev/null -p 2023 -h /tmp/jump-mfa \
         -o 'UsePAM yes' -o 'KbdInteractiveAuthentication yes' -o 'PasswordAuthentication no' \
         -o 'AuthenticationMethods publickey,keyboard-interactive:pam' \
-        -o 'AllowUsers tfm' -o 'DisableForwarding yes' -o 'ForceCommand internal-sftp -R' \
+        -o 'AllowUsers tfm' -o 'AllowAgentForwarding no' -o 'AllowTcpForwarding local' \
+        -o 'PermitOpen 127.0.0.1:2022' -o 'ForceCommand internal-sftp -R' \
         -o 'Subsystem sftp internal-sftp' &
+    /usr/sbin/sshd -D -e -f /dev/null -p 2024 -h /tmp/jump-entry \
+        -o 'AuthenticationMethods password' -o 'PasswordAuthentication yes' \
+        -o 'AllowUsers tfm' -o 'AllowAgentForwarding no' -o 'AllowTcpForwarding local' \
+        -o 'PermitOpen 127.0.0.1:2023' -o 'ForceCommand internal-sftp -R' &
 fi
 # Use the distribution configuration and its crypto policy.
 exec /usr/sbin/sshd -D -e -p 2022 -h /tmp/tfm-host \

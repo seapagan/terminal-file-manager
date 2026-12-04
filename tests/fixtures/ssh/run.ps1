@@ -141,7 +141,7 @@ try {
         $nativeProfile = Join-Path $state 'native'
         [IO.Directory]::CreateDirectory($nativeProfile) | Out-Null
         Invoke-Docker cp "${server}:/tmp/tfm-ssh/native/." $nativeProfile
-        Write-Output 'OpenSSH aliases in TFM: ordinary, challenge, mfa'
+        Write-Output 'OpenSSH aliases in TFM: ordinary, challenge, mfa, jump-single, jump-multi'
         Write-Output "Private keys: $(Join-Path $nativeProfile 'client') and $(Join-Path $nativeProfile 'encrypted')"
         Write-Output 'Run the fixture info subcommand in another terminal for a fresh code.'
         $fixtureEnvironment = @{

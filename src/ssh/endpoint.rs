@@ -60,10 +60,13 @@ impl fmt::Display for Endpoint {
     }
 }
 
-fn split_address(address: &str) -> Option<(String, &str)> {
+pub(super) fn split_address(address: &str) -> Option<(String, &str)> {
     if let Some(bracketed) = address.strip_prefix('[') {
         let (host, suffix) = bracketed.split_once(']')?;
         host.parse::<Ipv6Addr>().ok()?;
+        if !suffix.is_empty() && !suffix.starts_with(':') {
+            return None;
+        }
         return Some((host.into(), suffix));
     }
     let boundary = address.find(':').unwrap_or(address.len());

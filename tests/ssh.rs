@@ -31,6 +31,7 @@ struct Server {
     client_key: PublicKey,
     sftp: sftp::Subsystem,
     challenge: Option<interactive::Login>,
+    forward: Option<u16>,
 }
 
 impl server::Handler for Server {
@@ -95,6 +96,28 @@ impl server::Handler for Server {
         Ok(())
     }
 
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: russh::Channel<server::Msg>,
+        host: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        let Some(target) = self.forward.filter(|target| u32::from(*target) == port) else {
+            return Ok(());
+        };
+        assert_eq!(host, "127.0.0.1");
+        let mut socket = tokio::net::TcpStream::connect((host, target)).await?;
+        reply.accept().await;
+        tokio::spawn(async move {
+            let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut socket).await;
+        });
+        Ok(())
+    }
+
     async fn subsystem_request(
         &mut self,
         channel: russh::ChannelId,
@@ -124,6 +147,12 @@ struct Peer {
     task: JoinHandle<Result<(), russh::Error>>,
 }
 
+struct PeerKeys {
+    host: u8,
+    client: u8,
+    forward: Option<u16>,
+}
+
 impl Peer {
     async fn start() -> Self {
         Self::start_with(sftp::Subsystem::default()).await
@@ -149,7 +178,26 @@ impl Peer {
         preferred: russh::Preferred,
         challenge_key_required: Option<bool>,
     ) -> Self {
-        let key = fixture_key(1);
+        Self::start_with_keys(
+            subsystems,
+            preferred,
+            challenge_key_required,
+            PeerKeys {
+                host: 1,
+                client: 2,
+                forward: None,
+            },
+        )
+        .await
+    }
+
+    async fn start_with_keys<const N: usize>(
+        subsystems: [sftp::Subsystem; N],
+        preferred: russh::Preferred,
+        challenge_key_required: Option<bool>,
+        keys: PeerKeys,
+    ) -> Self {
+        let key = fixture_key(keys.host);
         let host_key = key.public_key().clone();
         let config = Arc::new(server::Config {
             keys: vec![key],
@@ -168,9 +216,10 @@ impl Peer {
                 let (socket, _) = listener.accept().await.unwrap();
                 let handler = Server {
                     attempts: counter.clone(),
-                    client_key: fixture_key(2).public_key().clone(),
+                    client_key: fixture_key(keys.client).public_key().clone(),
                     sftp,
                     challenge: challenge_key_required.map(interactive::Login::new),
+                    forward: keys.forward,
                 };
                 connections.push(server::run_stream(config.clone(), socket, handler).await);
             }
@@ -373,6 +422,9 @@ mod agent {
         super::sftp::browser::interactive::agent_completes_mfa().await;
         super::sftp::browser::interactive::automatic_prefers_agent_over_encrypted_key().await;
         super::sftp::browser::recovery::agent_reauthenticates_after_transport_loss().await;
+        super::sftp::browser::jumps::credentials::agent_recovery_does_not_fall_back_to_a_private_key(
+            &mut agent,
+        ).await;
         let peer = Peer::start().await;
         let session = peer.connect(Credentials::Agent).await.unwrap();
         session.disconnect().await.unwrap();
@@ -415,4 +467,10 @@ mod proxy;
 #[ignore = "requires the Debian Docker fixture's OpenSSH PAM listener"]
 fn openssh_mfa() {
     interoperability::check_openssh_mfa();
+}
+
+#[test]
+#[ignore = "requires the independent OpenSSH jump hosts in the Debian Docker fixture"]
+fn openssh_proxyjump() {
+    interoperability::jumps::check_openssh_proxyjump();
 }

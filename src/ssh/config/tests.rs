@@ -30,7 +30,10 @@ fn includes_aliases_and_preserves_first_values_in_glob_order() {
         "Host LAB\n User first\n IdentityFile \"first key\" # comment\n",
     )
     .unwrap();
-    let direct = config.resolve("lab", &Auth::Agent).unwrap();
+    let direct = config
+        .resolve_route("lab", &Auth::Agent)
+        .unwrap()
+        .destination;
     assert_eq!(config.aliases().unwrap(), ["lab"]);
     assert_eq!(direct.endpoint.to_string(), "first@lab.example.org:2222");
     assert_eq!(
@@ -46,7 +49,7 @@ fn includes_aliases_and_preserves_first_values_in_glob_order() {
 #[test]
 fn rejects_active_routes_and_authentication_requirements() {
     for (value, message) in [
-        ("ProxyJump gateway", "proxyjump"),
+        ("ProxyJump \"none\"", "proxyjump"),
         ("ProxyCommand \"none\"", "proxycommand"),
         ("ProxyCommand echo ignored", "proxycommand"),
         ("StrictHostKeyChecking no", "stricthostkeychecking"),
@@ -70,7 +73,7 @@ fn rejects_active_routes_and_authentication_requirements() {
         ("Ciphers -aes*,,", "Empty SSH algorithm pattern"),
     ] {
         let (_root, config) = fixture(&format!("Host lab\n{value}\n"));
-        let error = config.resolve("lab", &Auth::Agent).err().unwrap();
+        let error = config.resolve_route("lab", &Auth::Agent).err().unwrap();
         assert!(error.to_string().contains(message), "{value}: {error}");
     }
 }
@@ -79,9 +82,12 @@ fn rejects_active_routes_and_authentication_requirements() {
 fn inactive_routing_and_lower_priority_routing_do_not_block_direct_hosts() {
     let (_root, config) =
         fixture("Host !lab *\nProxyJump unused\nHost lab\nProxyJump none\nProxyCommand ignored\n");
-    let direct = config.resolve("lab", &Auth::Agent).unwrap();
+    let direct = config
+        .resolve_route("lab", &Auth::Agent)
+        .unwrap()
+        .destination;
     assert_eq!(direct.endpoint.to_string(), "local@lab:22");
-    assert!(config.resolve("missing", &Auth::Agent).is_err());
+    assert!(config.resolve_route("missing", &Auth::Agent).is_err());
 }
 
 #[test]
@@ -95,7 +101,10 @@ fn resolves_literal_trust_identity_and_paths_for_nondefault_port() {
     let (root, config) = fixture(
         "Host lab\n Hostname ::1\n Port 2222\n HostKeyAlias lab-key\n UserKnownHostsFile ~/.ssh/%k-%p extra\n GlobalKnownHostsFile /global\n IdentityFile none\n IdentitiesOnly yes\n StrictHostKeyChecking yes\n HashKnownHosts yes\n",
     );
-    let direct = config.resolve("lab", &Auth::Agent).unwrap();
+    let direct = config
+        .resolve_route("lab", &Auth::Agent)
+        .unwrap()
+        .destination;
     assert_eq!(direct.endpoint.to_string(), "local@[::1]:2222");
     assert_eq!(direct.trust_name, "lab-key");
     assert!(direct.agent && direct.identities_only);
@@ -137,7 +146,14 @@ fn duplicates_supported_fields_and_reports_omitted_routing_and_trust() {
     ] {
         assert!(notice.contains(setting), "{setting}: {notice}");
     }
-    assert!(config.resolve("lab", &Auth::Agent).is_err());
+    assert_eq!(
+        config
+            .resolve_route("lab", &Auth::Agent)
+            .unwrap()
+            .jumps
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -145,7 +161,10 @@ fn retains_first_transport_preferences_across_matching_sections() {
     let (_root, config) = fixture(
         "# Client policy\nHost=lab\n MACs ^hmac-sha2-256\nMatch all\n MACs hmac-sha2-512\n StrictHostKeyChecking yes\n",
     );
-    let direct = config.resolve("lab", &Auth::Agent).unwrap();
+    let direct = config
+        .resolve_route("lab", &Auth::Agent)
+        .unwrap()
+        .destination;
     assert!(direct.require_known);
     assert_eq!(direct.preferred.mac[0], russh::mac::HMAC_SHA256);
     assert_eq!(
@@ -185,11 +204,65 @@ fn interactive_policy_honours_first_setting_and_preferred_methods() {
     let (_root, config) = fixture(
         "Host lab\n ChallengeResponseAuthentication no\n KbdInteractiveAuthentication yes\n",
     );
-    assert!(config.resolve("lab", &Auth::Agent).is_ok());
-    assert!(config.resolve("lab", &Auth::Interactive).is_err());
+    assert!(config.resolve_route("lab", &Auth::Agent).is_ok());
+    assert!(config.resolve_route("lab", &Auth::Interactive).is_err());
     let (_root, config) = fixture("Host lab\n PreferredAuthentications keyboard-interactive\n");
-    assert!(config.resolve("lab", &Auth::Agent).is_err());
-    assert!(config.resolve("lab", &Auth::Interactive).is_ok());
+    assert!(config.resolve_route("lab", &Auth::Agent).is_err());
+    assert!(config.resolve_route("lab", &Auth::Interactive).is_ok());
     let (_root, config) = fixture("Host lab\n KbdInteractiveAuthentication invalid\n");
-    assert!(config.resolve("lab", &Auth::Agent).is_err());
+    assert!(config.resolve_route("lab", &Auth::Agent).is_err());
+}
+
+#[test]
+fn resolves_jump_overrides_and_each_hosts_settings_in_route_order() {
+    let (root, config) = fixture(
+        "Host lab\n ProxyJump first,override@second:2022\n User destination\n\
+         Host first\n HostName gateway.example\n User gateway\n HostKeyAlias first-key\n\
+         Host second\n HostName middle.example\n User ignored\n Port 2200\n IdentityFile ~/.ssh/%r-%p\n",
+    );
+    let route = config.resolve_route("lab", &Auth::Automatic).unwrap();
+    assert_eq!(route.destination.endpoint.to_string(), "destination@lab:22");
+    assert_eq!(route.jumps.len(), 2);
+    assert_eq!(
+        route.jumps[0].endpoint.to_string(),
+        "gateway@gateway.example:22"
+    );
+    assert_eq!(route.jumps[0].trust_name, "first-key");
+    let second = &route.jumps[1];
+    assert_eq!(second.endpoint.to_string(), "override@middle.example:2022");
+    assert_eq!(
+        second.identity_files(),
+        [root.path().join(".ssh/override-2022")]
+    );
+}
+
+#[test]
+fn rejects_proxyjump_cycles_and_overlong_routes() {
+    for (settings, expected) in [
+        ("ProxyJump alias\nHost alias\n ProxyJump lab", "cycle"),
+        ("ProxyJump alias\nHost alias\n HostName lab", "cycle"),
+        ("ProxyJump a,b,c,d,e,f,g,h,i", "eight"),
+        ("ProxyJump first,,second", "hop"),
+    ] {
+        let (_root, config) = fixture(&format!("Host lab\n{settings}\n"));
+        let error = config.resolve_route("lab", &Auth::Automatic).err().unwrap();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn bracketed_ipv6_hops_reject_suffixes_except_valid_ports() {
+    for (hop, port) in [("[::1]", 22), ("other@[::1]:2022", 2022)] {
+        let (_root, config) = fixture(&format!("Host lab\nProxyJump {hop}\n"));
+        let route = config.resolve_route("lab", &Auth::Automatic).unwrap();
+        assert_eq!(route.jumps[0].endpoint.host, "::1");
+        assert_eq!(route.jumps[0].endpoint.port, port);
+    }
+    for hop in ["[::1]typo", "[::1]22", "[::1]:", "[::1]:0", "[::1]:65536"] {
+        let (_root, config) = fixture(&format!("Host lab\nProxyJump {hop}\n"));
+        assert!(
+            config.resolve_route("lab", &Auth::Automatic).is_err(),
+            "{hop}"
+        );
+    }
 }

@@ -29,6 +29,8 @@ sftp-mfa-key() {
         -i "$TFM_MFA_DIR/client" mfa
 }
 sftp-mfa-agent() { _fixture_sftp -o PreferredAuthentications=publickey,keyboard-interactive mfa; }
+sftp-jump-single() { _fixture_sftp jump-single; }
+sftp-jump-multi() { _fixture_sftp jump-multi; }
 
 totp() { bash /opt/tfm-ssh/client.sh totp; }
 totp-qr() { bash /opt/tfm-ssh/client.sh totp-qr; }

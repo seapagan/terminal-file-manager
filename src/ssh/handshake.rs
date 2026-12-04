@@ -4,6 +4,18 @@ use russh::client;
 use std::{net, sync::Arc};
 use tokio::net::TcpStream;
 
+pub(super) async fn forward(
+    config: client::Config,
+    (host, port): (&str, u16),
+    handler: PinnedHost,
+    parent: &client::Handle<PinnedHost>,
+) -> Result<client::Handle<PinnedHost>, russh::Error> {
+    let channel = parent
+        .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0)
+        .await?;
+    client::connect_stream(Arc::new(config), channel.into_stream(), handler).await
+}
+
 pub(super) async fn connect(
     config: client::Config,
     endpoint: (&str, u16),

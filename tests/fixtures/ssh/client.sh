@@ -15,6 +15,9 @@ prepare_keys() {
     printf '%s' "$passphrase" > "$root/passphrase"
     printf '%s' "$password" > "$seed/password"
     ssh-keygen -q -t ed25519 -C '' -N '' -f "$seed/host"
+    ssh-keygen -q -t ed25519 -C '' -N '' -f "$seed/jump-mfa"
+    ssh-keygen -q -t ed25519 -C '' -N '' -f "$seed/jump-entry"
+    ssh-keygen -q -t ed25519 -C '' -N '' -f "$seed/jump-target"
     ssh-keygen -q -t rsa -b 3072 -C '' -N '' -f "$root/client"
     ssh-keygen -q -t ed25519 -C '' -N "$passphrase" -f "$root/encrypted"
     ssh-keygen -q -t ed25519 -C '' -N '' -f "$root/wrong"
@@ -29,7 +32,7 @@ prepare() {
     cp /opt/tfm-ssh/{layout,sftpgo}.sh "$seed"
     printf '{"version":16,"users":[{"id":1,"status":1,"username":"tfm","password":"%s","home_dir":"/tmp/tfm-home","public_keys":["%s","%s"],"permissions":{"/":["list","download"]}}]}\n' \
         "$(cat "$seed/password")" "$(cat "$root/client.pub")" "$(cat "$root/encrypted.pub")" > "$seed/users.json"
-    chmod 644 "$seed"/{password,host,authorized_keys,users.json,layout.sh,sftpgo.sh}
+    chmod 644 "$seed"/{password,host,jump-mfa,jump-entry,authorized_keys,users.json,layout.sh,sftpgo.sh}
     ssh-agent -a "$SSH_AUTH_SOCK" >/dev/null
     ssh-add "$root/client" </dev/null
 }
@@ -61,8 +64,10 @@ run_contract() {
     timeout -k 5s 90s /opt/tfm-ssh/contract interoperability:: --ignored --test-threads=1
     if [[ "$1" == debian ]]; then
         wait_for_ssh 2023
+        wait_for_ssh 2024
         TFM_SSH_INTEROP_PORT=2023 \
             timeout -k 5s 30s /opt/tfm-ssh/contract --ignored --exact openssh_mfa
+        timeout -k 5s 45s /opt/tfm-ssh/contract --ignored --exact openssh_proxyjump
     fi
 }
 
@@ -84,6 +89,26 @@ known_host() {
     printf '[127.0.0.1]:%s %s\n' "$2" "$(cat "$seed/host.pub")" > "$1/.ssh/known_hosts"
 }
 
+manual_profile() {
+    local home=$1 port=$2 identity=$3 trust_file=$4
+    known_host "$home" "$port"
+    printf '[127.0.0.1]:2023 %s\n[127.0.0.1]:2024 %s\n' \
+        "$(cat "$seed/jump-mfa.pub")" "$(cat "$seed/jump-target.pub")" >> "$home/.ssh/known_hosts"
+    {
+        for account in ordinary challenge mfa; do
+            printf 'Host %s\n  User %s\n' "$account" "$account"
+        done
+        printf 'Host jump-single jump-multi\n  User ordinary\n  Port 2024\n'
+        printf 'Host jump-single\n  ProxyJump jump-entry\nHost jump-multi\n  ProxyJump jump-entry,jump-mfa\n'
+        printf 'Host jump-entry\n  User gateway\n  PreferredAuthentications password\n'
+        printf 'Host jump-mfa\n  User mfa\n  Port 2023\n'
+        printf 'Host *\n  HostName 127.0.0.1\n  Port %s\n' "$port"
+        printf '  IdentityFile "%s"\n  IdentitiesOnly yes\n' "$identity"
+        printf '  UserKnownHostsFile "%s"\n' "$trust_file"
+        printf '  GlobalKnownHostsFile none\n  StrictHostKeyChecking yes\n'
+    } > "$home/.ssh/config"
+}
+
 manual_info() {
     if [[ ! -s "$root/enroll" ]]; then
         echo 'The manual SSH fixture is still starting.' >&2
@@ -98,7 +123,7 @@ manual_info() {
     printf '  Use tfm-test for either the fixture password or the key passphrase.\n'
     cat <<'COMMANDS'
 
-  TFM testing commands in the fixture shell
+  TFM Launch Commands
   All three launch the same production executable with isolated SSH settings.
     tfm             Fixture agent with the plain RSA key /tmp/tfm-ssh/client.
                     No default keys in /tmp/tfm-ssh/local/.ssh. Automatic
@@ -110,11 +135,26 @@ manual_info() {
     tfm-encrypted   No agent. Automatic discovers the encrypted Ed25519 key
                     at /tmp/tfm-ssh/encrypted-home/.ssh/id_ed25519 and
                     asks for the Key passphrase.
+
+  SSH Host Aliases
+  Enter these in TFM's SSH host field (Alt+s) when using tfm or a native build.
+    ordinary        Key or password. Automatic uses the fixture agent.
+    challenge       Standalone keyboard-interactive password.
+    mfa             Key or agent followed by a fresh TOTP.
+    jump-single     Password at jump-entry, then key at the destination.
+    jump-multi      Password at jump-entry, key and TOTP at jump-mfa,
+                    then key at the destination.
+    jump-entry      First gateway. Password authentication.
+    jump-mfa        Second gateway. Key or agent followed by a TOTP.
+                    Docker loopback only. It forwards SSH and has no SFTP.
+
+  Fixture Utilities
     totp            Print the current code
     totp-qr         Show the authenticator enrolment QR code
     help            Show this summary
     exit            Clean up the fixture
-  From the host, use manual.sh totp-qr or run.ps1 manual totp-qr.
+  From the host, use manual.sh info or run.ps1 manual info for this summary,
+  or replace info with totp-qr to show the QR code.
 
   OpenSSH Fixture Validation
   These helpers use stock OpenSSH to check the server and its authentication
@@ -126,21 +166,17 @@ manual_info() {
     sftp-challenge  Keyboard-interactive
     sftp-mfa-key    Key + TOTP
     sftp-mfa-agent  Agent + TOTP
+    sftp-jump-single  Password gateway, then key authentication
+    sftp-jump-multi   Password gateway, key + TOTP gateway, then key authentication
 COMMANDS
 }
 
 manual_shell() {
     wait_for_ssh 2022 127.0.0.1
-    known_host "$HOME" 2022
-    {
-        for account in ordinary challenge mfa; do
-            printf 'Host %s\n  User %s\n' "$account" "$account"
-        done
-        printf 'Host *\n  HostName 127.0.0.1\n  Port 2022\n'
-        printf '  IdentityFile "%s/client.pub"\n  IdentitiesOnly yes\n' "$root"
-        printf '  UserKnownHostsFile "%s/.ssh/known_hosts"\n' "$HOME"
-        printf '  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking yes\n'
-    } > "$root/ssh_config"
+    wait_for_ssh 2023 127.0.0.1
+    wait_for_ssh 2024 127.0.0.1
+    manual_profile "$HOME" 2022 "$root/client.pub" "$HOME/.ssh/known_hosts"
+    cp "$HOME/.ssh/config" "$root/ssh_config"
     cp /opt/tfm-ssh/manual.zsh "$HOME/.zshrc"
     export TFM_MFA_DIR="$root" TFM_MFA_PORT=2022 TFM_MFA_HOST_PORT="$1" ZDOTDIR="$HOME"
     cd "$HOME"
@@ -149,14 +185,12 @@ manual_shell() {
 
 native_profile() {
     wait_for_ssh 2022 127.0.0.1
+    wait_for_ssh 2023 127.0.0.1
+    wait_for_ssh 2024 127.0.0.1
     local profile="$root/native"
-    known_host "$profile" "$1"
+    manual_profile "$profile" "$1" '%d/client' '%d/.ssh/known_hosts'
     cp "$root/client" "$root/encrypted" "$profile/"
-    for account in ordinary challenge mfa; do
-        printf 'Host %s\n  User %s\n' "$account" "$account"
-    done > "$profile/.ssh/config"
-    printf 'Host ordinary challenge mfa\n  HostName 127.0.0.1\n  Port %s\n' "$1" >> "$profile/.ssh/config"
-    printf '  IdentityAgent none\n  IdentitiesOnly yes\n  IdentityFile ~/client\n  UserKnownHostsFile ~/.ssh/known_hosts\n  GlobalKnownHostsFile none\n  StrictHostKeyChecking yes\n' >> "$profile/.ssh/config"
+    printf '  IdentityAgent none\n' >> "$profile/.ssh/config"
     manual_info "$1"
 }
 

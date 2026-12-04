@@ -9,9 +9,10 @@ directory listings, raw filenames, metadata, symlinks, errors and disconnection.
 The terminal driver enters and leaves a remote directory in the TFM pane.
 AsyncSSH omits optional metadata on one entry to test its absence.
 
-The Debian row also starts a second OpenSSH listener. It requires a public
-key followed by a PAM keyboard-interactive response. The Linux client tests
-both a private key and the fixture agent against this listener.
+The Debian row adds independent OpenSSH listeners for a password gateway
+and a public-key-plus-PAM gateway. The Linux client tests direct MFA using
+a key file and the fixture agent, then reaches the SFTP server through
+one and two jumps.
 
 [images.csv](images.csv) lists the server tags and any required architecture.
 The runners pull the current images for those tags and rebuild each
@@ -69,7 +70,7 @@ Expect the enrolment QR. Run `totp` and expect a six-digit code.
    `totp` to show the next code before starting another MFA login in
    the same fixture run.
 
-### Choose a TFM command
+### TFM Launch Commands
 
 `tfm`, `tfm-plain` and `tfm-encrypted` all launch the same production
 executable, `/opt/tfm-ssh/tfm`. Each gives TFM an isolated SSH environment.
@@ -79,8 +80,30 @@ test **Automatic** discovery of standard private-key files without an agent.
 | Command | Agent and default key | Expected with Automatic |
 | --- | --- | --- |
 | `tfm` | The isolated agent holds an unencrypted RSA key from `/tmp/tfm-ssh/client`. There are no default keys in `/tmp/tfm-ssh/local/.ssh`. | `ordinary` connects through the agent without a prompt. `challenge` prompts for `tfm-test`. `mfa` uses the agent and asks for a TOTP code. |
-| `tfm-plain` | Agent disabled. An unencrypted RSA key lives at `/tmp/tfm-ssh/client-home/.ssh/id_rsa`. | `ordinary` connects by discovering the default key, without a prompt. |
-| `tfm-encrypted` | Agent disabled. An encrypted Ed25519 key lives at `/tmp/tfm-ssh/encrypted-home/.ssh/id_ed25519`. | `ordinary` prompts for **Key passphrase**. Enter `tfm-test` to unlock the discovered default key. |
+| `tfm-plain` | Agent disabled. An unencrypted RSA key lives at `/tmp/tfm-ssh/client-home/.ssh/id_rsa`. | `ordinary@127.0.0.1:2022` connects by discovering the default key, without a prompt. |
+| `tfm-encrypted` | Agent disabled. An encrypted Ed25519 key lives at `/tmp/tfm-ssh/encrypted-home/.ssh/id_ed25519`. | `ordinary@127.0.0.1:2022` prompts for **Key passphrase**. Enter `tfm-test` to unlock the discovered default key. |
+
+### SSH Host Aliases
+
+With `tfm` or a native build, press Alt+s and enter the alias in **SSH host**.
+
+| Alias | Authentication |
+| --- | --- |
+| `ordinary` | Key or password. Automatic uses the fixture agent inside Docker. |
+| `challenge` | Standalone keyboard-interactive password. |
+| `mfa` | Key or agent followed by a fresh TOTP. |
+| `jump-single` | Password at `jump-entry`, then key at the destination. |
+| `jump-multi` | Password at `jump-entry`, key and TOTP at `jump-mfa`, then key at the destination. |
+| `jump-entry` | First gateway. Password authentication. |
+| `jump-mfa` | Second gateway. Key or agent followed by a TOTP. Docker loopback only. It forwards SSH and has no SFTP. |
+
+### Fixture Utilities
+
+Use `totp` in Zsh for the current code, `totp-qr` for the enrolment QR
+code, `help` to redisplay the summary and `exit` to clean up the fixture.
+From another terminal, use `tests/fixtures/ssh/manual.sh info` or
+`.\tests\fixtures\ssh\run.ps1 manual info` for the same summary and current TOTP.
+Replace `info` with `totp-qr` to show the QR code.
 
 ### 3. Check TFM authentication modes
 
@@ -156,6 +179,31 @@ preceding authentication steps. Use the
 [OpenSSH fixture checks](#8-openssh-fixture-validation) to check the server
 independently.
 
+### Check ProxyJump
+
+1. Start `tfm` from the fixture shell. Press Alt+s, enter `jump-single` in
+   **SSH host**, leave **Authentication** on **Automatic** and press Enter.
+   Verify the password prompt identifies the `gateway` jump host. Enter
+   `tfm-test`. The SSH pane should show `ordinary-marker` from the destination.
+2. Press Alt+s, choose **Disconnect**, then connect to `jump-multi` with
+   **Automatic**. Enter `tfm-test` for the first jump. At the `mfa` jump host's
+   one-time password prompt, enter a fresh six-digit code from your phone or
+   the host-side `info` command. The destination should again show
+   `ordinary-marker`. The middle hop uses the fixture agent followed by TOTP.
+3. If only one pane is visible, press Alt+p. Press Tab if needed to focus the
+   local pane, then connect it to `jump-multi` with **Automatic**. It should
+   open without another password or TOTP. In the active pane, press Alt+s,
+   Shift+Tab and Enter to disconnect. Press Tab to focus the other pane,
+   then `r` to refresh it. Its remote listing should still work. Press `q`.
+4. Start TFM again and connect to `jump-multi`. Press Esc when the second
+   jump requests a code. The pane should stay local. Connect again to confirm
+   the new transport asks for fresh credentials.
+
+The same aliases work with the native launchers in step 6. Native testing uses
+the exported private key for public-key authentication. The gateway is
+published on the printed loopback port. The second jump and destination for
+these routes are reachable inside the fixture through SSH forwarding.
+
 ### 5. Check seed persistence and regeneration
 
 1. At the Zsh prompt, run `help` and keep the current **TOTP seed**
@@ -203,9 +251,9 @@ path to the launcher.
 | POSIX shell | `tests/fixtures/ssh/manual.sh ./target/debug/tfm` |
 | Windows (PowerShell) | `.\tests\fixtures\ssh\run.ps1 manual .\target\debug\tfm.exe` |
 
-The launcher creates a temporary profile with the disposable keys, trusted
-host key and aliases `ordinary`, `challenge` and `mfa`. It prints the
-native key paths and disables the host agent for those aliases.
+The launcher creates a temporary profile with the disposable keys, host keys
+and all fixture aliases. It prints the native key paths and disables the
+host agent for those aliases.
 
 1. In native TFM, press Alt+s, type `ordinary` and press Enter on
    **Automatic**. Expect `ordinary-marker` using the configured private
@@ -216,7 +264,10 @@ native key paths and disables the host agent for those aliases.
    one-time password prompt, run `info` in the other terminal and use
    **Current TOTP**, or use the new phone entry. Press Enter and expect
    `mfa-marker`.
-3. Press `q`. The launcher removes the temporary native profile and
+3. Press Alt+s, Tab and Enter again, then connect to `jump-multi` on
+   **Automatic**. Enter `tfm-test` for the first gateway and a fresh TOTP at
+   the next prompt. Expect `ordinary-marker`.
+4. Press `q`. The launcher removes the temporary native profile and
    stops the server. Run `info` again and expect status 1.
 
 ### 7. Clean up
@@ -251,6 +302,8 @@ the last column, then type `bye` and press Enter to return to Zsh.
 | `sftp-challenge` | `tfm-test` at the server's keyboard-interactive prompt | `challenge-marker` |
 | `sftp-mfa-key` | A fresh six-digit code at the one-time password prompt | `mfa-marker` |
 | `sftp-mfa-agent` | The next six-digit code after the previous login | `mfa-marker` |
+| `sftp-jump-single` | `tfm-test` at the gateway password prompt | `ordinary-marker` |
+| `sftp-jump-multi` | `tfm-test`, then a fresh six-digit code at the second jump | `ordinary-marker` |
 
 These commands use the fixture's key files and agent. To generate an MFA
 answer without the phone, run `totp` from Zsh just before starting the

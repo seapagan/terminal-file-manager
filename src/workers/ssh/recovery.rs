@@ -11,14 +11,14 @@ use std::{
 
 use crate::ssh::{
     dialog::{Auth, Dialog, Exchange, Field, Method},
-    key_picker, trust,
+    key_picker,
 };
 use tokio::{
     task::JoinHandle,
     time::{sleep, timeout},
 };
 
-use super::{Connection, Pool, Retire, Reuse, confirm_trust, login};
+use super::{Connection, Pool, Retire, route};
 
 type Attempt = JoinHandle<io::Result<Arc<Connection>>>;
 
@@ -41,6 +41,7 @@ pub(crate) enum RecoveryEvent {
     Stopped(Vec<usize>, String),
 }
 
+#[derive(Clone)]
 pub(super) enum Authentication {
     Agent,
     Key(PathBuf, bool),
@@ -152,13 +153,16 @@ impl Pool {
     }
 
     fn start_recovery(&self, old: Arc<Connection>) -> Option<Attempt> {
-        let auth = old.reuse.as_ref()?.authentication.unattended()?;
-        if matches!(
-            old.authentication(),
-            crate::ssh::Authentication::Interactive
-                | crate::ssh::Authentication::KeyMfa(_)
-                | crate::ssh::Authentication::PasswordMfa
-        ) {
+        let recipe = old.reuse.as_ref()?;
+        let auth = recipe.authentication.unattended()?;
+        if recipe
+            .jump_auth
+            .iter()
+            .any(|auth| auth.unattended().is_none())
+            || !std::iter::once(&**old)
+                .chain(old.jumps())
+                .all(can_reauthenticate)
+        {
             return None;
         }
         let retirement = self.retirement();
@@ -216,7 +220,7 @@ impl Pool {
         else {
             return false;
         };
-        dialog.endpoint = recipe.host.endpoint.to_string();
+        dialog.endpoint = recipe.route.destination.endpoint.to_string();
         dialog.session_menu = false;
         dialog.reconnect = true;
         recipe.authentication.prefill(dialog);
@@ -261,53 +265,23 @@ pub(super) async fn reconnect(
     retirement: Retire,
     manual: Option<&Exchange>,
 ) -> io::Result<Arc<Connection>> {
-    let host = &old
+    let route = &old
         .reuse
         .as_ref()
         .ok_or_else(|| io::Error::other("Reconnect using the SSH host form"))?
-        .host;
-    let mut session = trusted_session(host, old.host_key(), manual).await?;
-    login(&mut session, host, Path::new(""), auth, manual)
-        .await
-        .map_err(|error| reconnect_login_error(&session, error))?;
-    if session.authentication() != old.authentication() {
-        return Err(denied(
-            "SSH authentication identity changed since the pane was connected",
-        ));
-    }
-    Ok(Connection::owned(
-        session,
+        .route;
+    route::establish(
+        route.clone(),
+        Path::new(""),
+        auth,
+        manual,
         retirement,
-        Some(Reuse::new(host.clone(), Path::new(""), auth)),
-    ))
+        Some(old),
+    )
+    .await
 }
 
-fn reconnect_login_error(session: &crate::ssh::Session, error: io::Error) -> io::Error {
-    if session.is_closed() || error.kind() == io::ErrorKind::TimedOut {
-        return error;
-    }
-    denied(format!("SSH reconnect authentication failed: {error}"))
-}
-
-async fn trusted_session(
-    host: &crate::ssh::config::Direct,
-    expected: &russh::keys::PublicKey,
-    manual: Option<&Exchange>,
-) -> io::Result<crate::ssh::Session> {
-    match trust::negotiate(host).await? {
-        trust::Verified::Known(session) if session.host_key().key_data() == expected.key_data() => {
-            Ok(session)
-        }
-        trust::Verified::FirstUse(key) if key.key_data() == expected.key_data() => {
-            let exchange = manual.ok_or_else(|| {
-                denied("SSH host trust requires confirmation. Use Alt+s to reconnect.")
-            })?;
-            confirm_trust(host, key, exchange).await
-        }
-        _ => Err(denied("SSH host key changed since the pane was connected")),
-    }
-}
-
-fn denied(error: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, error.into())
+fn can_reauthenticate(session: &crate::ssh::Session) -> bool {
+    use crate::ssh::Authentication::{Key, Password};
+    matches!(session.authentication(), Key(_) | Password)
 }

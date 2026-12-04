@@ -12,7 +12,7 @@ use super::{
     dialog::{Exchange, Round, secret_text},
     rejected_credentials, timed_out,
 };
-use crate::ssh::endpoint::Endpoint;
+use crate::ssh::config::Direct;
 
 impl Session {
     pub(crate) async fn authentication_methods(&mut self, user: &str) -> io::Result<MethodSet> {
@@ -34,13 +34,13 @@ impl Session {
 
     pub(crate) async fn interactive(
         &mut self,
-        endpoint: &Endpoint,
+        host: &Direct,
         identity: Authentication,
         exchange: &Exchange,
     ) -> io::Result<()> {
         timeout(
             Duration::from_secs(300),
-            self.interactive_rounds(endpoint, exchange),
+            self.interactive_rounds(host, exchange),
         )
         .await
         .map_err(|_| timed_out("SSH interactive authentication timed out"))??;
@@ -48,14 +48,10 @@ impl Session {
         Ok(())
     }
 
-    async fn interactive_rounds(
-        &mut self,
-        endpoint: &Endpoint,
-        exchange: &Exchange,
-    ) -> io::Result<()> {
+    async fn interactive_rounds(&mut self, host: &Direct, exchange: &Exchange) -> io::Result<()> {
         let mut response = receive(
             self.handle
-                .authenticate_keyboard_interactive_start(&endpoint.user, None),
+                .authenticate_keyboard_interactive_start(&host.endpoint.user, None),
         )
         .await?;
         let mut rounds = 0;
@@ -75,7 +71,8 @@ impl Session {
                 return Err(challenge_limit());
             }
             rounds += 1;
-            let answers = answers(exchange, endpoint, name, instructions, prompts).await?;
+            let answers =
+                answers(exchange, host.description(), name, instructions, prompts).await?;
             response = receive(
                 self.handle
                     .authenticate_keyboard_interactive_respond(answers),
@@ -98,7 +95,7 @@ async fn receive(
 
 async fn answers(
     exchange: &Exchange,
-    endpoint: &Endpoint,
+    endpoint: String,
     name: String,
     instructions: String,
     prompts: Vec<russh::client::Prompt>,
@@ -115,7 +112,7 @@ async fn answers(
     if prompts.is_empty() && name.is_empty() && instructions.is_empty() {
         return Ok(Vec::new());
     }
-    let answers = Round::ask(exchange, endpoint.to_string(), name, instructions, prompts).await?;
+    let answers = Round::ask(exchange, endpoint, name, instructions, prompts).await?;
     Ok(answers
         .iter()
         .map(|answer| secret_text(answer).to_owned())
@@ -134,8 +131,8 @@ mod tests {
     #[tokio::test]
     async fn empty_challenge_needs_no_user_action() {
         let (send, mut offers) = mpsc::channel(1);
-        let endpoint = Endpoint::parse("fixture@host").unwrap();
-        let result = answers(&send, &endpoint, String::new(), String::new(), Vec::new())
+        let endpoint = "fixture@host".to_owned();
+        let result = answers(&send, endpoint, String::new(), String::new(), Vec::new())
             .await
             .unwrap();
         assert!(result.is_empty());
@@ -145,7 +142,7 @@ mod tests {
     #[tokio::test]
     async fn oversized_challenge_is_rejected_before_it_reaches_the_dialogue() {
         let (send, mut offers) = mpsc::channel(1);
-        let endpoint = Endpoint::parse("fixture@host").unwrap();
+        let endpoint = "fixture@host".to_owned();
         let prompts = || {
             (0..9)
                 .map(|_| russh::client::Prompt {
@@ -155,7 +152,7 @@ mod tests {
                 .collect()
         };
         for (instructions, prompts) in [("".into(), prompts()), ("x".repeat(8193), Vec::new())] {
-            let error = answers(&send, &endpoint, "".into(), instructions, prompts)
+            let error = answers(&send, endpoint.clone(), "".into(), instructions, prompts)
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("exceeds supported limits"));

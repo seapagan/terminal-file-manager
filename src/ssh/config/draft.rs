@@ -18,6 +18,9 @@ impl Config {
         let endpoint = self.endpoint(alias, &reader.options)?;
         let opts = &reader.options;
         let mut omitted = reader.omitted;
+        if opts.value("proxyjump").is_some() {
+            omitted.insert("proxyjump".into());
+        }
         let trust_name = opts.value("hostkeyalias").map_or_else(
             || trust::identity(&endpoint.host, endpoint.port),
             str::to_owned,

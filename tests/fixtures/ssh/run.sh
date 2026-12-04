@@ -112,7 +112,7 @@ run_manual() {
     profile=$state/native
     mkdir -m 700 "$profile"
     docker cp "$server:/tmp/tfm-ssh/native/." "$profile"
-    printf '\nOpenSSH aliases in TFM: ordinary, challenge, mfa\n'
+    printf '\nOpenSSH aliases in TFM: ordinary, challenge, mfa, jump-single, jump-multi\n'
     printf 'Private keys: %s/client and %s/encrypted\n' "$profile" "$profile"
     printf 'Run the fixture info subcommand in another terminal for a fresh code.\n'
     (
