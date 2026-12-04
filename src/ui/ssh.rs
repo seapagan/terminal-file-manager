@@ -1,5 +1,6 @@
 //! SSH connection, private-key search and host confirmation share the modal shell.
 mod hosts;
+mod session;
 
 use super::{
     modal::{self, Row, actions::Action},
@@ -27,6 +28,7 @@ pub(crate) enum Intent {
     Connect,
     Another,
     Disconnect,
+    Recovery(bool),
     Cancel,
     Browse,
     Hosts,
@@ -164,15 +166,7 @@ fn action_group(dialog: &Dialog) -> (&'static str, Vec<Action<Intent>>, Option<u
         return ("Choose a private key", vec![cancel], None);
     }
     if dialog.session_menu {
-        return (
-            "SSH connection",
-            vec![
-                Action::custom("Connect to another host", Intent::Another, KeyCode::Enter),
-                Action::custom("Disconnect", Intent::Disconnect, KeyCode::Enter),
-                cancel,
-            ],
-            Some(dialog.choice),
-        );
+        return session::actions(dialog, cancel);
     }
     form_actions(dialog, cancel)
 }
@@ -206,10 +200,10 @@ fn form_actions(
     };
     connect.enabled = !dialog.connecting;
     let mut actions = vec![connect];
-    if !dialog.connecting && !editing {
+    if dialog.can_pick_host() {
         actions.push(Action::custom("F3 Hosts", Intent::Hosts, KeyCode::F(3)));
     }
-    if !dialog.connecting && matches!(dialog.method, Method::Key) {
+    if dialog.can_pick_key() {
         actions.push(Action::custom(
             "F4 Browse keys",
             Intent::Browse,
@@ -219,6 +213,8 @@ fn form_actions(
     actions.push(cancel);
     let title = if editing {
         "Manage SSH host"
+    } else if dialog.reconnect {
+        "Reconnect to SSH"
     } else if dialog.pane == 0 {
         "Connect to SSH · Left pane"
     } else {
@@ -261,11 +257,8 @@ fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
     if let Some(Management::Remove(entry)) = &dialog.management {
         return removal_rows(entry, width);
     }
-    if dialog.session_menu {
-        return match &dialog.connected {
-            Some(endpoint) => prose(&format!("Connected to {endpoint}"), Role::Value, width),
-            None => prose("Connected over SSH", Role::Value, width),
-        };
+    if dialog.session_menu || dialog.reconnect && !dialog.connecting {
+        return session::rows(dialog, width);
     }
     if dialog.connecting {
         return prose(

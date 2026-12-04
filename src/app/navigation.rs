@@ -23,7 +23,7 @@ impl App {
                 Some(self.request_listing(pane, path))
             }
             NavigationTarget::Sftp(path) if state.is_remote() => {
-                Some(self.request_remote_entry(pane, path))
+                self.request_remote_entry(pane, path)
             }
             _ => None,
         }

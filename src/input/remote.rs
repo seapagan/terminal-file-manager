@@ -10,14 +10,17 @@ pub(super) fn blocked(app: &App, action: Action) -> Option<&'static str> {
             Some("Transfers involving an SSH pane are unavailable")
         }
         SaveQuit if remote || opposite => Some("An SSH pane cannot be saved as a session"),
-        _ if remote => ssh_only(action),
+        _ if remote => ssh_only(app, action),
         _ => None,
     }
 }
 
-fn ssh_only(action: Action) -> Option<&'static str> {
+fn ssh_only(app: &App, action: Action) -> Option<&'static str> {
     use Action::*;
     match action {
+        Enter | Parent | Back | Forward | Refresh => app.panes[app.active]
+            .ssh_link()
+            .and_then(crate::app::Link::unavailable),
         Count => Some("Recursive totals are unavailable over SSH"),
         Mkdir | CreateFile | Trash | Delete | Rename | Attributes => {
             Some("SSH panes are read-only")

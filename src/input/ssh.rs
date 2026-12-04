@@ -1,7 +1,9 @@
 use super::{Action, Controller};
 use crate::{
     ssh::{
-        dialog::{Dialog, EditSource, Field, Host, Management, Method, Search, hosts},
+        dialog::{
+            Dialog, EditSource, Field, Host, Management, Method, Search, SessionAction, hosts,
+        },
         key_picker::Picker,
     },
     ui::{
@@ -23,6 +25,7 @@ pub(super) fn action(controller: &mut Controller, action: Action) -> bool {
     let mut dialog = Dialog::default();
     dialog.pane = pane;
     dialog.session_menu = controller.app.panes[pane].is_remote();
+    dialog.link = controller.app.panes[pane].ssh_link();
     dialog.connected = controller.app.panes[pane].ssh_endpoint().cloned();
     dialog.choice = 2;
     controller.app.ssh_dialog = Some(dialog);
@@ -49,12 +52,32 @@ fn apply(controller: &mut Controller, intent: Intent) {
         Intent::Hosts => controller.open_ssh_hosts(),
         Intent::Connect => submit(controller),
         Intent::Disconnect => disconnect(controller),
+        Intent::Recovery(start) => {
+            controller.ssh_session_action = Some(if start {
+                SessionAction::Reconnect
+            } else {
+                let pane = controller
+                    .app
+                    .ssh_dialog
+                    .as_ref()
+                    .expect("SSH dialogue")
+                    .pane;
+                SessionAction::CancelReconnect {
+                    pane,
+                    context: controller.app.panes[pane].context,
+                }
+            })
+        }
         other => apply_dialog(controller, other),
     }
 }
 
 fn disconnect(controller: &mut Controller) {
-    controller.ssh_release = controller.app.ssh_dialog.take().map(|dialog| dialog.pane);
+    controller.ssh_session_action = controller
+        .app
+        .ssh_dialog
+        .take()
+        .map(|dialog| SessionAction::Disconnect(dialog.pane));
 }
 
 fn apply_dialog(controller: &mut Controller, intent: Intent) {
@@ -302,8 +325,12 @@ fn form_key(
         KeyCode::Enter if key.kind == KeyEventKind::Press => {
             return activate_form(dialog, layout);
         }
-        KeyCode::F(3) if dialog.management.is_none() => return Some(Intent::Hosts),
-        KeyCode::F(4) if matches!(dialog.method, Method::Key) => return Some(Intent::Browse),
+        KeyCode::F(3) if dialog.can_pick_host() => {
+            return Some(Intent::Hosts);
+        }
+        KeyCode::F(4) if dialog.can_pick_key() => {
+            return Some(Intent::Browse);
+        }
         _ => form_navigation(dialog, key, layout),
     }
     None

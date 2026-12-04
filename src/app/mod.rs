@@ -13,7 +13,7 @@ mod request;
 pub use request::NavigationTarget;
 pub use request::{Request, RequestKind};
 mod remote;
-pub(crate) use remote::remote_entries;
+pub(crate) use remote::{Link, remote_entries};
 mod selection;
 mod status;
 use crate::fs::{Entry, Snapshot, Totals};

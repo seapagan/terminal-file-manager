@@ -21,10 +21,15 @@ pub(super) fn header_parts(
     let suffix = if pane.pending.is_some() || (pane.is_remote() && pane.listing) {
         " [loading]"
     } else {
-        ""
+        pane.ssh_link().map_or("", crate::app::Link::suffix)
     };
     if marker.len() + suffix.len() > usize::from(width) {
-        return (&marker[..usize::from(width).min(marker.len())], 0, "");
+        let available = usize::from(width);
+        if !suffix.is_empty() && suffix != " [loading]" {
+            let label = suffix.trim_start();
+            return ("", 0, &label[..available.min(label.len())]);
+        }
+        return (&marker[..available.min(marker.len())], 0, "");
     }
     (marker, width - (marker.len() + suffix.len()) as u16, suffix)
 }

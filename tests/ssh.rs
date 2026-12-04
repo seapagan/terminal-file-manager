@@ -332,6 +332,7 @@ mod agent {
         agent.add_identity(&fixture_key(2), &[]).await.unwrap();
         super::sftp::browser::hosts::restricted_agent_uses_only_the_configured_public_key().await;
         super::sftp::browser::pooling::shares_an_agent_login().await;
+        super::sftp::browser::recovery::agent_reauthenticates_after_transport_loss().await;
         let peer = Peer::start().await;
         let session = peer.connect(Credentials::Agent).await.unwrap();
         session.disconnect().await.unwrap();
@@ -367,3 +368,5 @@ mod agent {
 
 #[path = "ssh/interoperability.rs"]
 mod interoperability;
+#[path = "ssh/proxy.rs"]
+mod proxy;

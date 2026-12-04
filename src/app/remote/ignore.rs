@@ -15,7 +15,7 @@ impl App {
             return None;
         }
         let remote = state.remote.as_mut()?;
-        if !matches!(remote.ignore_load, Load::Pending) {
+        if remote.link != super::Link::Online || !matches!(remote.ignore_load, Load::Pending) {
             return None;
         }
         let entries: Arc<[_]> = state

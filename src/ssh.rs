@@ -234,6 +234,9 @@ impl PinnedHost {
     fn config(&self, preferred: russh::Preferred) -> io::Result<client::Config> {
         let mut config = client::Config {
             preferred,
+            keepalive_interval: Some(Duration::from_secs(5)),
+            keepalive_max: 2,
+            inactivity_timeout: Some(Duration::from_secs(20)),
             ..client::Config::default()
         };
         let preferred = config.preferred.key.to_mut();

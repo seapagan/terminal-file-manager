@@ -13,21 +13,29 @@ use crate::ssh::{
 use super::{Candidates, Connection};
 
 pub(super) struct Reuse {
-    host: Direct,
+    pub(super) host: Direct,
+    pub(super) authentication: super::recovery::Authentication,
     password: Option<(hmac::Key, hmac::Tag)>,
 }
 
 impl Reuse {
-    pub(super) fn new(host: Direct, auth: &Auth) -> Option<Self> {
+    pub(super) fn new(host: Direct, home: &Path, auth: &Auth) -> Self {
         let password = match auth {
             Auth::Password(password) => {
-                let key = hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new()).ok()?;
-                let tag = hmac::sign(&key, password);
-                Some((key, tag))
+                hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())
+                    .ok()
+                    .map(|key| {
+                        let tag = hmac::sign(&key, password);
+                        (key, tag)
+                    })
             }
             _ => None,
         };
-        Some(Self { host, password })
+        Self {
+            host,
+            password,
+            authentication: super::recovery::Authentication::capture(home, auth),
+        }
     }
 
     async fn matches(&self, connection: &Connection, auth: &Auth, home: &Path) -> bool {

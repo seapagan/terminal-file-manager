@@ -8,9 +8,12 @@ use russh_sftp::{client::fs::ReadDir, protocol::SftpString};
 use std::collections::HashSet;
 
 mod ignore;
+mod recovery;
+pub(crate) use recovery::Link;
 
 pub(super) struct Location {
     local: Box<Pane>,
+    link: Link,
     endpoint: Option<crate::ssh::endpoint::Endpoint>,
     identity: Option<crate::ssh::FilesystemIdentity>,
     relative_base: SftpString,
@@ -60,6 +63,7 @@ impl App {
             .map_or_else(|| Box::new(previous), |remote| remote.local);
         self.panes[id].remote = Some(Location {
             local,
+            link: Link::Online,
             endpoint: None,
             identity: None,
             relative_base: path.clone(),
@@ -132,7 +136,11 @@ impl App {
         };
     }
 
-    pub(crate) fn request_remote_entry(&mut self, pane: usize, path: SftpString) -> Request {
+    pub(crate) fn request_remote_entry(
+        &mut self,
+        pane: usize,
+        path: SftpString,
+    ) -> Option<Request> {
         self.request_remote(pane, path, None, None)
     }
 
@@ -141,12 +149,12 @@ impl App {
         pane: usize,
         path: SftpString,
         kind: EntryKind,
-    ) -> Request {
-        let mut request = self.request_remote_entry(pane, path.clone());
+    ) -> Option<Request> {
+        let mut request = self.request_remote_entry(pane, path.clone())?;
         if kind != EntryKind::Directory {
             request.kind = RequestKind::SftpActivate(path);
         }
-        request
+        Some(request)
     }
 
     pub(super) fn remote_parent(&mut self) -> Option<Request> {
@@ -165,7 +173,7 @@ impl App {
             cursor: Some(remote.path.clone()),
             scroll: saved.map_or(0, |visit| visit.scroll),
         };
-        Some(self.request_remote(pane, target, Some(restore), None))
+        self.request_remote(pane, target, Some(restore), None)
     }
 
     pub(super) fn remote_history(&mut self, forward: bool) -> Option<Request> {
@@ -177,7 +185,7 @@ impl App {
             remote.back.last()
         }?
         .clone();
-        Some(self.request_remote(pane, visit.path.clone(), Some(visit), Some(forward)))
+        self.request_remote(pane, visit.path.clone(), Some(visit), Some(forward))
     }
 
     pub(super) fn remote_refresh(&mut self, pane: usize) -> Option<Request> {
@@ -189,7 +197,7 @@ impl App {
         }
         remote.refresh_ignore = true;
         let path = remote.path.clone();
-        Some(self.request_remote_entry(pane, path))
+        self.request_remote_entry(pane, path)
     }
 
     fn request_remote(
@@ -198,7 +206,11 @@ impl App {
         path: SftpString,
         restore: Option<Visit>,
         forward: Option<bool>,
-    ) -> Request {
+    ) -> Option<Request> {
+        if let Some(message) = self.panes[pane].ssh_link().and_then(Link::unavailable) {
+            self.status = message.into();
+            return None;
+        }
         let state = &mut self.panes[pane];
         let remote = state.remote.as_mut().expect("remote pane");
         state.generation += 1;
@@ -209,12 +221,12 @@ impl App {
             restore,
             forward,
         });
-        Request {
+        Some(Request {
             pane,
             generation: state.generation,
             path: None,
             kind: RequestKind::SftpListing(path),
-        }
+        })
     }
 
     /// Install a result only if it still belongs to the pane's current request.
@@ -323,6 +335,7 @@ impl Pane {
     fn install_remote(&mut self, navigation: Navigation, entries: Vec<Entry>, keep_filter: bool) {
         let previous = self.cursor_index().unwrap_or(0);
         let remote = self.remote.as_mut().expect("remote pane");
+        remote.link = Link::Online;
         let navigating = remote.path != navigation.target;
         if navigating {
             self.context += 1;

@@ -1,11 +1,16 @@
 //! Connect and fetch the first directory on the existing worker runtime.
 mod connection;
+mod login;
+use login::login;
+mod recovery;
 mod reuse;
+pub(super) use recovery::Lost;
+pub(crate) use recovery::RecoveryEvent;
 
 use super::{Arc, Pool};
 use crate::ssh::{
-    Credentials, DISCONNECT_TIMEOUT, Session, config,
-    dialog::{Auth, Challenge, Connect, Target, secret_text},
+    DISCONNECT_TIMEOUT, Session, config,
+    dialog::{Auth, Challenge, Connect, Target},
     endpoint::Endpoint,
     key_picker, trust,
 };
@@ -25,7 +30,12 @@ pub(crate) struct Connected {
     pub recent: crate::ssh::history::Recent,
 }
 
-type ResultSlot = Option<Result<Connected, String>>;
+pub(crate) enum ConnectResult {
+    Opened(Connected),
+    Recovered(Arc<Connection>, Arc<Connection>),
+}
+
+type ResultSlot = Option<Result<ConnectResult, String>>;
 
 pub(super) struct Attempt {
     cancel: Option<oneshot::Sender<()>>,
@@ -35,7 +45,11 @@ pub(super) struct Attempt {
 }
 
 impl Pool {
-    pub(crate) fn connect_ssh(&mut self, request: Connect) {
+    pub(crate) fn connect_ssh(&mut self, request: Connect, reconnect: Option<usize>) {
+        let previous = reconnect.and_then(|pane| self.sftp[pane].clone());
+        if let Some(previous) = &previous {
+            self.stop_recovery(previous);
+        }
         self.cancel_ssh();
         let runtime = self.runtime.as_ref().expect("live runtime");
         let (cancel, cancelled) = oneshot::channel();
@@ -61,6 +75,7 @@ impl Pool {
             approval,
             candidates,
             retirement,
+            previous,
         ));
         self.ssh_attempt = Some(Attempt {
             cancel: Some(cancel),
@@ -196,7 +211,9 @@ impl Pool {
             .handle()
             .clone();
         move |path| {
-            let session = session.ok_or("SSH session is unavailable")?;
+            let session = session
+                .filter(|session| !session.is_closed())
+                .ok_or("SSH is disconnected. Use Alt+s to reconnect.")?;
             handle
                 .block_on(session.list_sftp(Some(path)))
                 .map(|_| ())
@@ -222,6 +239,7 @@ impl Pool {
 
     pub(crate) fn shutdown_ssh(&mut self) -> io::Result<()> {
         self.cancel_ssh();
+        self.ssh_recoveries.clear();
         for pane in 0..self.sftp.len() {
             self.release_ssh(pane);
         }
@@ -276,7 +294,17 @@ async fn open(
     approval: oneshot::Receiver<bool>,
     candidates: Candidates,
     retirement: Retire,
+    previous: Option<Arc<Connection>>,
 ) -> ResultSlot {
+    if let Some(previous) = previous {
+        return tokio::select! {
+            biased;
+            _ = &mut cancelled => None,
+            result = recovery::reconnect(&previous, &request.auth, retirement, Some((challenge, approval))) => {
+                Some(result.map(|next| ConnectResult::Recovered(previous, next)).map_err(|e| e.to_string()))
+            }
+        };
+    }
     let recent = request.target.recent();
     let (session, endpoint) = tokio::select! {
         biased;
@@ -287,13 +315,13 @@ async fn open(
         },
     };
     match session.initial_sftp(cancelled).await {
-        Ok((path, rows)) => Some(Ok(Connected {
+        Ok((path, rows)) => Some(Ok(ConnectResult::Opened(Connected {
             session,
             endpoint,
             path,
             rows,
             recent,
-        })),
+        }))),
         Err(error) if error.kind() == io::ErrorKind::Interrupted => None,
         Err(error) => Some(Err(error.to_string())),
     }
@@ -321,7 +349,7 @@ async fn authenticate(
         .await
         .map_err(|e| e.to_string())?;
     Ok((
-        Connection::owned(session, retirement, Reuse::new(host, &auth)),
+        Connection::owned(session, retirement, Some(Reuse::new(host, &home, &auth))),
         endpoint,
     ))
 }
@@ -344,93 +372,40 @@ fn resolve(request: Connect) -> io::Result<(config::Direct, PathBuf, Auth)> {
     Ok((direct, home, request.auth))
 }
 
-async fn login(
-    session: &mut Session,
-    host: &config::Direct,
-    home: &std::path::Path,
-    auth: &Auth,
-) -> io::Result<()> {
-    let user = &host.endpoint.user;
-    let identity;
-    let credentials = match auth {
-        Auth::Agent => return configured_keys(session, host).await,
-        Auth::Key(path, passphrase) => {
-            identity = key_picker::expand(path, home);
-            Credentials::PrivateKey {
-                path: &identity,
-                passphrase: (!passphrase.is_empty()).then(|| secret_text(passphrase)),
-            }
-        }
-        Auth::Password(password) => Credentials::Password(secret_text(password)),
-    };
-    session.login(user, credentials).await
-}
-
-async fn configured_keys(session: &mut Session, host: &config::Direct) -> io::Result<()> {
-    let mut last = None;
-    if host.agent && host.identities_only {
-        match session
-            .login_configured_agent(&host.endpoint.user, &host.identities)
-            .await
-        {
-            Ok(()) => return Ok(()),
-            Err(error) => last = Some(error),
-        }
-    }
-    for path in &host.identities {
-        let result = session
-            .login(
-                &host.endpoint.user,
-                Credentials::PrivateKey {
-                    path,
-                    passphrase: None,
-                },
-            )
-            .await;
-        match result {
-            Ok(()) => return Ok(()),
-            Err(error) => {
-                last.get_or_insert(error);
-            }
-        }
-    }
-    if host.agent && !host.identities_only {
-        return session.login(&host.endpoint.user, Credentials::Agent).await;
-    }
-    Err(last.unwrap_or_else(|| {
-        io::Error::other(
-            "SSH config disables the agent. Select a private key or another allowed method.",
-        )
-    }))
-}
-
 async fn verify(
     direct: &config::Direct,
     challenge: oneshot::Sender<Challenge>,
     approval: oneshot::Receiver<bool>,
 ) -> io::Result<Session> {
-    let endpoint = &direct.endpoint;
-    let name = &direct.trust_name;
     match trust::negotiate(direct).await? {
         trust::Verified::Known(session) => Ok(session),
-        trust::Verified::FirstUse(_) if direct.require_known => Err(io::Error::other(
-            "StrictHostKeyChecking requires a known SSH host key",
-        )),
-        trust::Verified::FirstUse(key) => {
-            challenge
-                .send(Challenge {
-                    identity: name.to_owned(),
-                    endpoint: endpoint.to_string(),
-                    algorithm: key.algorithm().to_string(),
-                    fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
-                })
-                .map_err(|_| io::Error::other("SSH connection cancelled"))?;
-            let remember = approval
-                .await
-                .map_err(|_| io::Error::other("SSH connection cancelled"))?;
-            trust::confirmed(direct, key, remember).await
-        }
+        trust::Verified::FirstUse(key) => confirm_trust(direct, key, challenge, approval).await,
     }
+}
+
+async fn confirm_trust(
+    direct: &config::Direct,
+    key: russh::keys::PublicKey,
+    challenge: oneshot::Sender<Challenge>,
+    approval: oneshot::Receiver<bool>,
+) -> io::Result<Session> {
+    if direct.require_known {
+        return Err(io::Error::other(
+            "StrictHostKeyChecking requires a known SSH host key",
+        ));
+    }
+    challenge
+        .send(Challenge {
+            identity: direct.trust_name.clone(),
+            endpoint: direct.endpoint.to_string(),
+            algorithm: key.algorithm().to_string(),
+            fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+        })
+        .map_err(|_| io::Error::other("SSH connection cancelled"))?;
+    let remember = approval
+        .await
+        .map_err(|_| io::Error::other("SSH connection cancelled"))?;
+    trust::confirmed(direct, key, remember).await
 }
 
 pub(super) async fn execute_sftp(

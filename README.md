@@ -94,6 +94,12 @@ use the same endpoint, compatible settings and credentials, and a matching
 The connection stays open until both panes disconnect or you quit TFM.
 Press Esc to cancel a connection attempt.
 
+If SSH drops, TFM keeps the last listing while it reconnects. Panes sharing
+one connection recover together and refresh their own directories. Use Alt+s
+to cancel a retry or reconnect by hand. If TFM needs a password or passphrase,
+enter it again in the reconnect dialogue. If a directory is gone, its last
+listing stays marked stale until you navigate to a directory you can read.
+
 ## Keyboard shortcuts
 
 Customise these default shortcuts in `config.toml`. The tables show uppercase

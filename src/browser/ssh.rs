@@ -1,4 +1,5 @@
 use super::{Controller, Pool};
+mod recovery;
 use crate::{
     notifications::Severity,
     ssh::{
@@ -8,7 +9,7 @@ use crate::{
 };
 
 pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
-    let changed = collect_disconnect(controller, pool);
+    let changed = collect_retired(controller, pool) | recovery::collect(controller, pool);
     let Some(dialog) = &mut controller.app.ssh_dialog else {
         pool.cancel_ssh();
         return changed;
@@ -21,7 +22,7 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
             | changed;
     }
     if let Some(request) = controller.ssh_request.take() {
-        pool.connect_ssh(request);
+        pool.connect_ssh(request, dialog.reconnect.then_some(dialog.pane));
     }
     if let Some(remember) = controller.ssh_approval.take() {
         pool.approve_ssh(remember);
@@ -37,16 +38,7 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
     changed
 }
 
-fn collect_disconnect(controller: &mut Controller, pool: &mut Pool) -> bool {
-    let mut changed = false;
-    if let Some(pane) = controller.ssh_release.take()
-        && let Some(request) = controller.app.leave_sftp(pane)
-    {
-        pool.release_ssh(pane);
-        pool.submit(request);
-        controller.app.status = "Returned to the local directory".into();
-        changed = true;
-    }
+fn collect_retired(controller: &mut Controller, pool: &mut Pool) -> bool {
     if let Some(Err(error)) = pool.retired_ssh() {
         controller.app.notify(
             Severity::Error,
@@ -55,9 +47,9 @@ fn collect_disconnect(controller: &mut Controller, pool: &mut Pool) -> bool {
                 crate::ui::clean(&error.to_string())
             ),
         );
-        changed = true;
+        return true;
     }
-    changed
+    false
 }
 
 fn collect_hosts(controller: &mut Controller, pool: &mut Pool) -> bool {
@@ -157,10 +149,16 @@ fn collect_picker(controller: &mut Controller, pool: &mut Pool) -> bool {
 fn complete(
     controller: &mut Controller,
     pool: &mut Pool,
-    result: Result<crate::workers::Connected, String>,
+    result: Result<crate::workers::ConnectResult, String>,
 ) -> bool {
     match result {
-        Ok(connected) => {
+        Ok(crate::workers::ConnectResult::Recovered(old, next)) => {
+            let panes = pool.restore_connection(&old, next);
+            recovery::restored(controller, pool, panes);
+            controller.app.ssh_dialog = None;
+            controller.app.context_help = None;
+        }
+        Ok(crate::workers::ConnectResult::Opened(connected)) => {
             let pane = controller
                 .app
                 .ssh_dialog

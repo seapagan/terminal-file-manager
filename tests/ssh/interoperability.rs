@@ -240,15 +240,9 @@ fn listing_metadata(entries: ReadDir) {
 #[ignore = "requires an independently provisioned server; use a tests/fixtures/ssh launcher"]
 fn browsing() {
     let fixture = Fixture::from_env();
-    // The Docker client is reused across rows. Give each server fresh host-trust state.
-    let browser_home = tempfile::tempdir_in(&fixture.root).unwrap();
+    let browser_home = browsing_home(&fixture);
     let home = browser_home.path();
-    fs::write(home.join("local-marker"), "").unwrap();
-    fs::create_dir(home.join("other")).unwrap();
-    fs::write(home.join("other/other-local"), "").unwrap();
     let ssh = home.join(".ssh");
-    fs::create_dir(&ssh).unwrap();
-    fs::copy(fixture.root.join("client"), ssh.join("fixture-identity")).unwrap();
     let endpoint = format!("{}@{}:{}", fixture.user, fixture.host, fixture.port);
     let form = format!("{endpoint}\t\x1b[C\t~/.ssh/fixture-identity\r");
     let steps = [
@@ -279,6 +273,55 @@ fn browsing() {
     let identity = format!("[{}]:{}", fixture.host, fixture.port);
     assert!(fs::read_to_string(&known).unwrap().contains(&identity));
     hashed_and_changed_browsing(&fixture, home, &known, &endpoint, &identity, &form);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires an independently provisioned server; use a tests/fixtures/ssh launcher"]
+async fn recovery() {
+    use crate::proxy::{Browser, Proxy, Route};
+
+    let fixture = Fixture::from_env();
+    let proxy = Proxy::start(fixture.host.clone(), fixture.port).await;
+    let browser_home = browsing_home(&fixture);
+    let home = browser_home.path();
+    write_hashed_host(
+        &home.join(".ssh/known_hosts"),
+        &format!("[127.0.0.1]:{}", proxy.port),
+        &fixture.host_key,
+    );
+    let endpoint = format!("{}@127.0.0.1:{}", fixture.user, proxy.port);
+    let form = format!("{endpoint}\t\x1b[C\t~/.ssh/fixture-identity\r");
+    let (command, restored) = interop_terminal(browsing_command(home));
+    let mut browser = Browser::new(command, restored);
+    browser.until(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", &form),
+        ("suite/", "\r"),
+        ("plain-file", "\t\x1bs"),
+        ("Authentication", &form),
+        ("suite/", ""),
+    ]);
+    assert_eq!(proxy.attempts(), 1);
+    proxy.change(Route::Relay);
+    browser.finish(&[
+        ("SSH connection restored", "\r"),
+        ("plain-file", "\x1b[B\r"),
+        ("child-marker", "q"),
+    ]);
+    assert_eq!(proxy.attempts(), 2);
+}
+
+fn browsing_home(fixture: &Fixture) -> tempfile::TempDir {
+    // The Docker client is reused across rows. Give each server fresh host-trust state.
+    let browser_home = tempfile::tempdir_in(&fixture.root).unwrap();
+    let home = browser_home.path();
+    fs::write(home.join("local-marker"), "").unwrap();
+    fs::create_dir(home.join("other")).unwrap();
+    fs::write(home.join("other/other-local"), "").unwrap();
+    let ssh = home.join(".ssh");
+    fs::create_dir(&ssh).unwrap();
+    fs::copy(fixture.root.join("client"), ssh.join("fixture-identity")).unwrap();
+    browser_home
 }
 
 fn hashed_and_changed_browsing(
@@ -397,7 +440,19 @@ pub(super) fn browsing_command(home: &Path) -> CommandBuilder {
     command
 }
 
-fn drive_browsing(mut command: CommandBuilder, steps: &[(&str, &str)]) -> String {
+fn drive_browsing(command: CommandBuilder, steps: &[(&str, &str)]) -> String {
+    let (command, restoration) = interop_terminal(command);
+    let output = terminal_driver::drive_with_restoration(command, steps, false, restoration);
+    if cfg!(windows) {
+        println!(
+            "ConPTY forwarded CSI ?1049l: {}; native console read-back passed",
+            output.contains("\x1b[?1049l")
+        );
+    }
+    output
+}
+
+fn interop_terminal(mut command: CommandBuilder) -> (CommandBuilder, &'static [u8]) {
     if let Some(program) = env::var_os("TFM_SSH_INTEROP_CLIENT") {
         command.get_argv_mut()[0] = program;
     }
@@ -410,18 +465,8 @@ fn drive_browsing(mut command: CommandBuilder, steps: &[(&str, &str)]) -> String
         command
             .get_argv_mut()
             .splice(0..0, wrapper.get_argv().clone());
-        let output = terminal_driver::drive_with_restoration(
-            command,
-            steps,
-            false,
-            b"TFM-CONSOLE-RESTORATION-PASSED",
-        );
-        println!(
-            "ConPTY forwarded CSI ?1049l: {}; native console read-back passed",
-            output.contains("\x1b[?1049l")
-        );
-        output
+        (command, b"TFM-CONSOLE-RESTORATION-PASSED")
     } else {
-        terminal_driver::drive(command, steps, false)
+        (command, b"\x1b[?1049l")
     }
 }

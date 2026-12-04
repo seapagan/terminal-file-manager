@@ -1,6 +1,6 @@
 //! Bounded I/O lanes for listings, parent identity lookups, metadata and totals.
 mod ssh;
-pub(crate) use ssh::Connected;
+pub(crate) use ssh::{ConnectResult, RecoveryEvent};
 
 use crate::{
     app::{Request, RequestKind},
@@ -117,6 +117,7 @@ pub struct Pool {
     retirements: ssh::Retirements,
     retiring_ssh: tokio::task::JoinSet<io::Result<()>>,
     ssh_attempt: Option<ssh::Attempt>,
+    ssh_recoveries: Vec<ssh::Lost>,
     ssh_duplicate: Option<tokio::task::JoinHandle<io::Result<crate::ssh::config::Draft>>>,
     ssh_hosts: Option<tokio::task::JoinHandle<io::Result<Vec<String>>>>,
     ssh_keys: Option<tokio::task::JoinHandle<io::Result<Vec<PathBuf>>>>,
@@ -152,6 +153,7 @@ impl Pool {
             retirements,
             retiring_ssh: tokio::task::JoinSet::new(),
             ssh_attempt: None,
+            ssh_recoveries: Vec::new(),
             ssh_duplicate: None,
             ssh_hosts: None,
             ssh_keys: None,

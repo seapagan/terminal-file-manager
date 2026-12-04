@@ -45,7 +45,7 @@ impl Controller {
             let request = self
                 .app
                 .request_remote_activation(id, remote.path.clone(), entry.kind);
-            return vec![request];
+            return request.into_iter().collect();
         }
         if !entry.enterable || entry.remote.is_some() {
             self.app.status = "The file viewer is not available yet.".into();

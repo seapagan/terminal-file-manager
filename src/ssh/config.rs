@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone)]
 pub(crate) struct Direct {
     pub endpoint: Endpoint,
     pub trust_name: String,

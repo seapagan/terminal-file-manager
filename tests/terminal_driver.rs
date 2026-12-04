@@ -23,8 +23,7 @@ pub fn drive_with_restoration(
     restoration: &'static [u8],
 ) -> String {
     let mut transcript = Vec::new();
-    let result = Session::open(command).and_then(|mut session| {
-        session.restoration = restoration;
+    let result = Session::open_with_restoration(command, restoration).and_then(|mut session| {
         session.drive(steps, Instant::now() + TIMEOUT, &mut transcript, resize)
     });
     let text = String::from_utf8_lossy(&transcript).into_owned();
@@ -67,6 +66,13 @@ pub struct Session {
 
 impl Session {
     pub fn open(command: CommandBuilder) -> io::Result<Self> {
+        Self::open_with_restoration(command, LEAVE_ALTERNATE_SCREEN)
+    }
+
+    pub fn open_with_restoration(
+        command: CommandBuilder,
+        restoration: &'static [u8],
+    ) -> io::Result<Self> {
         let cols = screen::INITIAL_COLUMNS;
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -93,7 +99,7 @@ impl Session {
             _sender: sender.clone(),
             exited: false,
             cols,
-            restoration: LEAVE_ALTERNATE_SCREEN,
+            restoration,
         };
         session.reader = Some(thread::Builder::new().spawn(move || {
             read_output(reader, sender);

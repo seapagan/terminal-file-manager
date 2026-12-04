@@ -52,10 +52,19 @@ impl Method {
     }
 }
 
+pub(crate) enum SessionAction {
+    Disconnect(usize),
+    Reconnect,
+    CancelReconnect { pane: usize, context: u64 },
+}
+
 #[derive(Default)]
 pub(crate) struct Dialog {
     pub pane: usize,
     pub session_menu: bool,
+    pub link: Option<crate::app::Link>,
+    pub reconnect: bool,
+    pub reconnect_key: Option<PathBuf>,
     pub connected: Option<Endpoint>,
     pub hosts: Option<Search<Entry>>,
     pub aliases: Vec<String>,
@@ -180,8 +189,23 @@ impl Dialog {
             || matches!(self.management, Some(Management::Remove(_)))
     }
 
+    pub(crate) fn can_pick_host(&self) -> bool {
+        !self.connecting && self.management.is_none() && !self.reconnect
+    }
+
+    pub(crate) fn can_pick_key(&self) -> bool {
+        !self.connecting && !self.reconnect && self.method == Method::Key
+    }
+
     pub fn fields(&self) -> &'static [Field] {
         use Field::{Endpoint, Identity, Method as AuthMethod, Name, Secret};
+        if self.reconnect {
+            return if self.method == Method::Agent {
+                &[]
+            } else {
+                &[Secret]
+            };
+        }
         if matches!(
             self.management,
             Some(Management::Edit {
@@ -430,17 +454,19 @@ impl Dialog {
         let target = self.target()?;
         let auth = match self.method {
             Method::Agent => Auth::Agent,
-            Method::Key if self.identity.is_empty() => return Err("Enter your private key path."),
-            Method::Key => Auth::Key(
-                self.picked
-                    .clone()
-                    .unwrap_or_else(|| (&self.identity).into()),
-                std::mem::take(&mut self.secret),
-            ),
+            Method::Key => Auth::Key(self.requested_key()?, std::mem::take(&mut self.secret)),
             Method::Password if self.secret.is_empty() => return Err("Enter your SSH password."),
             Method::Password => Auth::Password(std::mem::take(&mut self.secret)),
         };
         Ok(Connect { target, auth })
+    }
+
+    fn requested_key(&self) -> Result<PathBuf, &'static str> {
+        self.reconnect_key
+            .clone()
+            .or_else(|| self.picked.clone())
+            .or_else(|| (!self.identity.is_empty()).then(|| (&self.identity).into()))
+            .ok_or("Enter your private key path.")
     }
 
     fn target(&self) -> Result<Target, &'static str> {

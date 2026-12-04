@@ -3,6 +3,8 @@
 pub(crate) mod hosts;
 #[path = "browser/pooling.rs"]
 pub(crate) mod pooling;
+#[path = "browser/recovery.rs"]
+pub(crate) mod recovery;
 
 use super::{Event, LIMIT, PASSWORD, Peer, Subsystem, expect_event};
 use crate::{

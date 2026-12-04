@@ -129,7 +129,7 @@ fn help_tracks_the_active_ssh_dialogue_and_preserves_it_when_closed() {
     press(&mut c, KeyCode::Tab, KeyModifiers::NONE);
     press(&mut c, KeyCode::Enter, KeyModifiers::NONE);
     assert!(!c.app.ssh_dialog.as_ref().unwrap().session_menu);
-    assert!(c.ssh_release.is_none());
+    assert!(c.ssh_session_action.is_none());
 }
 
 #[test]
