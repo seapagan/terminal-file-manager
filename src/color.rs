@@ -9,7 +9,7 @@ use colored_text::{
     AnsiColor, ColorLevel, ResolvedColor, resolve_ansi256, resolve_hex, resolve_named, resolve_rgb,
 };
 use ratatui::style::{Color, Modifier, Style};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// Semantic styles never embed ANSI escape strings in widgets.
 #[derive(Clone, Copy, Debug)]
@@ -355,17 +355,7 @@ impl Theme {
                 style.add_modifier(Modifier::DIM)
             };
         }
-        let index = if age < DAY {
-            222
-        } else if age < WEEK {
-            221
-        } else if age < MONTH {
-            178
-        } else if age < YEAR {
-            136
-        } else {
-            130
-        };
+        let index = time_palette_index(age);
         let style = resolve_ansi256(index, self.level).map_or_else(Style::default, |color| {
             Style::default().fg(map_color(color))
         });
@@ -374,6 +364,20 @@ impl Theme {
         } else {
             style
         }
+    }
+}
+
+fn time_palette_index(age: Duration) -> u8 {
+    if age < DAY {
+        222
+    } else if age < WEEK {
+        221
+    } else if age < MONTH {
+        178
+    } else if age < YEAR {
+        136
+    } else {
+        130
     }
 }
 

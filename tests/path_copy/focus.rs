@@ -105,24 +105,20 @@ fn captured_sources_dim_complete_rows_in_both_panes_across_widths_and_colours() 
                 ColorLevel::TrueColor,
             ] {
                 for width in [20, 48, 100, 180] {
-                    for source in [None, Some('m'), Some('h'), Some('c')] {
+                    let highlighted = if overlap { "alpha" } else { "beta" };
+                    for (keys, bright) in [
+                        ("y", &["alpha", highlighted][..]),
+                        ("ym", &["alpha"]),
+                        ("yh", &[highlighted]),
+                        ("yc", &[]),
+                    ] {
                         let (_root, mut c) = fixture(pane, overlap);
                         let theme = Theme::new(level);
                         let before = draw(&c, width, &theme);
                         let marks = c.app.panes.each_ref().map(|p| p.marks.clone());
                         let cursors = c.app.panes.each_ref().map(|p| p.cursor.clone());
-                        send(&mut c, KeyCode::Char('y'));
-                        if let Some(source) = source {
-                            send(&mut c, KeyCode::Char(source));
-                        }
-                        let highlighted = if overlap { "alpha" } else { "beta" };
-                        let bright = match source {
-                            None => vec!["alpha", highlighted],
-                            Some('m') => vec!["alpha"],
-                            Some('h') => vec![highlighted],
-                            _ => vec![],
-                        };
-                        assert_rows(&c, &before, width, &theme, &bright);
+                        sequence(&mut c, keys);
+                        assert_rows(&c, &before, width, &theme, bright);
                         assert_eq!(c.app.panes.each_ref().map(|p| p.marks.clone()), marks);
                         assert_eq!(c.app.panes.each_ref().map(|p| p.cursor.clone()), cursors);
                         assert!(c.path_copy_request.is_none() && c.path_base_request.is_none());
