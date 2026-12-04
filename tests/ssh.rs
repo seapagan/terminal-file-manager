@@ -155,7 +155,7 @@ impl Peer {
             keys: vec![key],
             preferred,
             auth_rejection_time: Duration::ZERO,
-            inactivity_timeout: Some(LIMIT),
+            inactivity_timeout: challenge_key_required.is_none().then_some(LIMIT),
             ..Default::default()
         });
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -371,6 +371,7 @@ mod agent {
         super::sftp::browser::hosts::restricted_agent_uses_only_the_configured_public_key().await;
         super::sftp::browser::pooling::shares_an_agent_login().await;
         super::sftp::browser::interactive::agent_completes_mfa().await;
+        super::sftp::browser::interactive::automatic_prefers_agent_over_encrypted_key().await;
         super::sftp::browser::recovery::agent_reauthenticates_after_transport_loss().await;
         let peer = Peer::start().await;
         let session = peer.connect(Credentials::Agent).await.unwrap();

@@ -51,9 +51,10 @@ trusted source. Choose **Trust once** or **Trust and remember**. TFM refuses
 changed or revoked keys.
 
 **Automatic** is the default. TFM uses the methods the server offers and the
-OpenSSH alias allows. For a literal endpoint, it looks for `id_rsa`,
-`id_ecdsa` and `id_ed25519` in `~/.ssh`. It prompts for a key passphrase,
-password or keyboard-interactive answers when needed, including an OTP
+OpenSSH alias allows. For public-key authentication, it tries eligible agent
+identities before private-key files. For a literal endpoint, it looks for
+`id_rsa`, `id_ecdsa` and `id_ed25519` in `~/.ssh`. It prompts for a key
+passphrase, password or keyboard-interactive answers when needed, including an OTP
 after key authentication. Use Left or
 Right on the Authentication row to choose **SSH agent**, **Private key**,
 **Password**, or **Keyboard-interactive** explicitly. In Private key mode,

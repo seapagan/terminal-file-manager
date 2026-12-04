@@ -66,6 +66,28 @@ async fn key_mfa_shares_the_authenticated_transport_with_automatic_login() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mfa_accepts_an_answer_after_the_former_transport_idle_deadline() {
+    let (peer, home, _events) = fixture(true, [()]).await;
+    fs::copy(
+        home.root.path().join(".ssh/fixture-identity"),
+        home.root.path().join(".ssh/id_ed25519"),
+    )
+    .unwrap();
+    let mut browser = Browser::new(home.command(), b"\x1b[?1049l");
+    browser.until(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", &format!("{}\r", home.endpoint)),
+        FIRST,
+        (SECOND.0, ""),
+    ]);
+    // Cross the old 20-second transport limit while the second answer is pending.
+    tokio::time::sleep(Duration::from_secs(21)).await;
+    browser.send(SECOND.1.as_bytes());
+    browser.finish(&[("SSH read-only", "q")]);
+    peer.server_finished().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interactive_rejection_does_not_open_an_sftp_pane() {
     let (peer, home, _events) = fixture(false, [()]).await;
     let request = format!("{}\t\x1b[C\x1b[C\r", home.endpoint);
@@ -130,6 +152,42 @@ pub(crate) async fn agent_completes_mfa() {
             "Authentication",
             &format!("{}\t\x1b[C\x1b[C\x1b[C\r", home.endpoint),
         ),
+        FIRST,
+        SECOND,
+        ("SSH read-only", "q"),
+    ]);
+    peer.server_finished().await.unwrap();
+}
+
+#[cfg(unix)]
+pub(crate) async fn automatic_prefers_agent_over_encrypted_key() {
+    let (peer, home, _events) = fixture(true, [(); 3]).await;
+    let ssh = home.root.path().join(".ssh");
+    crate::encrypted_fixture_key("fixture-key-passphrase")
+        .write_openssh_file(ssh.join("id_ed25519"), LineEnding::LF)
+        .unwrap();
+    fs::write(
+        ssh.join("config"),
+        format!(
+            "Host file-only\nIdentityAgent none\nHost lab file-only\nHostName 127.0.0.1\nPort {}\nUser {USER}\nIdentityFile ~/.ssh/id_ed25519\n",
+            peer.port
+        ),
+    )
+    .unwrap();
+    for host in [home.endpoint.as_str(), "lab"] {
+        let output = home.run(&[
+            ("local-marker", "\x1bs"),
+            ("Authentication", &format!("{host}\r")),
+            FIRST,
+            SECOND,
+            ("SSH read-only", "q"),
+        ]);
+        assert!(!output.contains("SSH private key passphrase"));
+    }
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "file-only\r"),
+        ("SSH private key passphrase", "fixture-key-passphrase\r"),
         FIRST,
         SECOND,
         ("SSH read-only", "q"),

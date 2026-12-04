@@ -187,7 +187,7 @@ async fn first_factor(
     let identity;
     let credentials = match auth {
         Auth::Agent => {
-            return configured_keys(session, host, host.identity_files(), None)
+            return configured_keys(session, host, host.identity_files(), None, false)
                 .await
                 .map(|(factor, _)| factor);
         }

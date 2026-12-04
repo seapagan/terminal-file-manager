@@ -25,7 +25,7 @@ pub(super) async fn automatic_keys(
         .identities
         .as_deref()
         .map_or_else(|| Cow::Owned(default_identities(home)), Cow::Borrowed);
-    configured_keys(session, host, &paths, exchange).await
+    configured_keys(session, host, &paths, exchange, true).await
 }
 
 pub(super) async fn configured_keys(
@@ -33,30 +33,40 @@ pub(super) async fn configured_keys(
     host: &Direct,
     paths: &[PathBuf],
     exchange: Option<&Exchange>,
+    prefer_agent: bool,
 ) -> io::Result<(Factor, Auth)> {
-    let agent_error = if host.agent && host.identities_only {
-        match session
-            .configured_agent_factor(&host.endpoint.user, paths)
-            .await
-        {
-            Ok(factor) => return Ok((factor, Auth::Agent)),
-            Err(error) if stop_search(session, &error) => return Err(error),
-            Err(error) => Some(error),
-        }
-    } else {
-        None
-    };
-    let local = file_factors(session, host, paths, exchange, agent_error).await;
-    if host.agent
-        && !host.identities_only
-        && matches!(&local, Err(error) if !stop_search(session, error))
-    {
-        return session
+    if !host.agent {
+        return file_factors(session, host, paths, exchange, None).await;
+    }
+    if prefer_agent || host.identities_only {
+        return agent_then_files(session, host, paths, exchange).await;
+    }
+    match file_factors(session, host, paths, exchange, None).await {
+        Err(error) if !stop_search(session, &error) => session
             .first_factor(&host.endpoint.user, Credentials::Agent)
             .await
-            .map(|factor| (factor, Auth::Agent));
+            .map(|factor| (factor, Auth::Agent)),
+        result => result,
     }
-    local
+}
+
+async fn agent_then_files(
+    session: &mut Session,
+    host: &Direct,
+    paths: &[PathBuf],
+    exchange: Option<&Exchange>,
+) -> io::Result<(Factor, Auth)> {
+    let user = &host.endpoint.user;
+    let factor = if host.identities_only {
+        session.configured_agent_factor(user, paths).await
+    } else {
+        session.first_factor(user, Credentials::Agent).await
+    };
+    match factor {
+        Ok(factor) => Ok((factor, Auth::Agent)),
+        Err(error) if stop_search(session, &error) => Err(error),
+        Err(error) => file_factors(session, host, paths, exchange, Some(error)).await,
+    }
 }
 
 async fn file_factors(

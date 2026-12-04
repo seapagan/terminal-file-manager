@@ -247,11 +247,12 @@ impl client::Handler for PinnedHost {
 
 impl PinnedHost {
     fn config(&self, preferred: russh::Preferred) -> io::Result<client::Config> {
+        // Authentication has its own deadlines for network replies and user input.
+        // Russh keepalives monitor idle connections after authentication.
         let mut config = client::Config {
             preferred,
             keepalive_interval: Some(Duration::from_secs(5)),
             keepalive_max: 2,
-            inactivity_timeout: Some(Duration::from_secs(20)),
             ..client::Config::default()
         };
         let preferred = config.preferred.key.to_mut();
