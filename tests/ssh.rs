@@ -89,10 +89,9 @@ impl server::Handler for Server {
         &mut self,
         channel: russh::Channel<server::Msg>,
         reply: server::ChannelOpenHandle,
-        _: &mut server::Session,
+        session: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        self.sftp.channels.insert(channel.id(), channel);
-        reply.accept().await;
+        self.sftp.open(channel, reply, session).await;
         Ok(())
     }
 
@@ -116,6 +115,15 @@ impl server::Handler for Server {
             let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut socket).await;
         });
         Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: russh::ChannelId,
+        command: &[u8],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        self.sftp.exec.request(channel, command, session)
     }
 
     async fn subsystem_request(

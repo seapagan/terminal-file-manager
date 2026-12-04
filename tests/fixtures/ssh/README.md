@@ -90,6 +90,7 @@ With `tfm` or a native build, press Alt+s and enter the alias in **SSH host**.
 | Alias | Authentication |
 | --- | --- |
 | `ordinary` | Key or password. Automatic uses the fixture agent inside Docker. |
+| `tools` | Key or password. Exec with zoxide and trash-put. |
 | `challenge` | Standalone keyboard-interactive password. |
 | `mfa` | Key or agent followed by a fresh TOTP. |
 | `jump-single` | Password at `jump-entry`, then key at the destination. |
@@ -178,6 +179,22 @@ If Automatic fails before the code prompt, record the error and the
 preceding authentication steps. Use the
 [OpenSSH fixture checks](#8-openssh-fixture-validation) to check the server
 independently.
+
+### Check remote capabilities
+
+1. Run `tfm`, press Alt+s, enter `tools` and press Enter with **Automatic**
+   selected. The pane should show `tools-marker`. Press Alt+s again.
+   Expect SFTP v3, advertised extensions, **zoxide: available** and
+   **Trash: candidate found, unverified**. Detected tools and advertised
+   extensions do not establish permission to change files.
+2. Press Esc. Press Backspace to open `/home` and `r` to refresh.
+   If you see only one pane, press Alt+p to open the second. Use Tab to
+   switch panes. Both panes should remain responsive.
+3. Focus the SSH pane and press Alt+s. Press Shift+Tab and Enter to
+   disconnect. Open Alt+s again and connect to `ordinary`. Press Alt+s
+   after `ordinary-marker` appears. Expect the SFTP details and
+   **Remote exec: unavailable**. This account forces SFTP. Close the
+   dialogue and browse its directories, then press `q`.
 
 ### Check ProxyJump
 

@@ -16,10 +16,13 @@ use crate::ssh::config::Direct;
 
 impl Session {
     pub(crate) async fn authentication_methods(&mut self, user: &str) -> io::Result<MethodSet> {
-        let result = timeout(CONNECT_TIMEOUT, self.handle.authenticate_none(user))
-            .await
-            .map_err(|_| timed_out("SSH authentication method discovery timed out"))?
-            .map_err(io::Error::other)?;
+        let result = timeout(
+            CONNECT_TIMEOUT,
+            self.authentication_handle().authenticate_none(user),
+        )
+        .await
+        .map_err(|_| timed_out("SSH authentication method discovery timed out"))?
+        .map_err(io::Error::other)?;
         match result {
             AuthResult::Failure {
                 remaining_methods,
@@ -50,7 +53,7 @@ impl Session {
 
     async fn interactive_rounds(&mut self, host: &Direct, exchange: &Exchange) -> io::Result<()> {
         let mut response = receive(
-            self.handle
+            self.authentication_handle()
                 .authenticate_keyboard_interactive_start(&host.endpoint.user, None),
         )
         .await?;
@@ -74,7 +77,7 @@ impl Session {
             let answers =
                 answers(exchange, host.description(), name, instructions, prompts).await?;
             response = receive(
-                self.handle
+                self.authentication_handle()
                     .authenticate_keyboard_interactive_respond(answers),
             )
             .await?;

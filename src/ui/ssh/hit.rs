@@ -22,7 +22,7 @@ impl Layout {
             .map(|region| region.action.intent)
     }
 
-    pub(crate) fn challenge_page(&self, forward: bool) -> usize {
+    pub(crate) fn page(&self, forward: bool) -> usize {
         let step = usize::from(self.shell.body.height.saturating_sub(1).max(1));
         if forward {
             self.scroll.saturating_add(step).min(self.scroll_limit)

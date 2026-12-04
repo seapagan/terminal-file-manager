@@ -1,4 +1,6 @@
 //! Direct SSH connections authenticated against a caller-supplied host public key.
+pub(crate) mod capabilities;
+mod channels;
 pub(crate) mod config;
 pub(crate) mod profiles;
 
@@ -56,7 +58,9 @@ pub enum Credentials<'a> {
 
 /// An authenticated SSH session.
 pub struct Session {
-    handle: client::Handle<PinnedHost>,
+    handle: Arc<client::Handle<PinnedHost>>,
+    opens: channels::Openers,
+    capacity: capabilities::Capacity,
     jumps: Vec<Session>,
     host_key: PublicKey,
     authentication: Option<Authentication>,
@@ -136,7 +140,9 @@ impl Session {
             },
         };
         Ok(Self {
-            handle,
+            handle: Arc::new(handle),
+            opens: Default::default(),
+            capacity: Default::default(),
             jumps: Vec::new(),
             host_key,
             authentication: None,
@@ -161,7 +167,7 @@ impl Session {
     ) -> io::Result<Factor> {
         timeout(
             CONNECT_TIMEOUT,
-            authenticate(&mut self.handle, user, credentials),
+            authenticate(self.authentication_handle(), user, credentials),
         )
         .await
         .map_err(|_| timed_out("SSH authentication timed out"))?
@@ -179,7 +185,12 @@ impl Session {
         };
         timeout(
             CONNECT_TIMEOUT,
-            agent(&mut self.handle, user, allowed.as_deref(), expected),
+            agent(
+                self.authentication_handle(),
+                user,
+                allowed.as_deref(),
+                expected,
+            ),
         )
         .await
         .map_err(|_| timed_out("SSH authentication timed out"))??
@@ -213,7 +224,7 @@ impl Session {
             // Russh waits only for an answer during keyboard-interactive.
             // Dropping the unauthenticated handle releases that wait.
             if session.authentication.is_some() && !session.handle.is_closed() {
-                let closed = timeout(budget, close(session.handle, budget))
+                let closed = timeout(budget, session.close_transport(budget))
                     .await
                     .map_err(|_| timed_out("SSH disconnect timed out"))
                     .and_then(|result| result);
@@ -222,6 +233,16 @@ impl Session {
         }
         result
     }
+    async fn close_transport(self, budget: Duration) -> io::Result<()> {
+        self.opens.stop().await;
+        let handle = Arc::into_inner(self.handle).expect("SSH open tasks have stopped");
+        close(handle, budget).await
+    }
+
+    fn authentication_handle(&mut self) -> &mut client::Handle<PinnedHost> {
+        Arc::get_mut(&mut self.handle).expect("SSH authentication precedes channel use")
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         self.handle.is_closed() || self.jumps.iter().any(|hop| hop.handle.is_closed())
     }

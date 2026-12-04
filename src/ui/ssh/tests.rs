@@ -158,10 +158,10 @@ async fn challenge_scrolling_exposes_long_sanitized_server_instructions() {
     };
     assert!(text(&focused).contains("Code \\u{1b}[?1000h"));
     assert!(!text(&focused).contains('\x1b'));
-    dialog.round.as_mut().unwrap().scroll = Some(focused.challenge_page(false));
+    dialog.round.as_mut().unwrap().scroll = Some(focused.page(false));
     let earlier = layout(&dialog, area);
     assert!(earlier.scroll < focused.scroll);
-    assert_eq!(earlier.challenge_page(true), focused.scroll);
+    assert_eq!(earlier.page(true), focused.scroll);
     dialog.step(1, [0, 1].into_iter());
     assert_eq!(dialog.focus, Field::Button(0));
     drop(dialog);
@@ -169,4 +169,83 @@ async fn challenge_scrolling_exposes_long_sanitized_server_instructions() {
         pending.await.unwrap().unwrap_err().kind(),
         std::io::ErrorKind::Interrupted
     );
+}
+
+#[test]
+fn connection_details_render_three_sections_and_distinguish_evidence_in_colour_and_monochrome() {
+    use crate::ssh::capabilities::{Exec, Protocol};
+    use colored_text::ColorLevel;
+    let mut dialog = Dialog::default();
+    dialog.session_menu = true;
+    dialog.connected = crate::ssh::endpoint::Endpoint::parse("user@fixture:2222");
+    dialog.capabilities.sftp = Some(Ok(Protocol {
+        version: 3,
+        copy: true,
+        atomic_replace: false,
+        hardlink: false,
+        fsync: false,
+        statvfs: true,
+        read_limit: Some(32768),
+        metadata: None,
+    }));
+    dialog.capabilities.exec = Some(Exec::Restricted);
+    let area = Rect::new(0, 0, 100, 24);
+    let layout = layout(&dialog, area);
+    for colors in [ColorLevel::Ansi16, ColorLevel::NoColor] {
+        let theme = Theme::new(colors);
+        let rows = connection_cells(&layout, area, &theme);
+        check_connection_sections(&rows, &theme);
+    }
+}
+
+fn connection_cells(
+    layout: &Layout,
+    area: Rect,
+    theme: &Theme,
+) -> Vec<(String, Vec<ratatui::style::Style>)> {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut tty = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+    tty.draw(|frame| render(frame, layout, theme)).unwrap();
+    tty.backend()
+        .buffer()
+        .content
+        .chunks(usize::from(area.width))
+        .map(|cells| {
+            (
+                cells.iter().map(|cell| cell.symbol()).collect(),
+                cells.iter().map(|cell| cell.style()).collect(),
+            )
+        })
+        .collect()
+}
+
+fn check_connection_sections(rows: &[(String, Vec<ratatui::style::Style>)], theme: &Theme) {
+    let row = |label: &str| {
+        rows.iter()
+            .position(|(text, _)| text.contains(label))
+            .unwrap()
+    };
+    let style = |label: &str| {
+        let (text, styles) = &rows[row(label)];
+        styles[text[..text.find(label).unwrap()].chars().count()]
+    };
+    let color = |style: ratatui::style::Style| style.fg.unwrap_or(ratatui::style::Color::Reset);
+    let headings = ["Connection", "SFTP capabilities", "Remote tools"];
+    for title in headings {
+        assert_eq!(color(style(title)), color(theme.style(Role::SectionHeader)));
+        assert_eq!(
+            style(title).add_modifier,
+            theme.style(Role::SectionHeader).add_modifier
+        );
+    }
+    assert!(row(headings[0]) < row("Connected to user@fixture:2222"));
+    assert!(row(headings[1]) < row("Advertised extensions"));
+    assert!(row(headings[2]) < row("restricted"));
+    assert!(row("Advertised extensions") < row(headings[2]));
+    assert_eq!(color(style("SFTP v3")), color(theme.style(Role::Value)));
+    assert_eq!(
+        color(style("restricted")),
+        color(theme.style(Role::Warning))
+    );
+    assert_eq!(color(style("unverified")), color(theme.style(Role::Label)));
 }

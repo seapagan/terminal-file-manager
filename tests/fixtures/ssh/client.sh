@@ -95,7 +95,7 @@ manual_profile() {
     printf '[127.0.0.1]:2023 %s\n[127.0.0.1]:2024 %s\n' \
         "$(cat "$seed/jump-mfa.pub")" "$(cat "$seed/jump-target.pub")" >> "$home/.ssh/known_hosts"
     {
-        for account in ordinary challenge mfa; do
+        for account in ordinary challenge mfa tools; do
             printf 'Host %s\n  User %s\n' "$account" "$account"
         done
         printf 'Host jump-single jump-multi\n  User ordinary\n  Port 2024\n'
@@ -115,7 +115,7 @@ manual_info() {
         return 1
     fi
     printf '\nTFM SSH/MFA fixture\n\n  Inside Docker\n'
-    printf '    %s@127.0.0.1:2022\n' ordinary challenge mfa
+    printf '    %s@127.0.0.1:2022\n' ordinary challenge mfa tools
     printf '\n  Native loopback port    %s (same accounts on 127.0.0.1)\n' "$1"
     printf '  Keys inside Docker     %s/client and %s/encrypted\n' "$root" "$root"
     printf '  Password               %s\n  Key passphrase         %s\n  TOTP seed              %s\n  Current TOTP           %s\n' \
@@ -138,7 +138,8 @@ manual_info() {
 
   SSH Host Aliases
   Enter these in TFM's SSH host field (Alt+s) when using tfm or a native build.
-    ordinary        Key or password. Automatic uses the fixture agent.
+    ordinary        Key or password. SFTP only. Automatic uses the fixture agent.
+    tools           Key or password. Exec available with zoxide and trash-put.
     challenge       Standalone keyboard-interactive password.
     mfa             Key or agent followed by a fresh TOTP.
     jump-single     Password at jump-entry, then key at the destination.

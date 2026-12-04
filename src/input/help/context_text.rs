@@ -100,7 +100,7 @@ fn ssh_text(topic: SshHelpTopic) -> &'static [&'static str] {
         ],
         SshHelpTopic::Session => &[
             "Use `Tab` / `Shift+Tab` or the arrow keys to choose a button. Press `Enter` to activate it.",
-            "Disconnect restores this pane's previous local directory. Connect to another host keeps this session until the new connection succeeds.",
+            "Disconnect restores this pane's previous local directory. Connect to another host keeps this session until the new connection succeeds. Use `Page Up` / `Page Down` to scroll connection details.",
         ],
         SshHelpTopic::Trust => &[
             "Compare the SHA256 fingerprint with one from a trusted source before choosing Trust once or Trust and remember.",

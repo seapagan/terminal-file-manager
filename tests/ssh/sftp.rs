@@ -20,8 +20,11 @@ use super::{Credentials, LIMIT, PASSWORD, Peer, timeout};
 
 #[path = "sftp/browser.rs"]
 pub(super) mod browser;
+#[path = "sftp/discovery.rs"]
+mod discovery;
 #[path = "sftp/handlers.rs"]
 mod handlers;
+pub(super) use discovery::ExecProbe;
 #[path = "sftp/ignore.rs"]
 mod ignore;
 use handlers::Directory;
@@ -42,19 +45,42 @@ enum Event {
 
 #[derive(Default)]
 pub(super) struct Subsystem {
-    pub channels: std::collections::HashMap<ChannelId, Channel<server::Msg>>,
+    channels: std::collections::HashMap<ChannelId, Channel<server::Msg>>,
+    max_sessions: Option<usize>,
+    opened_sessions: std::collections::HashSet<ChannelId>,
     ignore: Option<std::sync::Arc<ignore::Files>>,
     refused_channel: Option<oneshot::Sender<RefusedChannel>>,
     refused_close_ping: Option<oneshot::Sender<()>>,
     events: Option<UnboundedSender<Event>>,
     stall_close: bool,
-    list_gates: VecDeque<Option<oneshot::Receiver<()>>>,
+    list_gates: ListingGates,
     listing_closes: Option<UnboundedSender<ChannelId>>,
-    gated_channels: Vec<ChannelId>,
+    pub exec: ExecProbe,
     stalled: Option<(ChannelId, oneshot::Sender<()>)>,
 }
 
 impl Subsystem {
+    pub(super) async fn open(
+        &mut self,
+        channel: Channel<server::Msg>,
+        reply: server::ChannelOpenHandle,
+        session: &mut server::Session,
+    ) {
+        if let Some(limit) = self.max_sessions {
+            // Locally initiated closure can retire a russh channel without a
+            // peer-close callback. Count established channels, not callbacks.
+            self.opened_sessions
+                .retain(|id| session.max_packet_size(id) > 0);
+            if self.opened_sessions.len() >= limit {
+                reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+                return;
+            }
+            self.opened_sessions.insert(channel.id());
+        }
+        self.channels.insert(channel.id(), channel);
+        reply.accept().await;
+    }
+
     pub async fn start(
         &mut self,
         id: ChannelId,
@@ -66,16 +92,15 @@ impl Subsystem {
             && name == "sftp"
         {
             session.channel_success(id)?;
-            let list_gate = self.list_gates.pop_front().flatten();
-            if list_gate.is_some() {
-                self.gated_channels.push(id);
-            }
             let directory = Directory {
                 events: events.clone(),
                 files: None,
                 ssh: session.handle(),
-                list_gate,
+                channel: id,
+                list_gates: self.list_gates.clone(),
+                announced_listing: false,
                 stated_directory: false,
+                extensions: self.exec.extensions(),
                 ignore: self.ignore.clone(),
             };
             if std::mem::take(&mut self.stall_close) {
@@ -104,15 +129,12 @@ impl Subsystem {
         session: &mut server::Session,
     ) -> Result<(), russh::Error> {
         self.channels.remove(&id);
-        if let Some(index) = self
-            .gated_channels
-            .iter()
-            .position(|&channel| channel == id)
+        self.opened_sessions.remove(&id);
+        self.exec.closed(id);
+        if self.list_gates.closed(id)
+            && let Some(closes) = &self.listing_closes
         {
-            self.gated_channels.swap_remove(index);
-            if let Some(closes) = &self.listing_closes {
-                let _ = closes.send(id);
-            }
+            let _ = closes.send(id);
         }
         if let Some(reply) = self.refused_close_ping.take() {
             // russh queues its CHANNEL_CLOSE reply before invoking this callback.
@@ -129,6 +151,44 @@ impl Subsystem {
             }
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct ListingGates(std::sync::Arc<std::sync::Mutex<PendingListings>>);
+
+#[derive(Default)]
+struct PendingListings {
+    gates: VecDeque<Option<oneshot::Receiver<()>>>,
+    blocked: Vec<ChannelId>,
+}
+
+impl<const N: usize> From<[Option<oneshot::Receiver<()>>; N]> for ListingGates {
+    fn from(gates: [Option<oneshot::Receiver<()>>; N]) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(
+            PendingListings {
+                gates: gates.into(),
+                ..PendingListings::default()
+            },
+        )))
+    }
+}
+
+impl ListingGates {
+    fn next(&self, channel: ChannelId) -> Option<oneshot::Receiver<()>> {
+        let mut pending = self.0.lock().unwrap();
+        let gate = pending.gates.pop_front().flatten()?;
+        pending.blocked.push(channel);
+        Some(gate)
+    }
+
+    fn closed(&self, channel: ChannelId) -> bool {
+        let mut pending = self.0.lock().unwrap();
+        let Some(index) = pending.blocked.iter().position(|&id| id == channel) else {
+            return false;
+        };
+        pending.blocked.swap_remove(index);
+        true
     }
 }
 

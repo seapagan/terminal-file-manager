@@ -24,13 +24,13 @@ use std::{
 use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
 
-struct Home {
+pub(super) struct Home {
     root: TempDir,
-    endpoint: String,
+    pub(super) endpoint: String,
 }
 
 impl Home {
-    fn new(port: u16) -> Self {
+    pub(super) fn new(port: u16) -> Self {
         let root = tempfile::tempdir().unwrap();
         for path in ["other", ".ssh"] {
             fs::create_dir(root.path().join(path)).unwrap();
@@ -46,7 +46,7 @@ impl Home {
         }
     }
 
-    fn command(&self) -> CommandBuilder {
+    pub(super) fn command(&self) -> CommandBuilder {
         let mut command = browsing_command(self.root.path());
         command.env("ProgramData", self.root.path().join("data"));
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -60,7 +60,7 @@ impl Home {
         terminal_driver::drive(self.command(), steps, false)
     }
 
-    fn password(&self) -> String {
+    pub(super) fn password(&self) -> String {
         format!("{}\t\x1b[D\t{PASSWORD}\r", self.endpoint)
     }
 
@@ -68,7 +68,7 @@ impl Home {
         self.root.path().join("config/tfm/ssh-history")
     }
 
-    fn known_hosts(&self) -> std::path::PathBuf {
+    pub(super) fn known_hosts(&self) -> std::path::PathBuf {
         self.root.path().join(".ssh/known_hosts")
     }
 }

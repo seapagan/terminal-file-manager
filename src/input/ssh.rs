@@ -295,6 +295,9 @@ fn choose_action(
         KeyCode::Left | KeyCode::BackTab => dialog.choice = next_button(layout, dialog.choice, -1),
         KeyCode::Right | KeyCode::Tab => dialog.choice = next_button(layout, dialog.choice, 1),
         KeyCode::Enter if key.kind == KeyEventKind::Press => return layout.action(dialog.choice),
+        KeyCode::PageUp | KeyCode::PageDown if dialog.session_menu => {
+            dialog.session_scroll = layout.page(key.code == KeyCode::PageDown);
+        }
         _ => {}
     }
 
@@ -394,7 +397,7 @@ fn form_navigation(dialog: &mut Dialog, key: KeyEvent, layout: &crate::ui::ssh::
         KeyCode::BackTab => dialog.step(-1, layout.buttons()),
         KeyCode::PageUp | KeyCode::PageDown if dialog.round.is_some() => {
             if let Some(round) = &mut dialog.round {
-                round.scroll = Some(layout.challenge_page(key.code == KeyCode::PageDown));
+                round.scroll = Some(layout.page(key.code == KeyCode::PageDown));
             }
         }
         _ => edit(dialog, key),

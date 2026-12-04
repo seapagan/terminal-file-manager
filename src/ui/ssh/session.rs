@@ -1,3 +1,5 @@
+mod capabilities;
+
 use super::{Action, Dialog, Field, Intent, KeyCode, Role, Row, prose, row};
 use crate::app::Link;
 
@@ -29,21 +31,25 @@ pub(super) fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
     if dialog.reconnect {
         return reconnect_rows(dialog, width);
     }
+    let mut rows = prose("Connection", Role::SectionHeader, width);
     if let Some(link) = dialog.link.filter(|link| link.unavailable().is_some()) {
         let endpoint = dialog
             .connected
             .as_ref()
             .map_or_else(String::new, ToString::to_string);
-        return prose(
+        rows.extend(prose(
             &format!("{} {endpoint}", link.suffix().trim()),
             Role::Warning,
             width,
-        );
+        ));
+        return rows;
     }
-    match &dialog.connected {
+    rows.extend(match &dialog.connected {
         Some(endpoint) => prose(&format!("Connected to {endpoint}"), Role::Value, width),
         None => prose("Connected over SSH", Role::Value, width),
-    }
+    });
+    rows.extend(capabilities::rows(dialog.capabilities, width));
+    rows
 }
 
 fn reconnect_rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {

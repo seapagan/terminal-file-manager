@@ -16,10 +16,14 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
     };
     if !dialog.connecting {
         pool.cancel_ssh();
+        let capabilities = pool.ssh_capabilities(dialog.pane);
+        let updated = dialog.session_menu && dialog.capabilities != capabilities;
+        dialog.capabilities = capabilities;
         return collect_hosts(controller, pool)
             | collect_duplicate(controller, pool)
             | collect_picker(controller, pool)
-            | changed;
+            | changed
+            | updated;
     }
     if let Some(request) = controller.ssh_request.take() {
         pool.connect_ssh(request, dialog.reconnect.then_some(dialog.pane));
@@ -184,6 +188,7 @@ fn complete(
             controller
                 .app
                 .install_sftp(pane, connected.path, connected.rows);
+            pool.discover_ssh(pane);
             controller
                 .app
                 .identify_sftp(pane, connected.endpoint.clone(), identity);

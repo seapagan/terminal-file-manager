@@ -81,10 +81,12 @@ pub(crate) enum SessionAction {
 pub(crate) struct Dialog {
     pub pane: usize,
     pub session_menu: bool,
+    pub session_scroll: usize,
     pub link: Option<crate::app::Link>,
     pub reconnect: bool,
     pub reconnect_key: Option<PathBuf>,
     pub connected: Option<Endpoint>,
+    pub capabilities: super::capabilities::Capabilities,
     pub hosts: Option<Search<Entry>>,
     pub aliases: Vec<String>,
     pub duplicate_alias: Option<String>,

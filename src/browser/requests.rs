@@ -12,6 +12,7 @@ pub(super) fn initialize(
     config.load_ssh_profiles(controller);
     if let Some(session) = sftp {
         pool.install_ssh(1, session);
+        pool.discover_ssh(1);
     }
     initial_listings(&controller.app, pool);
 }

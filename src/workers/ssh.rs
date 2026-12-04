@@ -179,8 +179,19 @@ impl Pool {
     }
 
     pub(crate) fn install_connection(&mut self, pane: usize, session: Arc<Connection>) {
-        self.release_ssh(pane);
-        self.sftp[pane] = Some(session);
+        self.set_ssh(pane, Some(session));
+    }
+
+    pub(crate) fn discover_ssh(&self, pane: usize) {
+        if let Some(session) = &self.sftp[pane] {
+            session.discover(self.runtime.as_ref().expect("live runtime").handle());
+        }
+    }
+
+    pub(crate) fn ssh_capabilities(&self, pane: usize) -> crate::ssh::capabilities::Capabilities {
+        self.sftp[pane]
+            .as_ref()
+            .map_or_else(Default::default, |session| session.capabilities())
     }
 
     pub(crate) fn sftp_directory_check(
@@ -206,8 +217,20 @@ impl Pool {
     }
 
     pub(crate) fn release_ssh(&mut self, pane: usize) {
+        self.set_ssh(pane, None);
+    }
+
+    fn set_ssh(&mut self, pane: usize, next: Option<Arc<Connection>>) {
         self.cancel_sftp_reads(pane);
-        self.sftp[pane] = None;
+        if let Some(old) = std::mem::replace(&mut self.sftp[pane], next)
+            && !self
+                .sftp
+                .iter()
+                .flatten()
+                .any(|owner| Arc::ptr_eq(&old, owner))
+        {
+            old.cancel_discovery();
+        }
     }
 
     pub(crate) fn retired_ssh(&mut self) -> Option<io::Result<()>> {

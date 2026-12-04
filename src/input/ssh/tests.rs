@@ -160,3 +160,23 @@ fn assert_help(c: &mut Controller, title: &str) {
     press(c, KeyCode::Esc, KeyModifiers::NONE);
     assert!(c.app.context_help.is_none());
 }
+
+#[test]
+fn pages_connection_details_in_a_short_terminal_without_moving_button_focus() {
+    let mut c = opener();
+    let dialog = c.app.ssh_dialog.as_mut().unwrap();
+    dialog.session_menu = true;
+    dialog.choice = 2;
+    let area = Rect::new(0, 0, 29, 10);
+    for code in [KeyCode::PageDown, KeyCode::PageUp] {
+        let geometry = crate::ui::geometry(&c.app, area);
+        c.handle(
+            Event::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+            &geometry,
+            Default::default(),
+        );
+        let dialog = c.app.ssh_dialog.as_ref().unwrap();
+        assert_eq!(dialog.session_scroll > 0, code == KeyCode::PageDown);
+        assert_eq!(dialog.choice, 2);
+    }
+}

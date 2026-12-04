@@ -99,7 +99,12 @@ TFM stores saved names, endpoints, authentication methods and key paths in
 `ssh-hosts.toml` beside its preferences. Enter passwords and passphrases
 when you connect.
 
-Use Alt+s in an SSH pane to disconnect or connect to another host.
+Use Alt+s in an SSH pane to disconnect, connect to another host or check
+remote capabilities. TFM checks SFTP support and runs a fixed, read-only SSH
+probe after the first listing loads. If a server has too few SSH session slots,
+TFM keeps them available for browsing and reports the skipped checks as
+unavailable. Browsing works on SFTP-only servers. Advertised extensions and
+detected tools do not grant permission to modify remote files.
 Disconnecting returns that pane to its previous local directory.
 Both panes can share one SSH connection and browse independently when they
 use the same route, compatible settings and credentials, and matching

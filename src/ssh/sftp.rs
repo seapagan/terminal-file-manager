@@ -2,7 +2,7 @@ pub(super) mod rules;
 #[cfg(test)]
 mod tests;
 
-use std::io;
+use std::{io, time::Duration};
 
 use russh::{Channel, ChannelMsg, client};
 use russh_sftp::{
@@ -14,7 +14,11 @@ use tokio::{
     sync::oneshot,
 };
 
-use super::{CONNECT_TIMEOUT, DISCONNECT_TIMEOUT, Session, timed_out, timeout};
+use super::{
+    CONNECT_TIMEOUT, DISCONNECT_TIMEOUT, Session,
+    channels::{OpenedSession, Priority, SessionChannel},
+    timed_out, timeout,
+};
 
 const SFTP_STREAM_BUFFER: usize = 64 * 1024;
 
@@ -100,19 +104,46 @@ impl Session {
         cancelled: &mut Option<oneshot::Receiver<()>>,
         work: impl AsyncFnOnce(&SftpSession) -> io::Result<T>,
     ) -> io::Result<T> {
-        let mut channel = open_channel(self, cancelled).await?;
-        let result = exchange(&mut channel, cancelled, work).await;
-        // Queue CLOSE here, before the request releases its connection ownership.
-        // russh's channel stream instead spawns a close on drop.
-        let closed = close_channel(channel).await;
-        result.and_then(|value| closed.map(|()| value))
+        let (channel, _slot) = tokio::select! {
+            biased;
+            () = cancellation(cancelled) => return Err(interrupted()),
+            opened = timeout(CONNECT_TIMEOUT, self.open_sftp()) => {
+                opened.map_err(|_| timed_out("Opening the SSH channel for SFTP timed out"))??
+            }
+        };
+        use_sftp_stream(channel, cancelled, CONNECT_TIMEOUT, async |stream| {
+            sftp_over_stream(stream, work).await
+        })
+        .await
     }
+}
+
+pub(super) async fn use_sftp_stream<T>(
+    mut channel: SessionChannel,
+    cancelled: &mut Option<oneshot::Receiver<()>>,
+    budget: Duration,
+    work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
+) -> io::Result<T> {
+    let result = tokio::select! {
+        biased;
+        () = cancellation(cancelled) => Err(interrupted()),
+        result = timeout(budget, request_sftp(&mut channel)) => {
+            result.unwrap_or_else(|_| Err(timed_out("SFTP subsystem request timed out")))
+        }
+    };
+    let result = match result {
+        Ok(()) => exchange(&mut channel, cancelled, work).await,
+        Err(error) => Err(error),
+    };
+    // Queue CLOSE before releasing the connection or its foreground slot.
+    let closed = close_channel(channel).await;
+    result.and_then(|value| closed.map(|()| value))
 }
 
 async fn exchange<T>(
     channel: &mut Channel<client::Msg>,
     cancelled: &mut Option<oneshot::Receiver<()>>,
-    work: impl AsyncFnOnce(&SftpSession) -> io::Result<T>,
+    work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
 ) -> io::Result<T> {
     let writer = channel.make_writer();
     let mut channel = tokio::io::join(channel.make_reader(), writer);
@@ -125,7 +156,7 @@ async fn exchange<T>(
                 io::Error::new(error.kind(), format!("SFTP channel I/O failed: {error}"))
             })
     };
-    let operation = sftp_over_stream(stream, work);
+    let operation = work(stream);
     tokio::pin!(forward, operation);
     let finish = async {
         let (operation, closed) = tokio::select! {
@@ -146,7 +177,7 @@ async fn exchange<T>(
     }
 }
 
-async fn close_channel(channel: Channel<client::Msg>) -> io::Result<()> {
+pub(super) async fn close_channel(channel: Channel<client::Msg>) -> io::Result<()> {
     let (reader, writer) = channel.split();
     let close = writer.close();
     tokio::pin!(close);
@@ -181,38 +212,31 @@ async fn sftp_over_stream<T>(
     result.and_then(|result| closed.map(|()| result))
 }
 
-async fn open_channel(
-    ssh: &Session,
-    cancelled: &mut Option<oneshot::Receiver<()>>,
-) -> io::Result<Channel<client::Msg>> {
-    if cancelled
-        .as_mut()
-        .is_some_and(|signal| signal.try_recv().is_ok())
-    {
-        return Err(interrupted());
+impl Session {
+    async fn open_sftp(&self) -> io::Result<OpenedSession> {
+        let policy = self.capacity.policy.read().await;
+        let slot = if *policy {
+            Some(
+                self.capacity
+                    .foreground
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("SFTP slots"),
+            )
+        } else {
+            None
+        };
+        self.opens
+            .open(&self.handle, Priority::Foreground, slot)
+            .await
+            .map_err(|error| {
+                io::Error::other(format!("Could not open SSH channel for SFTP: {error}"))
+            })
     }
-    // russh requires the open confirmation to obtain a Channel we can close.
-    let mut channel = timeout(CONNECT_TIMEOUT, ssh.handle.channel_open_session())
-        .await
-        .map_err(|_| timed_out("Opening the SSH channel for SFTP timed out"))?
-        .map_err(|error| {
-            io::Error::other(format!("Could not open SSH channel for SFTP: {error}"))
-        })?;
-    let requested = tokio::select! {
-        biased;
-        () = cancellation(cancelled) => Err(interrupted()),
-        result = timeout(CONNECT_TIMEOUT, request_sftp(&mut channel)) => {
-            result.unwrap_or_else(|_| Err(timed_out("SFTP subsystem request timed out")))
-        }
-    };
-    if let Err(error) = requested {
-        let _ = close_channel(channel).await;
-        return Err(error);
-    }
-    Ok(channel)
 }
 
-async fn cancellation(signal: &mut Option<oneshot::Receiver<()>>) {
+pub(super) async fn cancellation(signal: &mut Option<oneshot::Receiver<()>>) {
     if let Some(signal) = signal {
         let _ = signal.await;
     } else {
@@ -285,7 +309,7 @@ async fn directory_target(sftp: &SftpSession, path: &SftpString) -> io::Result<b
     }
 }
 
-fn sftp_error(operation: &str, error: Error) -> io::Error {
+pub(super) fn sftp_error(operation: &str, error: Error) -> io::Error {
     let kind = match &error {
         Error::Timeout => io::ErrorKind::TimedOut,
         Error::Status(status) => match status.status_code {

@@ -31,7 +31,7 @@ printf 'HOTP/T30/6 mfa - %s\n' "$(od -An -v -tx1 "$fixture/seed" | tr -d ' \n')"
 rm "$fixture/seed"
 
 mkdir -p /run/sshd
-for account in ordinary challenge mfa gateway; do
+for account in ordinary challenge mfa gateway tools; do
     useradd --create-home --shell /bin/sh "$account"
     printf '%s:%s\n' "$account" "$(cat "$seed/password")" | chpasswd
     mkdir -m 700 "/home/$account/.ssh"
@@ -53,12 +53,13 @@ UsePAM yes
 PubkeyAuthentication yes
 PasswordAuthentication yes
 KbdInteractiveAuthentication yes
-AllowUsers ordinary challenge mfa gateway
+AllowUsers ordinary challenge mfa gateway tools
 AllowTcpForwarding no
 AllowAgentForwarding no
 X11Forwarding no
-ForceCommand internal-sftp -R
-Subsystem sftp internal-sftp
+Subsystem sftp internal-sftp -R
+Match User *,!tools
+    ForceCommand internal-sftp -R
 Match User gateway
     AuthenticationMethods password
     AllowTcpForwarding local

@@ -387,6 +387,9 @@ fn start(
     rows: &[Row<Field>],
     limit: usize,
 ) -> usize {
+    if dialog.session_menu {
+        return dialog.session_scroll.min(limit);
+    }
     let focused = match &dialog.picker {
         Some(Picker::Search(search)) => Field::Result(search.selected),
         _ => dialog

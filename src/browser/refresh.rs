@@ -28,12 +28,16 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
         let Some(completion) = pool.next(Duration::ZERO) else {
             break;
         };
-        changed |= apply_completion(controller, completion);
+        changed |= apply_completion(controller, pool, completion);
     }
     changed
 }
 
-fn apply_completion(controller: &mut Controller, completion: crate::workers::Completion) -> bool {
+fn apply_completion(
+    controller: &mut Controller,
+    pool: &Pool,
+    completion: crate::workers::Completion,
+) -> bool {
     let request = completion.request;
     let app = &mut controller.app;
     match completion.value {
@@ -44,7 +48,7 @@ fn apply_completion(controller: &mut Controller, completion: crate::workers::Com
             app.complete_listing(pane, request.generation, result);
             before != listing_presentation(app, pane)
         }
-        Value::SftpListing(result) => app.complete_sftp(&request, result),
+        Value::SftpListing(result) => apply_sftp_listing(app, pool, &request, result),
         Value::SftpFile => app.complete_sftp_file(&request),
         Value::SftpIgnored(excluded) => app.complete_sftp_ignore(&request, excluded),
         Value::ParentIdentity(identity) => app.complete_parent_identity(&request, identity),
@@ -61,6 +65,20 @@ fn apply_completion(controller: &mut Controller, completion: crate::workers::Com
             true
         }
     }
+}
+
+fn apply_sftp_listing(
+    app: &mut App,
+    pool: &Pool,
+    request: &crate::app::Request,
+    result: Result<Vec<crate::fs::Entry>, String>,
+) -> bool {
+    let success = result.is_ok();
+    let applied = app.complete_sftp(request, result);
+    if success && applied {
+        pool.discover_ssh(request.pane);
+    }
+    applied
 }
 
 #[derive(Debug, PartialEq)]

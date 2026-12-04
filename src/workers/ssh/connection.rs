@@ -1,14 +1,27 @@
-use std::{io, ops::Deref, sync::Arc};
+use std::{
+    io,
+    ops::Deref,
+    sync::{Arc, Mutex, OnceLock},
+};
 
-use tokio::sync::mpsc;
+use tokio::{
+    runtime::Handle,
+    sync::{mpsc, oneshot, watch},
+};
 
-use crate::ssh::Session;
+use crate::ssh::{Session, capabilities::Capabilities};
 
 use super::reuse::Reuse;
 
 pub(crate) struct Connection {
     session: Option<Ownership>,
     pub(super) reuse: Option<Reuse>,
+    discovery: OnceLock<Discovery>,
+}
+
+struct Discovery {
+    result: watch::Receiver<Capabilities>,
+    cancel: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 enum Ownership {
@@ -24,6 +37,7 @@ impl Connection {
         Arc::new(Self {
             session: Some(Ownership::Managed(Box::new(session), retirement)),
             reuse,
+            discovery: OnceLock::new(),
         })
     }
 
@@ -31,7 +45,39 @@ impl Connection {
         Arc::new(Self {
             session: Some(Ownership::Borrowed(session)),
             reuse: None,
+            discovery: OnceLock::new(),
         })
+    }
+
+    pub(super) fn discover(self: &Arc<Self>, runtime: &Handle) {
+        self.discovery.get_or_init(|| {
+            let (cancel, cancelled) = oneshot::channel();
+            let (updates, result) = watch::channel(Capabilities::default());
+            let connection = self.clone();
+            runtime.spawn(async move { connection.deref().discover(cancelled, updates).await });
+            Discovery {
+                result,
+                cancel: Mutex::new(Some(cancel)),
+            }
+        });
+    }
+
+    pub(super) fn capabilities(&self) -> Capabilities {
+        self.discovery
+            .get()
+            .map_or_else(Capabilities::default, |discovery| {
+                *discovery.result.borrow()
+            })
+    }
+
+    pub(super) fn cancel_discovery(&self) {
+        if let Some(discovery) = self.discovery.get() {
+            discovery
+                .cancel
+                .lock()
+                .expect("SSH discovery cancellation")
+                .take();
+        }
     }
 }
 

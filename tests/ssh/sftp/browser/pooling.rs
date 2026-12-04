@@ -50,7 +50,7 @@ async fn panes_share_one_login_and_cancel_only_their_own_channels() {
     drop(release);
 }
 
-pub(super) fn listing_home(peer: &Peer) -> Home {
+pub(in crate::sftp) fn listing_home(peer: &Peer) -> Home {
     let home = Home::new(peer.port);
     write_hashed_host(
         &home.known_hosts(),

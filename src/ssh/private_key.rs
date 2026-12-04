@@ -13,10 +13,13 @@ use super::{
 
 impl Session {
     pub(crate) async fn key_factor(&mut self, user: &str, key: PrivateKey) -> io::Result<Factor> {
-        timeout(CONNECT_TIMEOUT, sign(&mut self.handle, user, key))
-            .await
-            .map_err(|_| timed_out("SSH authentication timed out"))??
-            .ok_or_else(rejected_credentials)
+        timeout(
+            CONNECT_TIMEOUT,
+            sign(self.authentication_handle(), user, key),
+        )
+        .await
+        .map_err(|_| timed_out("SSH authentication timed out"))??
+        .ok_or_else(rejected_credentials)
     }
 }
 

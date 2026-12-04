@@ -28,6 +28,7 @@ impl client::Handler for Client {
 struct Server {
     opened: mpsc::UnboundedSender<ChannelId>,
     closed: mpsc::UnboundedSender<ChannelId>,
+    confirm_first: Option<oneshot::Receiver<()>>,
 }
 
 impl server::Handler for Server {
@@ -48,8 +49,16 @@ impl server::Handler for Server {
         reply: server::ChannelOpenHandle,
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        reply.accept().await;
         self.opened.send(channel.id()).unwrap();
+        if let Some(confirm) = self.confirm_first.take() {
+            tokio::spawn(async move {
+                if confirm.await.is_ok() {
+                    reply.accept().await;
+                }
+            });
+        } else {
+            reply.accept().await;
+        }
         Ok(())
     }
 
@@ -69,7 +78,15 @@ async fn closes_a_backpressured_channel_without_losing_the_shared_transport() {
         let (opened, mut open) = mpsc::unbounded_channel();
         let (closed, mut close) = mpsc::unbounded_channel();
         let (adjusted, mut adjust) = mpsc::unbounded_channel();
-        let (ssh, peer) = connect(Server { opened, closed }, adjusted).await;
+        let (ssh, peer) = connect(
+            Server {
+                opened,
+                closed,
+                confirm_first: None,
+            },
+            adjusted,
+        )
+        .await;
         let channel = ssh.channel_open_session().await.unwrap();
         let peer_channel = open.recv().await.unwrap();
 
@@ -102,6 +119,180 @@ async fn closes_a_backpressured_channel_without_losing_the_shared_transport() {
     })
     .await
     .expect("SSH close fixture stalled");
+}
+
+#[tokio::test]
+async fn closes_late_confirmations_after_timeout_or_cancellation() {
+    for cancelled in [false, true] {
+        timeout(CONNECT_TIMEOUT, late_open(cancelled))
+            .await
+            .unwrap();
+    }
+}
+
+async fn late_open(cancelled: bool) {
+    let fixture = delayed_open().await;
+    let DelayedOpen {
+        opens,
+        ssh,
+        peer,
+        mut opened,
+        mut closed,
+        confirm,
+    } = fixture;
+    let foreground = Arc::new(tokio::sync::Semaphore::new(1));
+    let priority = if cancelled {
+        Priority::Foreground
+    } else {
+        Priority::Discovery
+    };
+    let slot = cancelled.then(|| foreground.clone().try_acquire_owned().unwrap());
+    let late = abandon_open(&opens, &ssh, &mut opened, priority, slot, !cancelled).await;
+    if cancelled {
+        assert_eq!(foreground.available_permits(), 0);
+    }
+    confirm.send(()).unwrap();
+    assert_eq!(closed.recv().await, Some(late));
+    let _released = foreground.acquire().await.unwrap();
+    let (next, _) = opens.open(&ssh, Priority::Foreground, None).await.unwrap();
+    let next_id = opened.recv().await.unwrap();
+    close_channel(next).await.unwrap();
+    assert_eq!(closed.recv().await, Some(next_id));
+    opens.stop().await;
+    finish(ssh, peer).await;
+}
+
+#[tokio::test]
+async fn bounds_abandoned_open_waiters_without_delaying_foreground_or_shutdown() {
+    timeout(CONNECT_TIMEOUT, async {
+        let DelayedOpen {
+            opens,
+            ssh,
+            peer,
+            mut opened,
+            mut closed,
+            confirm,
+        } = delayed_open().await;
+        let unanswered =
+            abandon_open(&opens, &ssh, &mut opened, Priority::Discovery, None, false).await;
+        for _ in 0..2 {
+            assert!(
+                timeout(
+                    Duration::from_millis(20),
+                    opens.open(&ssh, Priority::Discovery, None)
+                )
+                .await
+                .is_err()
+            );
+        }
+        let (next, _) = opens.open(&ssh, Priority::Foreground, None).await.unwrap();
+        let next_id = opened.recv().await.unwrap();
+        assert_ne!(next_id, unanswered);
+        assert!(opened.try_recv().is_err());
+        close_channel(next).await.unwrap();
+        assert_eq!(closed.recv().await, Some(next_id));
+        opens.stop().await;
+        finish(ssh, peer).await;
+        drop(confirm);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn transport_loss_releases_waiters_even_without_confirmation() {
+    use russh::Disconnect;
+    timeout(CONNECT_TIMEOUT, async {
+        let DelayedOpen {
+            opens,
+            ssh,
+            peer,
+            mut opened,
+            confirm,
+            ..
+        } = delayed_open().await;
+        abandon_open(&opens, &ssh, &mut opened, Priority::Discovery, None, false).await;
+        peer.handle()
+            .disconnect(
+                Disconnect::ByApplication,
+                "Fixture finished".into(),
+                String::new(),
+            )
+            .await
+            .unwrap();
+        peer.await.unwrap();
+        assert!(opens.open(&ssh, Priority::Discovery, None).await.is_err());
+        assert_eq!(Arc::strong_count(&ssh), 1);
+        drop(confirm);
+    })
+    .await
+    .unwrap();
+}
+
+struct DelayedOpen {
+    opens: super::super::channels::Openers,
+    ssh: Arc<client::Handle<Client>>,
+    peer: server::RunningSession<Server>,
+    opened: mpsc::UnboundedReceiver<ChannelId>,
+    closed: mpsc::UnboundedReceiver<ChannelId>,
+    confirm: oneshot::Sender<()>,
+}
+
+async fn delayed_open() -> DelayedOpen {
+    let (confirm, delay) = oneshot::channel();
+    let (opened, open) = mpsc::unbounded_channel();
+    let (closed, close) = mpsc::unbounded_channel();
+    let (adjusted, _) = mpsc::unbounded_channel();
+    let (ssh, peer) = connect(
+        Server {
+            opened,
+            closed,
+            confirm_first: Some(delay),
+        },
+        adjusted,
+    )
+    .await;
+    DelayedOpen {
+        opens: Default::default(),
+        ssh: Arc::new(ssh),
+        peer,
+        opened: open,
+        closed: close,
+        confirm,
+    }
+}
+
+async fn abandon_open(
+    opens: &super::super::channels::Openers,
+    ssh: &Arc<client::Handle<Client>>,
+    opened: &mut mpsc::UnboundedReceiver<ChannelId>,
+    priority: Priority,
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    expires: bool,
+) -> ChannelId {
+    let opening = opens.open(ssh, priority, slot);
+    tokio::pin!(opening);
+    let id = tokio::select! {
+        id = opened.recv() => id.unwrap(),
+        _ = &mut opening => panic!("open completed before confirmation"),
+    };
+    if expires {
+        assert!(
+            timeout(Duration::from_millis(30), &mut opening)
+                .await
+                .is_err()
+        );
+    }
+    id
+}
+
+async fn finish(ssh: Arc<client::Handle<Client>>, peer: server::RunningSession<Server>) {
+    let ssh = Arc::into_inner(ssh).expect("no open task owns the transport");
+    ssh.disconnect(russh::Disconnect::ByApplication, "Fixture complete", "")
+        .await
+        .unwrap();
+    assert!(matches!(ssh.await, Ok(()) | Err(russh::Error::Disconnect)));
+    peer.await.unwrap();
 }
 
 async fn connect(
