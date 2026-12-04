@@ -4,9 +4,15 @@ pub(crate) mod profiles;
 
 pub(crate) mod dialog;
 pub(crate) mod endpoint;
+mod factor;
 mod handshake;
 pub(crate) mod history;
+mod interactive;
+pub(crate) use factor::Factor;
 pub(crate) mod key_picker;
+mod private_key;
+pub(crate) use private_key::{key_load_error, read_private_key};
+use private_key::{private_key, rsa_hash};
 mod sftp;
 pub(crate) mod trust;
 
@@ -20,12 +26,11 @@ use std::{
 use russh::{
     Disconnect, client,
     keys::{
-        Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
+        Algorithm, HashAlg, PublicKey, PublicKeyOrCertificate,
         agent::{
             AgentIdentity,
             client::{AgentClient, AgentStream},
         },
-        load_secret_key,
     },
 };
 use tokio::time::timeout;
@@ -60,6 +65,9 @@ pub struct Session {
 pub(crate) enum Authentication {
     Password,
     Key(russh::keys::ssh_key::Fingerprint),
+    Interactive,
+    KeyMfa(russh::keys::ssh_key::Fingerprint),
+    PasswordMfa,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -127,35 +135,42 @@ impl Session {
         })
     }
 
-    pub(crate) async fn login(
+    async fn login(&mut self, user: &str, credentials: Credentials<'_>) -> io::Result<()> {
+        let factor = self.first_factor(user, credentials).await?;
+        self.finish(factor.complete()?);
+        Ok(())
+    }
+
+    pub(crate) fn finish(&mut self, authentication: Authentication) {
+        self.authentication = Some(authentication);
+    }
+
+    pub(crate) async fn first_factor(
         &mut self,
         user: &str,
         credentials: Credentials<'_>,
-    ) -> io::Result<()> {
-        let authentication = timeout(
+    ) -> io::Result<Factor> {
+        timeout(
             CONNECT_TIMEOUT,
             authenticate(&mut self.handle, user, credentials),
         )
         .await
-        .map_err(|_| timed_out("SSH authentication timed out"))??;
-        self.authentication = Some(authentication);
-        Ok(())
+        .map_err(|_| timed_out("SSH authentication timed out"))?
     }
 
-    pub(crate) async fn login_configured_agent(
+    pub(crate) async fn configured_agent_factor(
         &mut self,
         user: &str,
         paths: &[std::path::PathBuf],
-    ) -> io::Result<()> {
+    ) -> io::Result<Factor> {
         let allowed = identity_keys(paths).await?;
-        let authentication = timeout(
+        timeout(
             CONNECT_TIMEOUT,
             agent(&mut self.handle, user, Some(&allowed)),
         )
         .await
-        .map_err(|_| timed_out("SSH authentication timed out"))??;
-        self.authentication = Some(authentication.ok_or_else(rejected_credentials)?);
-        Ok(())
+        .map_err(|_| timed_out("SSH authentication timed out"))??
+        .ok_or_else(rejected_credentials)
     }
 
     pub(crate) fn filesystem_identity(&self) -> FilesystemIdentity {
@@ -285,17 +300,20 @@ async fn authenticate(
     handle: &mut client::Handle<PinnedHost>,
     user: &str,
     credentials: Credentials<'_>,
-) -> io::Result<Authentication> {
+) -> io::Result<Factor> {
     let accepted = match credentials {
         Credentials::PrivateKey { path, passphrase } => {
             private_key(handle, user, path, passphrase).await?
         }
-        Credentials::Password(password) => handle
-            .authenticate_password(user, password)
-            .await
-            .map_err(|e| io::Error::other(format!("SSH password authentication failed: {e}")))?
-            .success()
-            .then_some(Authentication::Password),
+        Credentials::Password(password) => Factor::accepted(
+            Authentication::Password,
+            handle
+                .authenticate_password(user, password)
+                .await
+                .map_err(|e| {
+                    io::Error::other(format!("SSH password authentication failed: {e}"))
+                })?,
+        ),
         Credentials::Agent => agent(handle, user, None).await?,
     };
     accepted.ok_or_else(rejected_credentials)
@@ -330,62 +348,11 @@ async fn identity_keys(paths: &[std::path::PathBuf]) -> io::Result<Vec<PublicKey
     .map_err(io::Error::other)
 }
 
-async fn private_key(
-    handle: &mut client::Handle<PinnedHost>,
-    user: &str,
-    path: &Path,
-    passphrase: Option<&str>,
-) -> io::Result<Option<Authentication>> {
-    let key = read_private_key(path, passphrase).await?;
-    let hash = if key.algorithm().is_rsa() {
-        Some(rsa_hash(handle).await?.ok_or_else(|| {
-            io::Error::other("SSH server offers no RSA/SHA-2 signature algorithm")
-        })?)
-    } else {
-        None
-    };
-    let identity = Authentication::Key(key.public_key().fingerprint(HashAlg::Sha256));
-    handle
-        .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
-        .await
-        .map_err(|e| io::Error::other(format!("SSH private-key authentication failed: {e}")))
-        .map(|result| result.success().then_some(identity))
-}
-
-pub(crate) async fn read_private_key(
-    path: &Path,
-    passphrase: Option<&str>,
-) -> io::Result<russh::keys::PrivateKey> {
-    let path = path.to_path_buf();
-    let passphrase = passphrase.map(russh::CryptoVec::from);
-    tokio::task::spawn_blocking(move || {
-        let passphrase = passphrase.as_ref().map(dialog::secret_text);
-        load_secret_key(&path, passphrase).map_err(|error| {
-            io::Error::other(format!(
-                "Could not load SSH private key {}: {error}",
-                path.display()
-            ))
-        })
-    })
-    .await
-    .map_err(io::Error::other)?
-}
-
-async fn rsa_hash(handle: &client::Handle<PinnedHost>) -> io::Result<Option<HashAlg>> {
-    let supported = handle
-        .best_supported_rsa_hash()
-        .await
-        .map_err(|e| io::Error::other(format!("Could not determine SSH RSA algorithms: {e}")))?;
-    // Some(None) is the legacy SHA-1 choice. When no list is available,
-    // try SHA-256 once. An authentication failure never selects SHA-1.
-    Ok(supported.unwrap_or(Some(HashAlg::Sha256)))
-}
-
 async fn agent(
     handle: &mut client::Handle<PinnedHost>,
     user: &str,
     allowed: Option<&[PublicKey]>,
-) -> io::Result<Option<Authentication>> {
+) -> io::Result<Option<Factor>> {
     let mut agent = open_agent().await?;
     let identities = agent
         .request_identities()
@@ -406,8 +373,8 @@ async fn agent(
             .authenticate_publickey_with(user, key, hash, &mut agent)
             .await
             .map_err(|e| io::Error::other(format!("SSH agent authentication failed: {e}")))?;
-        if result.success() {
-            return Ok(Some(identity));
+        if let Some(factor) = Factor::accepted(identity, result) {
+            return Ok(Some(factor));
         }
     }
     Ok(None)

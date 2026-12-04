@@ -72,7 +72,7 @@ function Start-RunServer {
     $command = @(switch -CaseSensitive ($Row.server) {
         'sftpgo' { '/fixture/sftpgo.sh' }
         'asyncssh' { '-c'; 'sh /fixture/layout.sh /home/tfm && exec python /usr/local/lib/tfm-ssh/asyncssh_server.py' }
-        default { '/usr/local/lib/tfm-ssh/openssh.sh' }
+        default { '/usr/local/lib/tfm-ssh/openssh.sh'; $Row.server }
     })
     Invoke-Docker run -d --init --name $server @platform --network $prefix --network-alias server --mount "type=volume,src=$prefix,dst=/fixture,readonly" --entrypoint /bin/sh $image @command | Out-Null
     Invoke-Docker inspect --format 'Container image {{.Image}}' $server

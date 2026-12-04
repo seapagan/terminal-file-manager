@@ -40,11 +40,16 @@ impl Reuse {
 
     async fn matches(&self, connection: &Connection, auth: &Auth, home: &Path) -> bool {
         match (auth, connection.authentication()) {
-            (Auth::Password(password), Authentication::Password) => self
-                .password
-                .as_ref()
-                .is_some_and(|(key, tag)| hmac::verify(key, password, tag.as_ref()).is_ok()),
-            (Auth::Key(path, passphrase), Authentication::Key(expected)) => {
+            (Auth::Automatic, _) | (Auth::Interactive, Authentication::Interactive) => true,
+            (Auth::Password(password), Authentication::Password | Authentication::PasswordMfa) => {
+                self.password
+                    .as_ref()
+                    .is_some_and(|(key, tag)| hmac::verify(key, password, tag.as_ref()).is_ok())
+            }
+            (
+                Auth::Key(path, passphrase),
+                Authentication::Key(expected) | Authentication::KeyMfa(expected),
+            ) => {
                 key_matches(
                     &key_picker::expand(path, home),
                     (!passphrase.is_empty()).then(|| secret_text(passphrase)),
@@ -52,13 +57,15 @@ impl Reuse {
                 )
                 .await
             }
-            (Auth::Agent, Authentication::Key(expected)) => self.agent_matches(*expected).await,
+            (Auth::Agent, Authentication::Key(expected) | Authentication::KeyMfa(expected)) => {
+                self.agent_matches(*expected).await
+            }
             _ => false,
         }
     }
 
     async fn agent_matches(&self, expected: russh::keys::ssh_key::Fingerprint) -> bool {
-        for path in &self.host.identities {
+        for path in self.host.identity_files() {
             if key_matches(path, None, expected).await {
                 return true;
             }
@@ -66,7 +73,7 @@ impl Reuse {
         let allowed = self
             .host
             .identities_only
-            .then_some(self.host.identities.as_slice());
+            .then_some(self.host.identity_files());
         self.host.agent && agent_proves(expected, allowed).await
     }
 }
@@ -87,6 +94,7 @@ pub(super) async fn find(
     home: &Path,
     auth: &Auth,
 ) -> Option<Arc<Connection>> {
+    let mut found: Option<Arc<Connection>> = None;
     for candidate in candidates.into_iter().flatten() {
         let Some(connection) = candidate.upgrade().filter(|session| !session.is_closed()) else {
             continue;
@@ -105,8 +113,20 @@ pub(super) async fn find(
             && reuse.matches(&connection, auth, home).await
             && !connection.is_closed()
         {
-            return Some(connection);
+            if let Some(previous) = &found
+                && !previous.is_closed()
+                && !same_identity(previous, &connection)
+            {
+                return None;
+            }
+            found = Some(connection);
         }
     }
-    None
+    found
+}
+
+fn same_identity(left: &Connection, right: &Connection) -> bool {
+    use Authentication::{Key, KeyMfa};
+    matches!((left.authentication(), right.authentication()), (Key(a), Key(b)) | (KeyMfa(a), KeyMfa(b)) if a == b)
+        && left.host_key().key_data() == right.host_key().key_data()
 }

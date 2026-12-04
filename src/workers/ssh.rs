@@ -10,7 +10,7 @@ pub(crate) use recovery::RecoveryEvent;
 use super::{Arc, Pool};
 use crate::ssh::{
     DISCONNECT_TIMEOUT, Session, config,
-    dialog::{Auth, Challenge, Connect, Target},
+    dialog::{Auth, Challenge, Connect, Exchange, Offer, Target, wait},
     endpoint::Endpoint,
     key_picker, trust,
 };
@@ -20,7 +20,11 @@ use reuse::Reuse;
 use russh::keys::HashAlg;
 use russh_sftp::{client::fs::ReadDir, protocol::SftpString};
 use std::{io, path::PathBuf, sync::Weak};
-use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+    time::timeout,
+};
 
 pub(crate) struct Connected {
     pub session: Arc<Connection>,
@@ -40,8 +44,7 @@ type ResultSlot = Option<Result<ConnectResult, String>>;
 pub(super) struct Attempt {
     cancel: Option<oneshot::Sender<()>>,
     result: JoinHandle<ResultSlot>,
-    challenge: oneshot::Receiver<Challenge>,
-    approve: Option<oneshot::Sender<bool>>,
+    offers: mpsc::Receiver<Offer>,
 }
 
 impl Pool {
@@ -53,8 +56,7 @@ impl Pool {
         self.cancel_ssh();
         let runtime = self.runtime.as_ref().expect("live runtime");
         let (cancel, cancelled) = oneshot::channel();
-        let (send_challenge, challenge) = oneshot::channel();
-        let (approve, approval) = oneshot::channel();
+        let (exchange, offers) = mpsc::channel(1);
         let [first, mut second] = self
             .sftp
             .each_ref()
@@ -69,34 +71,17 @@ impl Pool {
         let candidates = [first, second];
         let retirement = self.retirement();
         let result = runtime.spawn(open(
-            request,
-            cancelled,
-            send_challenge,
-            approval,
-            candidates,
-            retirement,
-            previous,
+            request, cancelled, exchange, candidates, retirement, previous,
         ));
         self.ssh_attempt = Some(Attempt {
             cancel: Some(cancel),
             result,
-            challenge,
-            approve: Some(approve),
+            offers,
         });
     }
 
-    pub(crate) fn ssh_challenge(&mut self) -> Option<Challenge> {
-        self.ssh_attempt.as_mut()?.challenge.try_recv().ok()
-    }
-
-    pub(crate) fn approve_ssh(&mut self, remember: bool) {
-        if let Some(send) = self
-            .ssh_attempt
-            .as_mut()
-            .and_then(|attempt| attempt.approve.take())
-        {
-            let _ = send.send(remember);
-        }
+    pub(crate) fn ssh_offer(&mut self) -> Option<Offer> {
+        self.ssh_attempt.as_mut()?.offers.try_recv().ok()
     }
 
     pub(crate) fn duplicate_ssh_host(&mut self, alias: String) {
@@ -290,8 +275,7 @@ type Candidates = [Option<Weak<Connection>>; super::PANE_COUNT];
 async fn open(
     request: Connect,
     mut cancelled: oneshot::Receiver<()>,
-    challenge: oneshot::Sender<Challenge>,
-    approval: oneshot::Receiver<bool>,
+    exchange: Exchange,
     candidates: Candidates,
     retirement: Retire,
     previous: Option<Arc<Connection>>,
@@ -300,7 +284,7 @@ async fn open(
         return tokio::select! {
             biased;
             _ = &mut cancelled => None,
-            result = recovery::reconnect(&previous, &request.auth, retirement, Some((challenge, approval))) => {
+            result = recovery::reconnect(&previous, &request.auth, retirement, Some(&exchange)) => {
                 Some(result.map(|next| ConnectResult::Recovered(previous, next)).map_err(|e| e.to_string()))
             }
         };
@@ -309,7 +293,7 @@ async fn open(
     let (session, endpoint) = tokio::select! {
         biased;
         _ = &mut cancelled => return None,
-        result = authenticate(request, challenge, approval, candidates, retirement) => match result {
+        result = authenticate(request, exchange, candidates, retirement) => match result {
             Ok(session) => session,
             Err(error) => return Some(Err(error)),
         },
@@ -329,8 +313,7 @@ async fn open(
 
 async fn authenticate(
     request: Connect,
-    challenge: oneshot::Sender<Challenge>,
-    approval: oneshot::Receiver<bool>,
+    exchange: Exchange,
     candidates: Candidates,
     retirement: Retire,
 ) -> Result<(Arc<Connection>, Endpoint), String> {
@@ -342,14 +325,16 @@ async fn authenticate(
     if let Some(session) = reuse::find(candidates, &host, &home, &auth).await {
         return Ok((session, endpoint));
     }
-    let mut session = verify(&host, challenge, approval)
-        .await
-        .map_err(|e| e.to_string())?;
-    login(&mut session, &host, &home, &auth)
+    let mut session = verify(&host, &exchange).await.map_err(|e| e.to_string())?;
+    let effective = login(&mut session, &host, &home, &auth, Some(&exchange))
         .await
         .map_err(|e| e.to_string())?;
     Ok((
-        Connection::owned(session, retirement, Some(Reuse::new(host, &home, &auth))),
+        Connection::owned(
+            session,
+            retirement,
+            Some(Reuse::new(host, &home, effective.as_ref().unwrap_or(&auth))),
+        ),
         endpoint,
     ))
 }
@@ -363,48 +348,47 @@ fn resolve(request: Connect) -> io::Result<(config::Direct, PathBuf, Auth)> {
             files: trust::Files::for_home(&home),
             endpoint,
             require_known: false,
-            identities: Vec::new(),
+            identities: None,
             agent: true,
             identities_only: false,
+            auth_policy: config::AuthPolicy::default(),
             preferred: russh::Preferred::DEFAULT,
         },
     };
     Ok((direct, home, request.auth))
 }
 
-async fn verify(
-    direct: &config::Direct,
-    challenge: oneshot::Sender<Challenge>,
-    approval: oneshot::Receiver<bool>,
-) -> io::Result<Session> {
+async fn verify(direct: &config::Direct, exchange: &Exchange) -> io::Result<Session> {
     match trust::negotiate(direct).await? {
         trust::Verified::Known(session) => Ok(session),
-        trust::Verified::FirstUse(key) => confirm_trust(direct, key, challenge, approval).await,
+        trust::Verified::FirstUse(key) => confirm_trust(direct, key, exchange).await,
     }
 }
 
 async fn confirm_trust(
     direct: &config::Direct,
     key: russh::keys::PublicKey,
-    challenge: oneshot::Sender<Challenge>,
-    approval: oneshot::Receiver<bool>,
+    exchange: &Exchange,
 ) -> io::Result<Session> {
     if direct.require_known {
         return Err(io::Error::other(
             "StrictHostKeyChecking requires a known SSH host key",
         ));
     }
-    challenge
-        .send(Challenge {
-            identity: direct.trust_name.clone(),
-            endpoint: direct.endpoint.to_string(),
-            algorithm: key.algorithm().to_string(),
-            fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
-        })
-        .map_err(|_| io::Error::other("SSH connection cancelled"))?;
-    let remember = approval
+    let (reply, response) = oneshot::channel();
+    exchange
+        .send(Offer::Trust(
+            Challenge {
+                identity: direct.trust_name.clone(),
+                endpoint: direct.endpoint.to_string(),
+                algorithm: key.algorithm().to_string(),
+                fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+            },
+            reply,
+        ))
         .await
         .map_err(|_| io::Error::other("SSH connection cancelled"))?;
+    let remember = wait(response).await?;
     trust::confirmed(direct, key, remember).await
 }
 
@@ -470,7 +454,7 @@ mod tests {
 
     fn queue_challenge(pool: &mut Pool, name: &str) {
         let (cancel, cancelled) = oneshot::channel();
-        let (offer, challenge) = oneshot::channel();
+        let (offer, offers) = mpsc::channel(1);
         let (approve, approval) = oneshot::channel();
         let result = pool.runtime.as_ref().unwrap().spawn(async {
             let _approval = approval;
@@ -480,17 +464,19 @@ mod tests {
         pool.ssh_attempt = Some(Attempt {
             cancel: Some(cancel),
             result,
-            challenge,
-            approve: Some(approve),
+            offers,
         });
         assert!(
             offer
-                .send(Challenge {
-                    identity: name.into(),
-                    endpoint: name.into(),
-                    fingerprint: "fixture".into(),
-                    algorithm: "ssh-ed25519".into(),
-                })
+                .try_send(Offer::Trust(
+                    Challenge {
+                        identity: name.into(),
+                        endpoint: name.into(),
+                        fingerprint: "fixture".into(),
+                        algorithm: "ssh-ed25519".into(),
+                    },
+                    approve
+                ))
                 .is_ok()
         );
     }
@@ -500,9 +486,11 @@ mod tests {
         let mut pool = Pool::new(IgnoreContext::isolated()).unwrap();
         queue_challenge(&mut pool, "abandoned");
         pool.cancel_ssh();
-        assert!(pool.ssh_challenge().is_none());
+        assert!(pool.ssh_offer().is_none());
         queue_challenge(&mut pool, "current");
-        assert_eq!(pool.ssh_challenge().unwrap().identity, "current");
+        assert!(
+            matches!(pool.ssh_offer(), Some(Offer::Trust(challenge, _)) if challenge.identity == "current")
+        );
         pool.shutdown_ssh().unwrap();
     }
 }

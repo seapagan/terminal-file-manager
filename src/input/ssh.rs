@@ -90,12 +90,32 @@ fn apply_dialog(controller: &mut Controller, intent: Intent) {
             Ok(change) => controller.ssh_profile_change = Some(change),
             Err(error) => dialog.error = Some(error),
         },
-        Intent::Trust(remember) => {
-            dialog.trust = None;
-            controller.ssh_approval = Some(remember);
-        }
+        Intent::Trust(_) | Intent::Answer => submit_offer(dialog, intent),
         Intent::Pick(index) => pick(dialog, index),
         _ => unreachable!("dialogue-only SSH action"),
+    }
+}
+
+fn submit_offer(dialog: &mut Dialog, intent: Intent) {
+    let decision = match intent {
+        Intent::Trust(remember) => {
+            dialog.trust = None;
+            remember
+        }
+        Intent::Answer => {
+            if let Some(round) = dialog.round.take() {
+                round.submit();
+            }
+            return;
+        }
+        _ => unreachable!("SSH offer action"),
+    };
+    confirm(dialog, decision);
+}
+
+fn confirm(dialog: &mut Dialog, answer: bool) {
+    if let Some(reply) = dialog.confirm.take() {
+        let _ = reply.send(answer);
     }
 }
 
@@ -318,28 +338,35 @@ fn form_key(
     layout: Option<&crate::ui::ssh::Layout>,
 ) -> Option<Intent> {
     let layout = layout?;
-    if dialog.connecting {
+    if dialog.connecting && dialog.round.is_none() {
         return pending_key(dialog, key, layout);
     }
     match key.code {
         KeyCode::Enter if key.kind == KeyEventKind::Press => {
             return activate_form(dialog, layout);
         }
-        KeyCode::F(3) if dialog.can_pick_host() => {
-            return Some(Intent::Hosts);
+        _ => {
+            if let Some(intent) = form_shortcut(dialog, key.code) {
+                return Some(intent);
+            }
+            form_navigation(dialog, key, layout);
         }
-        KeyCode::F(4) if dialog.can_pick_key() => {
-            return Some(Intent::Browse);
-        }
-        _ => form_navigation(dialog, key, layout),
     }
     None
+}
+
+fn form_shortcut(dialog: &Dialog, code: KeyCode) -> Option<Intent> {
+    match code {
+        KeyCode::F(3) if dialog.can_pick_host() => Some(Intent::Hosts),
+        KeyCode::F(4) if dialog.can_pick_key() => Some(Intent::Browse),
+        _ => None,
+    }
 }
 
 fn activate_form(dialog: &Dialog, layout: &crate::ui::ssh::Layout) -> Option<Intent> {
     match dialog.focus {
         Field::Button(index) => layout.action(index),
-        _ if dialog.management.is_some() => layout.action(0),
+        _ if dialog.management.is_some() || dialog.round.is_some() => layout.action(0),
         _ => Some(Intent::Connect),
     }
 }
@@ -365,6 +392,11 @@ fn form_navigation(dialog: &mut Dialog, key: KeyEvent, layout: &crate::ui::ssh::
     match key.code {
         KeyCode::Tab => dialog.step(1, layout.buttons()),
         KeyCode::BackTab => dialog.step(-1, layout.buttons()),
+        KeyCode::PageUp | KeyCode::PageDown if dialog.round.is_some() => {
+            if let Some(round) = &mut dialog.round {
+                round.scroll = Some(layout.challenge_page(key.code == KeyCode::PageDown));
+            }
+        }
         _ => edit(dialog, key),
     }
 }
@@ -379,7 +411,7 @@ fn edit(dialog: &mut Dialog, key: KeyEvent) {
     } else if let Some((text, editor)) = dialog.editor() {
         let edit = editor.key(text, key, LIMIT);
         dialog.field_edited(edit);
-    } else if dialog.focus == Field::Secret {
+    } else if matches!(dialog.focus, Field::Secret | Field::Answer(_)) {
         match key.code {
             KeyCode::Backspace => dialog.erase_secret(),
             KeyCode::Char(character) => insert(dialog, character.encode_utf8(&mut [0; 4])),
@@ -389,7 +421,7 @@ fn edit(dialog: &mut Dialog, key: KeyEvent) {
 }
 
 fn insert(dialog: &mut Dialog, text: &str) {
-    if dialog.connecting
+    if dialog.connecting && dialog.round.is_none()
         || dialog.session_menu
         || matches!(dialog.management, Some(Management::Remove(_)))
         || text.len() > LIMIT
@@ -416,7 +448,7 @@ fn insert_form(dialog: &mut Dialog, text: &str) {
     if let Some((value, editor)) = dialog.editor() {
         let edit = editor.insert(value, text, LIMIT);
         dialog.field_edited(edit);
-    } else if dialog.focus == Field::Secret {
+    } else if matches!(dialog.focus, Field::Secret | Field::Answer(_)) {
         dialog.append_secret(text, LIMIT);
     }
 }

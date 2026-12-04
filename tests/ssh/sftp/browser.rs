@@ -1,6 +1,8 @@
 //! Exercise the instrumented application against the owned loopback SSH fixture.
 #[path = "browser/hosts.rs"]
 pub(crate) mod hosts;
+#[path = "browser/interactive.rs"]
+pub(crate) mod interactive;
 #[path = "browser/pooling.rs"]
 pub(crate) mod pooling;
 #[path = "browser/recovery.rs"]
@@ -45,6 +47,10 @@ impl Home {
     fn command(&self) -> CommandBuilder {
         let mut command = browsing_command(self.root.path());
         command.env("ProgramData", self.root.path().join("data"));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if std::env::var_os(crate::agent::OWNED_SOCKET).is_none() {
+            command.env_remove("SSH_AUTH_SOCK");
+        }
         command
     }
 

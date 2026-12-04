@@ -23,14 +23,31 @@ const USER: &str = "test-user";
 const PASSWORD: &str = "loopback-fixture-password";
 const LIMIT: Duration = Duration::from_secs(10);
 
+#[path = "ssh/interactive.rs"]
+mod interactive;
+
 struct Server {
     attempts: Arc<AtomicUsize>,
     client_key: PublicKey,
     sftp: sftp::Subsystem,
+    challenge: Option<interactive::Login>,
 }
 
 impl server::Handler for Server {
     type Error = russh::Error;
+
+    async fn auth_none(&mut self, _: &str) -> Result<Auth, Self::Error> {
+        use russh::MethodKind::{Password, PublicKey};
+        const NORMAL: &[russh::MethodKind] = &[PublicKey, Password];
+        let methods = self
+            .challenge
+            .as_ref()
+            .map_or(NORMAL, interactive::Login::methods);
+        Ok(Auth::Reject {
+            proceed_with_methods: Some(methods.into()),
+            partial_success: false,
+        })
+    }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.attempts.fetch_add(1, Ordering::Relaxed);
@@ -46,13 +63,25 @@ impl server::Handler for Server {
         user: &str,
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        Ok(
-            if user == USER && key.public_key.key_data() == self.client_key.key_data() {
-                Auth::Accept
-            } else {
-                Auth::reject()
-            },
-        )
+        if user != USER || key.public_key.key_data() != self.client_key.key_data() {
+            return Ok(Auth::reject());
+        }
+        Ok(self
+            .challenge
+            .as_mut()
+            .map_or(Auth::Accept, interactive::Login::accept_key))
+    }
+
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        user: &str,
+        _: &str,
+        response: Option<server::Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        Ok(match &mut self.challenge {
+            Some(login) if user == USER => login.respond(response),
+            _ => Auth::reject(),
+        })
     }
 
     async fn channel_open_session(
@@ -112,6 +141,14 @@ impl Peer {
         subsystems: [sftp::Subsystem; N],
         preferred: russh::Preferred,
     ) -> Self {
+        Self::start_server(subsystems, preferred, None).await
+    }
+
+    async fn start_server<const N: usize>(
+        subsystems: [sftp::Subsystem; N],
+        preferred: russh::Preferred,
+        challenge_key_required: Option<bool>,
+    ) -> Self {
         let key = fixture_key(1);
         let host_key = key.public_key().clone();
         let config = Arc::new(server::Config {
@@ -133,6 +170,7 @@ impl Peer {
                     attempts: counter.clone(),
                     client_key: fixture_key(2).public_key().clone(),
                     sftp,
+                    challenge: challenge_key_required.map(interactive::Login::new),
                 };
                 connections.push(server::run_stream(config.clone(), socket, handler).await);
             }
@@ -266,7 +304,7 @@ mod agent {
 
     use super::{Credentials, Duration, LIMIT, Peer, fixture_key, timeout};
 
-    const OWNED_SOCKET: &str = "TFM_TEST_OWNED_AGENT_SOCKET";
+    pub(super) const OWNED_SOCKET: &str = "TFM_TEST_OWNED_AGENT_SOCKET";
 
     struct OwnedAgent(Child);
 
@@ -332,6 +370,7 @@ mod agent {
         agent.add_identity(&fixture_key(2), &[]).await.unwrap();
         super::sftp::browser::hosts::restricted_agent_uses_only_the_configured_public_key().await;
         super::sftp::browser::pooling::shares_an_agent_login().await;
+        super::sftp::browser::interactive::agent_completes_mfa().await;
         super::sftp::browser::recovery::agent_reauthenticates_after_transport_loss().await;
         let peer = Peer::start().await;
         let session = peer.connect(Credentials::Agent).await.unwrap();
@@ -370,3 +409,9 @@ mod agent {
 mod interoperability;
 #[path = "ssh/proxy.rs"]
 mod proxy;
+
+#[test]
+#[ignore = "requires the Debian Docker fixture's OpenSSH PAM listener"]
+fn openssh_mfa() {
+    interoperability::check_openssh_mfa();
+}

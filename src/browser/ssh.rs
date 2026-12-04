@@ -3,7 +3,7 @@ mod recovery;
 use crate::{
     notifications::Severity,
     ssh::{
-        dialog::{EditSource, Search, hosts},
+        dialog::{EditSource, Field, Offer, Search, hosts},
         key_picker::Picker,
     },
 };
@@ -24,18 +24,32 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
     if let Some(request) = controller.ssh_request.take() {
         pool.connect_ssh(request, dialog.reconnect.then_some(dialog.pane));
     }
-    if let Some(remember) = controller.ssh_approval.take() {
-        pool.approve_ssh(remember);
-    }
-    if let Some(challenge) = pool.ssh_challenge() {
-        dialog.trust = Some(challenge);
-        dialog.choice = 2;
+    if let Some(offer) = pool.ssh_offer() {
+        show_offer(dialog, offer);
         return true;
     }
     if let Some(result) = pool.ssh_result() {
         return complete(controller, pool, result);
     }
     changed
+}
+
+fn show_offer(dialog: &mut crate::ssh::dialog::Dialog, offer: Offer) {
+    match offer {
+        Offer::Trust(challenge, reply) => {
+            dialog.trust = Some(challenge);
+            dialog.confirm = Some(reply);
+            dialog.choice = 2;
+        }
+        Offer::Interactive(round) => {
+            dialog.focus = if round.prompts.is_empty() {
+                Field::Button(0)
+            } else {
+                Field::Answer(0)
+            };
+            dialog.round = Some(round);
+        }
+    }
 }
 
 fn collect_retired(controller: &mut Controller, pool: &mut Pool) -> bool {
@@ -185,6 +199,8 @@ fn complete(
             let dialog = controller.app.ssh_dialog.as_mut().expect("SSH dialogue");
             dialog.connecting = false;
             dialog.trust = None;
+            dialog.confirm = None;
+            dialog.round = None;
             controller
                 .app
                 .notify(Severity::Error, crate::ui::clean(&error));

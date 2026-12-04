@@ -291,6 +291,9 @@ Run the applicable matrix on the candidate revision before committing.
 If both tiers apply, the full run covers smoke. If Docker is unavailable,
 explicitly report which matrix verification remains outstanding.
 
+For interactive authentication and real TOTP, use the
+[manual Docker fixture](tests/fixtures/ssh/README.md#manual-totp-fixture).
+
 ### Native client and server
 
 Run the shared contract with a native TFM build and a native OpenSSH server on

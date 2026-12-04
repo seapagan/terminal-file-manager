@@ -10,11 +10,10 @@ use std::{
 };
 
 use crate::ssh::{
-    dialog::{Auth, Challenge, Dialog, Field, Method},
+    dialog::{Auth, Dialog, Exchange, Field, Method},
     key_picker, trust,
 };
 use tokio::{
-    sync::oneshot,
     task::JoinHandle,
     time::{sleep, timeout},
 };
@@ -22,7 +21,6 @@ use tokio::{
 use super::{Connection, Pool, Retire, Reuse, confirm_trust, login};
 
 type Attempt = JoinHandle<io::Result<Arc<Connection>>>;
-type Approval = (oneshot::Sender<Challenge>, oneshot::Receiver<bool>);
 
 pub(in crate::workers) struct Lost {
     connection: Weak<Connection>,
@@ -47,6 +45,7 @@ pub(super) enum Authentication {
     Agent,
     Key(PathBuf, bool),
     Password,
+    Interactive,
 }
 
 impl Authentication {
@@ -57,6 +56,8 @@ impl Authentication {
                 Self::Key(key_picker::expand(path, home), !secret.is_empty())
             }
             Auth::Password(_) => Self::Password,
+            Auth::Interactive => Self::Interactive,
+            Auth::Automatic => unreachable!("automatic authentication resolves a recovery recipe"),
         }
     }
 
@@ -76,9 +77,10 @@ impl Authentication {
                 Method::Key
             }
             Self::Password => Method::Password,
+            Self::Interactive => Method::Interactive,
         };
         dialog.focus = match self {
-            Self::Agent | Self::Key(_, false) => Field::Button(0),
+            Self::Agent | Self::Key(_, false) | Self::Interactive => Field::Button(0),
             _ => Field::Secret,
         };
     }
@@ -151,6 +153,14 @@ impl Pool {
 
     fn start_recovery(&self, old: Arc<Connection>) -> Option<Attempt> {
         let auth = old.reuse.as_ref()?.authentication.unattended()?;
+        if matches!(
+            old.authentication(),
+            crate::ssh::Authentication::Interactive
+                | crate::ssh::Authentication::KeyMfa(_)
+                | crate::ssh::Authentication::PasswordMfa
+        ) {
+            return None;
+        }
         let retirement = self.retirement();
         let runtime = self.runtime.as_ref().expect("live runtime");
         Some(runtime.spawn(retry(old, auth, retirement)))
@@ -249,7 +259,7 @@ pub(super) async fn reconnect(
     old: &Connection,
     auth: &Auth,
     retirement: Retire,
-    manual: Option<Approval>,
+    manual: Option<&Exchange>,
 ) -> io::Result<Arc<Connection>> {
     let host = &old
         .reuse
@@ -257,7 +267,7 @@ pub(super) async fn reconnect(
         .ok_or_else(|| io::Error::other("Reconnect using the SSH host form"))?
         .host;
     let mut session = trusted_session(host, old.host_key(), manual).await?;
-    login(&mut session, host, Path::new(""), auth)
+    login(&mut session, host, Path::new(""), auth, manual)
         .await
         .map_err(|error| reconnect_login_error(&session, error))?;
     if session.authentication() != old.authentication() {
@@ -282,17 +292,17 @@ fn reconnect_login_error(session: &crate::ssh::Session, error: io::Error) -> io:
 async fn trusted_session(
     host: &crate::ssh::config::Direct,
     expected: &russh::keys::PublicKey,
-    manual: Option<Approval>,
+    manual: Option<&Exchange>,
 ) -> io::Result<crate::ssh::Session> {
     match trust::negotiate(host).await? {
         trust::Verified::Known(session) if session.host_key().key_data() == expected.key_data() => {
             Ok(session)
         }
         trust::Verified::FirstUse(key) if key.key_data() == expected.key_data() => {
-            let (challenge, approval) = manual.ok_or_else(|| {
+            let exchange = manual.ok_or_else(|| {
                 denied("SSH host trust requires confirmation. Use Alt+s to reconnect.")
             })?;
-            confirm_trust(host, key, challenge, approval).await
+            confirm_trust(host, key, exchange).await
         }
         _ => Err(denied("SSH host key changed since the pane was connected")),
     }

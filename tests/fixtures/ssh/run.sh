@@ -63,7 +63,7 @@ start_server() {
     case "$1" in
         sftpgo) set -- /bin/sh /fixture/sftpgo.sh ;;
         asyncssh) set -- /bin/sh -c 'sh /fixture/layout.sh /home/tfm && exec python /usr/local/lib/tfm-ssh/asyncssh_server.py' ;;
-        *) set -- /bin/sh /usr/local/lib/tfm-ssh/openssh.sh ;;
+        *) set -- /bin/sh /usr/local/lib/tfm-ssh/openssh.sh "$1" ;;
     esac
     if [ "$name" != sftpgo ]; then
         docker build --load --pull --no-cache ${platform:+--platform="$platform"} --iidfile "$state/server" \

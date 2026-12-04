@@ -92,16 +92,25 @@ impl Config {
 }
 
 fn method(opts: &Options, has_identity: bool) -> Method {
-    let password_first = opts
-        .value("preferredauthentications")
-        .is_some_and(|value| value.split(',').next() == Some("password"));
-    if opts.value("pubkeyauthentication") == Some("no") || password_first {
-        Method::Password
-    } else if has_identity {
+    let enabled = opts.auth_policy();
+    let public_key = if has_identity {
         Method::Key
     } else {
         Method::Agent
-    }
+    };
+    let order = opts
+        .value("preferredauthentications")
+        .unwrap_or("publickey,keyboard-interactive,password");
+    order
+        .split(',')
+        .filter_map(|method| match method {
+            "publickey" => Some(public_key),
+            "password" => Some(Method::Password),
+            "keyboard-interactive" => Some(Method::Interactive),
+            _ => None,
+        })
+        .find(|method| enabled.permits(*method))
+        .unwrap_or(public_key)
 }
 
 fn record_auth_changes(
@@ -117,12 +126,10 @@ fn record_auth_changes(
             }
         }
     }
-    let auth = if method == Method::Password {
-        super::Auth::Password(Default::default())
-    } else {
-        super::Auth::Agent
-    };
-    if opts.check_auth(&auth).is_err() {
+    let policy = opts.auth_policy();
+    if !policy.permits(method)
+        || matches!(method, Method::Agent | Method::Key) && !policy.permits(Method::Interactive)
+    {
         omitted.insert("authentication restrictions".into());
     }
     record_identity_changes(omitted, opts, method, has_identity);
@@ -136,7 +143,7 @@ fn record_identity_changes(
 ) {
     if let Some(files) = opts
         .values("identityfile")
-        .filter(|_| method != Method::Password)
+        .filter(|_| matches!(method, Method::Agent | Method::Key))
     {
         if method == Method::Key && files.len() > 1 {
             omitted.insert("additional identity files".into());

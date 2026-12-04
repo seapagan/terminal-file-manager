@@ -123,3 +123,50 @@ fn a_secret_field_only_supplies_masked_text_to_the_renderer() {
     dialog.change_method(1);
     assert!(dialog.secret_text().is_empty());
 }
+
+#[tokio::test]
+async fn challenge_scrolling_exposes_long_sanitized_server_instructions() {
+    use crate::ssh::dialog::{Offer, Round};
+    let (send, mut offers) = tokio::sync::mpsc::channel(1);
+    let pending = tokio::spawn(async move {
+        Round::ask(
+            &send,
+            "test@host:22".into(),
+            "Second factor".into(),
+            format!("First line\n{}\nLast line", "Long instruction\n".repeat(12)),
+            vec![russh::client::Prompt {
+                prompt: "Code \x1b[?1000h".into(),
+                echo: false,
+            }],
+        )
+        .await
+    });
+    let Offer::Interactive(round) = offers.recv().await.unwrap() else {
+        panic!("expected authentication challenge")
+    };
+    let mut dialog = Dialog::default();
+    dialog.round = Some(round);
+    dialog.focus = Field::Answer(0);
+    let area = Rect::new(0, 0, 40, 15);
+    let focused = layout(&dialog, area);
+    let text = |layout: &Layout| {
+        layout
+            .rows
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<String>()
+    };
+    assert!(text(&focused).contains("Code \\u{1b}[?1000h"));
+    assert!(!text(&focused).contains('\x1b'));
+    dialog.round.as_mut().unwrap().scroll = Some(focused.challenge_page(false));
+    let earlier = layout(&dialog, area);
+    assert!(earlier.scroll < focused.scroll);
+    assert_eq!(earlier.challenge_page(true), focused.scroll);
+    dialog.step(1, [0, 1].into_iter());
+    assert_eq!(dialog.focus, Field::Button(0));
+    drop(dialog);
+    assert_eq!(
+        pending.await.unwrap().unwrap_err().kind(),
+        std::io::ErrorKind::Interrupted
+    );
+}

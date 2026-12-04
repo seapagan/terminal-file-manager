@@ -50,10 +50,18 @@ host, compare the SHA256 fingerprint with one from your administrator or another
 trusted source. Choose **Trust once** or **Trust and remember**. TFM refuses
 changed or revoked keys.
 
-On the Authentication row, use Left or Right to choose **SSH agent**,
-**Private key**, or **Password**. In Private key mode, press F4 to search
-`~/.ssh`, or enter a key path such as `~/.ssh/id_ed25519`. Enter the passphrase
-if the key is encrypted. The history keeps the 24 most recently used connections.
+**Automatic** is the default. TFM uses the methods the server offers and the
+OpenSSH alias allows. For a literal endpoint, it looks for `id_rsa`,
+`id_ecdsa` and `id_ed25519` in `~/.ssh`. It prompts for a key passphrase,
+password or keyboard-interactive answers when needed, including an OTP
+after key authentication. Use Left or
+Right on the Authentication row to choose **SSH agent**, **Private key**,
+**Password**, or **Keyboard-interactive** explicitly. In Private key mode,
+press F4 to search `~/.ssh`, or enter a key path and its passphrase if needed.
+
+A second pane connecting to the same account can reuse a compatible live
+session after TFM checks host trust. If the connection is lost, TFM needs
+fresh answers to reconnect. The history keeps the 24 most recently used hosts.
 
 Use Tab or Shift+Tab to move between fields and buttons. Press Enter to
 connect or activate the focused button. Press `?` for dialogue help, or F1
@@ -70,8 +78,9 @@ its configured host, port and user. Both connect directly. For aliases, TFM
 uses configured identity files and the agent, and honours `HostKeyAlias`,
 `UserKnownHostsFile` and `GlobalKnownHostsFile`. Select Private key to enter
 a passphrase for an encrypted key. TFM rejects settings that require
-unsupported routing, authentication or trust. Jump hosts and
-keyboard-interactive authentication are separate M3 follow-ups.
+unsupported routing, authentication or trust. For aliases, TFM honours
+`KbdInteractiveAuthentication` and the enabled methods in
+`PreferredAuthentications`.
 `IdentitiesOnly yes` limits the agent to keys matching configured identity
 files. `Ciphers`, `KexAlgorithms` and `MACs` accept replacement lists and
 the `+`, `-` and `^` modifiers within TFM’s supported transport algorithms.

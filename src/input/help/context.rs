@@ -255,7 +255,10 @@ fn editing(app: &App, topic: HelpTopic) -> bool {
         HelpTopic::Ssh(SshHelpTopic::Connect | SshHelpTopic::Manage) => {
             app.ssh_dialog.as_ref().is_some_and(|dialog| {
                 use crate::ssh::dialog::Field;
-                matches!(dialog.focus, Field::Name | Field::Identity | Field::Secret)
+                matches!(
+                    dialog.focus,
+                    Field::Name | Field::Identity | Field::Secret | Field::Answer(_)
+                )
             })
         }
         HelpTopic::Ssh(SshHelpTopic::Keys | SshHelpTopic::Hosts) => true,

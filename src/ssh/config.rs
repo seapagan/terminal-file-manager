@@ -4,7 +4,11 @@ mod draft;
 pub(crate) use draft::Draft;
 mod read;
 
-use super::{dialog::Auth, endpoint::Endpoint, key_picker, trust};
+use super::{
+    dialog::{Auth, Method},
+    endpoint::Endpoint,
+    key_picker, trust,
+};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -16,13 +20,18 @@ pub(crate) struct Direct {
     pub trust_name: String,
     pub files: trust::Files,
     pub require_known: bool,
-    pub identities: Vec<PathBuf>,
+    pub identities: Option<Vec<PathBuf>>,
     pub agent: bool,
     pub identities_only: bool,
+    pub auth_policy: AuthPolicy,
     pub preferred: russh::Preferred,
 }
 
 impl Direct {
+    pub(crate) fn identity_files(&self) -> &[PathBuf] {
+        self.identities.as_deref().unwrap_or_default()
+    }
+
     pub(crate) fn compatible(&self, other: &Self) -> bool {
         (
             &self.endpoint,
@@ -32,6 +41,7 @@ impl Direct {
             &self.identities,
             self.agent,
             self.identities_only,
+            &self.auth_policy,
         ) == (
             &other.endpoint,
             &other.trust_name,
@@ -40,7 +50,27 @@ impl Direct {
             &other.identities,
             other.agent,
             other.identities_only,
+            &other.auth_policy,
         ) && transport(&self.preferred) == transport(&other.preferred)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AuthPolicy(pub Vec<Method>);
+
+impl Default for AuthPolicy {
+    fn default() -> Self {
+        Self(vec![Method::Key, Method::Interactive, Method::Password])
+    }
+}
+
+impl AuthPolicy {
+    pub fn permits(&self, method: Method) -> bool {
+        match method {
+            Method::Automatic => !self.0.is_empty(),
+            Method::Agent => self.0.contains(&Method::Key),
+            method => self.0.contains(&method),
+        }
     }
 }
 
@@ -146,26 +176,21 @@ impl Config {
             paths("globalknownhostsfile", global)?,
             opts.value("hashknownhosts") == Some("yes"),
         );
-        let identities = paths("identityfile", self.default_identities())?;
+        let identities = paths("identityfile", default_identities(&self.home))?;
         if identities.len() > 16 {
             return Err(invalid("SSH config exceeds 16 identity files"));
         }
         Ok(Direct {
             endpoint,
             trust_name,
-            identities,
+            identities: Some(identities),
             agent: opts.value("identityagent") != Some("none"),
             identities_only: opts.value("identitiesonly") == Some("yes"),
+            auth_policy: opts.auth_policy(),
             preferred: algorithms::preferences(&opts)?,
             files,
             require_known: opts.value("stricthostkeychecking") == Some("yes"),
         })
-    }
-
-    fn default_identities(&self) -> Vec<PathBuf> {
-        ["id_rsa", "id_ecdsa", "id_ed25519"]
-            .map(|name| self.home.join(".ssh").join(name))
-            .into()
     }
 
     fn paths(
@@ -277,3 +302,9 @@ fn invalid(message: &str) -> io::Error {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn default_identities(home: &Path) -> Vec<PathBuf> {
+    ["id_rsa", "id_ecdsa", "id_ed25519"]
+        .map(|name| home.join(".ssh").join(name))
+        .into()
+}

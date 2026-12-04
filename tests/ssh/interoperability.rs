@@ -470,3 +470,42 @@ fn interop_terminal(mut command: CommandBuilder) -> (CommandBuilder, &'static [u
         (command, b"\x1b[?1049l")
     }
 }
+
+pub(super) fn check_openssh_mfa() {
+    let fixture = Fixture::from_env();
+    let local = tempfile::tempdir().unwrap();
+    let home = local.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::create_dir(home.join("other")).unwrap();
+    fs::write(home.join("local-marker"), "").unwrap();
+    fs::copy(
+        fixture.root.join("client"),
+        home.join(".ssh/fixture-identity"),
+    )
+    .unwrap();
+    write_hashed_host(
+        &home.join(".ssh/known_hosts"),
+        &format!("[{}]:{}", fixture.host, fixture.port),
+        &fixture.host_key,
+    );
+    let endpoint = format!("{}@{}:{}", fixture.user, fixture.host, fixture.port);
+    let password = fs::read_to_string(fixture.root.join("fixture/password")).unwrap();
+    for request in [
+        format!("{endpoint}\t\x1b[C\t~/.ssh/fixture-identity\r"),
+        format!("{endpoint}\r"),
+    ] {
+        let output = drive_browsing(
+            browsing_command(home),
+            &[
+                ("local-marker", "\x1bs"),
+                ("Authentication", &request),
+                ("Password:", &format!("{password}\r")),
+                ("SSH read-only", "q"),
+            ],
+        );
+        assert!(
+            !output.contains(&password),
+            "PAM response leaked in terminal output"
+        );
+    }
+}

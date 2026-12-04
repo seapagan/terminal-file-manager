@@ -198,7 +198,12 @@ pub(crate) async fn restricted_agent_uses_only_the_configured_public_key() {
     fs::write(ssh.join("config"), format!(
         "Host excluded\n{address}\nIdentityFile ~/.ssh/other.pub\nHost allowed\n{address}\nIdentityFile ~/.ssh/allowed\nHost encrypted\n{address}\nIdentityFile ~/.ssh/encrypted\n",
     )).unwrap();
-    let enter = [("local-marker", "\x1bs"), ("Authentication", "excluded\r")];
+    let agent = |alias: &str| format!("{alias}\t\x1b[C\x1b[C\x1b[C\r");
+    let excluded = agent("excluded");
+    let enter = [
+        ("local-marker", "\x1bs"),
+        ("Authentication", excluded.as_str()),
+    ];
     let mut rejected = enter.to_vec();
     rejected.extend([
         ("SSH server rejected the credentials", "\x1b"),
@@ -206,12 +211,13 @@ pub(crate) async fn restricted_agent_uses_only_the_configured_public_key() {
     ]);
     let transcript = home.run(&rejected);
     assert!(!transcript.contains("SSH read-only"));
-    for (endpoint, mut received) in [("allowed\r", allowed), ("encrypted\r", encrypted)] {
+    for (endpoint, mut received) in [("allowed", allowed), ("encrypted", encrypted)] {
+        let endpoint = agent(endpoint);
         home.run(&[
             ("local-marker", "\x1bs"),
-            ("Authentication", endpoint),
+            ("Authentication", &endpoint),
             ("SSH read-only", "\t\x1bs"),
-            ("Authentication", endpoint),
+            ("Authentication", &endpoint),
             ("SSH read-only", "q"),
         ]);
         for _ in 0..2 {

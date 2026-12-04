@@ -34,7 +34,7 @@ fn includes_aliases_and_preserves_first_values_in_glob_order() {
     assert_eq!(config.aliases().unwrap(), ["lab"]);
     assert_eq!(direct.endpoint.to_string(), "first@lab.example.org:2222");
     assert_eq!(
-        direct.identities,
+        direct.identity_files(),
         [
             root.path().join("first key"),
             root.path().join("second"),
@@ -100,7 +100,7 @@ fn resolves_literal_trust_identity_and_paths_for_nondefault_port() {
     assert_eq!(direct.trust_name, "lab-key");
     assert!(direct.agent && direct.identities_only);
     assert!(direct.require_known);
-    assert!(direct.identities.is_empty());
+    assert!(direct.identity_files().is_empty());
     let key = russh::keys::PrivateKey::from(
         russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[6; 32]),
     );
@@ -178,4 +178,18 @@ fn duplicate_warns_for_effective_security_and_algorithm_changes_only() {
         notice.as_deref(),
         Some("Omitted OpenSSH settings: identityagent, macs, stricthostkeychecking.")
     );
+}
+
+#[test]
+fn interactive_policy_honours_first_setting_and_preferred_methods() {
+    let (_root, config) = fixture(
+        "Host lab\n ChallengeResponseAuthentication no\n KbdInteractiveAuthentication yes\n",
+    );
+    assert!(config.resolve("lab", &Auth::Agent).is_ok());
+    assert!(config.resolve("lab", &Auth::Interactive).is_err());
+    let (_root, config) = fixture("Host lab\n PreferredAuthentications keyboard-interactive\n");
+    assert!(config.resolve("lab", &Auth::Agent).is_err());
+    assert!(config.resolve("lab", &Auth::Interactive).is_ok());
+    let (_root, config) = fixture("Host lab\n KbdInteractiveAuthentication invalid\n");
+    assert!(config.resolve("lab", &Auth::Agent).is_err());
 }

@@ -9,6 +9,7 @@ use russh::{
     server,
 };
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 
 struct Peer;
 

@@ -181,6 +181,11 @@ impl Options {
     }
 
     fn apply(&mut self, keyword: String, values: Vec<String>) -> io::Result<()> {
+        let keyword = if keyword == "challengeresponseauthentication" {
+            "kbdinteractiveauthentication".into()
+        } else {
+            keyword
+        };
         match keyword.as_str() {
             "identityfile" if values.len() == 1 => {
                 self.0.entry(keyword).or_default().extend(values)
@@ -198,9 +203,7 @@ impl Options {
             | "tcpkeepalive"
             | "compression"
             | "gssapiauthentication"
-            | "hostbasedauthentication"
-            | "kbdinteractiveauthentication"
-            | "challengeresponseauthentication" => {}
+            | "hostbasedauthentication" => {}
             _ if values.len() == 1 => self.single(keyword, values)?,
             _ => return Err(invalid("Unsupported SSH directive or value count")),
         }
@@ -231,6 +234,7 @@ impl Options {
             "identitiesonly"
             | "pubkeyauthentication"
             | "passwordauthentication"
+            | "kbdinteractiveauthentication"
             | "hashknownhosts" => matches!(value.as_str(), "yes" | "no"),
             "identityagent" | "remotecommand" | "controlpath" => value == "none",
             "canonicalizehostname"
@@ -254,20 +258,46 @@ impl Options {
     }
 
     pub fn check_auth(&self, auth: &Auth) -> io::Result<()> {
-        let (method, enabled) = match auth {
-            Auth::Agent | Auth::Key(..) => ("publickey", "pubkeyauthentication"),
-            Auth::Password(_) => ("password", "passwordauthentication"),
+        use crate::ssh::dialog::Method;
+        let method = match auth {
+            Auth::Agent | Auth::Key(..) => Method::Key,
+            Auth::Password(_) => Method::Password,
+            Auth::Interactive => Method::Interactive,
+            Auth::Automatic => Method::Automatic,
         };
-        if self.value(enabled) == Some("no")
-            || self
-                .value("preferredauthentications")
-                .is_some_and(|order| !order.split(',').any(|item| item == method))
-        {
+        if !self.auth_policy().permits(method) {
             return Err(invalid(
                 "Selected authentication is disabled by this OpenSSH configuration",
             ));
         }
         Ok(())
+    }
+
+    pub fn auth_policy(&self) -> super::AuthPolicy {
+        use crate::ssh::dialog::Method;
+        let order = self
+            .value("preferredauthentications")
+            .unwrap_or("publickey,keyboard-interactive,password");
+        let directives = [
+            ("publickey", "pubkeyauthentication", Method::Key),
+            (
+                "keyboard-interactive",
+                "kbdinteractiveauthentication",
+                Method::Interactive,
+            ),
+            ("password", "passwordauthentication", Method::Password),
+        ];
+        let mut methods = Vec::new();
+        for name in order.split(',') {
+            if let Some((_, setting, method)) =
+                directives.iter().find(|(value, _, _)| *value == name)
+                && self.value(setting) != Some("no")
+                && !methods.contains(method)
+            {
+                methods.push(*method);
+            }
+        }
+        super::AuthPolicy(methods)
     }
 }
 

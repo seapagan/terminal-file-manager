@@ -29,25 +29,34 @@ prepare() {
 
 ssh_ready() (
     local banner
-    exec 3<> /dev/tcp/server/2022
+    exec 3<> "/dev/tcp/server/$1"
     IFS= read -r -t 1 banner <&3 && [[ "$banner" == SSH-2.0-* ]]
 )
 
-run_contract() {
-    local deadline=$((SECONDS + 15)) missing=0
-    if [[ "$1" == asyncssh ]]; then missing=1; fi
+wait_for_ssh() {
+    local deadline=$((SECONDS + 15))
     while (( SECONDS < deadline )); do
-        if ssh_ready 2>/dev/null; then
-            TFM_SSH_INTEROP_HOST=server TFM_SSH_INTEROP_PORT=2022 TFM_SSH_INTEROP_ROOT="$root" \
-                TFM_SSH_INTEROP_PASSPHRASE="$(cat "$root/passphrase")" TFM_SSH_INTEROP_MISSING_METADATA="$missing" \
-                TFM_SSH_INTEROP_CLIENT=/opt/tfm-ssh/tfm \
-                timeout -k 5s 90s /opt/tfm-ssh/contract interoperability:: --ignored --test-threads=1
-            return
-        fi
+        if ssh_ready "$1" 2>/dev/null; then return; fi
         sleep 0.1
     done
-    echo "SSH fixture did not become ready" >&2
+    echo "SSH fixture on port $1 did not become ready" >&2
     return 1
+}
+
+run_contract() {
+    local missing=0
+    if [[ "$1" == asyncssh ]]; then missing=1; fi
+    export TFM_SSH_INTEROP_HOST=server TFM_SSH_INTEROP_PORT=2022 TFM_SSH_INTEROP_ROOT="$root"
+    export TFM_SSH_INTEROP_MISSING_METADATA="$missing" TFM_SSH_INTEROP_CLIENT=/opt/tfm-ssh/tfm
+    TFM_SSH_INTEROP_PASSPHRASE=$(cat "$root/passphrase")
+    export TFM_SSH_INTEROP_PASSPHRASE
+    wait_for_ssh 2022
+    timeout -k 5s 90s /opt/tfm-ssh/contract interoperability:: --ignored --test-threads=1
+    if [[ "$1" == debian ]]; then
+        wait_for_ssh 2023
+        TFM_SSH_INTEROP_PORT=2023 \
+            timeout -k 5s 30s /opt/tfm-ssh/contract --ignored --exact openssh_mfa
+    fi
 }
 
 case "$1" in

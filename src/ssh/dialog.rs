@@ -10,9 +10,11 @@ use super::{
     profiles::{Change, Profile},
 };
 pub(crate) mod hosts;
+mod prompts;
 mod search;
 use crate::editor::Editor;
 use hosts::{Entry, Section};
+pub(crate) use prompts::{Exchange, Offer, Round, wait};
 pub(crate) use search::Search;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -23,6 +25,7 @@ pub(crate) enum Field {
     Identity,
     Name,
     Secret,
+    Answer(usize),
     Search,
     Result(usize),
     Button(usize),
@@ -32,23 +35,39 @@ pub(crate) enum Field {
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Method {
     #[default]
+    Automatic,
     Agent,
     #[serde(rename = "private-key")]
     Key,
     Password,
+    #[serde(rename = "keyboard-interactive")]
+    Interactive,
 }
 
 impl Method {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Automatic => "Automatic",
             Self::Agent => "SSH agent",
             Self::Key => "Private key",
             Self::Password => "Password",
+            Self::Interactive => "Keyboard-interactive",
         }
     }
 
     pub fn step(self, delta: isize) -> Self {
-        [Self::Agent, Self::Key, Self::Password][(self as isize + delta).rem_euclid(3) as usize]
+        let methods = [
+            Self::Automatic,
+            Self::Key,
+            Self::Interactive,
+            Self::Agent,
+            Self::Password,
+        ];
+        let index = methods
+            .iter()
+            .position(|method| *method == self)
+            .expect("listed method");
+        methods[(index as isize + delta).rem_euclid(methods.len() as isize) as usize]
     }
 }
 
@@ -81,6 +100,8 @@ pub(crate) struct Dialog {
     pub editors: [Editor; 2],
     pub picker: Option<Picker>,
     pub trust: Option<Challenge>,
+    pub confirm: Option<tokio::sync::oneshot::Sender<bool>>,
+    pub round: Option<Round>,
     pub choice: usize,
     picked: Option<PathBuf>,
     managed: Option<String>,
@@ -176,9 +197,11 @@ impl Target {
 }
 
 pub(crate) enum Auth {
+    Automatic,
     Agent,
     Key(PathBuf, CryptoVec),
     Password(CryptoVec),
+    Interactive,
 }
 
 impl Dialog {
@@ -200,7 +223,10 @@ impl Dialog {
     pub fn fields(&self) -> &'static [Field] {
         use Field::{Endpoint, Identity, Method as AuthMethod, Name, Secret};
         if self.reconnect {
-            return if self.method == Method::Agent {
+            return if matches!(
+                self.method,
+                Method::Automatic | Method::Agent | Method::Interactive
+            ) {
                 &[]
             } else {
                 &[Secret]
@@ -223,17 +249,24 @@ impl Dialog {
             };
         }
         match self.method {
-            Method::Agent => &[Endpoint, AuthMethod],
+            Method::Automatic | Method::Agent | Method::Interactive => &[Endpoint, AuthMethod],
             Method::Key => &[Endpoint, AuthMethod, Identity, Secret],
             Method::Password => &[Endpoint, AuthMethod, Secret],
         }
     }
 
     pub fn step(&mut self, delta: isize, buttons: impl Iterator<Item = usize>) {
-        let fields: Vec<_> = self
-            .fields()
-            .iter()
-            .copied()
+        let inputs = match &mut self.round {
+            Some(round) => {
+                round.scroll = None;
+                (0..round.prompts.len())
+                    .map(Field::Answer)
+                    .collect::<Vec<_>>()
+            }
+            None => self.fields().to_vec(),
+        };
+        let fields: Vec<_> = inputs
+            .into_iter()
             .chain(buttons.map(Field::Button))
             .collect();
         let index = fields
@@ -251,21 +284,6 @@ impl Dialog {
 
     pub fn secret_text(&self) -> &str {
         secret_text(&self.secret)
-    }
-
-    pub fn append_secret(&mut self, text: &str, limit: usize) {
-        if self.secret.len() + text.len() <= limit {
-            self.secret.extend(text.as_bytes());
-        }
-    }
-
-    pub fn erase_secret(&mut self) {
-        let width = self
-            .secret_text()
-            .chars()
-            .next_back()
-            .map_or(0, char::len_utf8);
-        self.secret.resize(self.secret.len() - width);
     }
 
     pub fn editor(&mut self) -> Option<(&mut String, &mut Editor)> {
@@ -340,13 +358,13 @@ impl Dialog {
             EditSource::Manual(endpoint) | EditSource::Promote(endpoint) => Profile {
                 name: String::new(),
                 endpoint: endpoint.to_string(),
-                authentication: Method::Agent,
+                authentication: Method::Automatic,
                 identity_file: None,
             },
             EditSource::New => Profile {
                 name: String::new(),
                 endpoint: String::new(),
-                authentication: Method::Agent,
+                authentication: Method::Automatic,
                 identity_file: None,
             },
         });
@@ -453,7 +471,9 @@ impl Dialog {
     pub fn request(&mut self) -> Result<Connect, &'static str> {
         let target = self.target()?;
         let auth = match self.method {
+            Method::Automatic => Auth::Automatic,
             Method::Agent => Auth::Agent,
+            Method::Interactive => Auth::Interactive,
             Method::Key => Auth::Key(self.requested_key()?, std::mem::take(&mut self.secret)),
             Method::Password if self.secret.is_empty() => return Err("Enter your SSH password."),
             Method::Password => Auth::Password(std::mem::take(&mut self.secret)),

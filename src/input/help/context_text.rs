@@ -93,7 +93,10 @@ fn ssh_text(topic: SshHelpTopic) -> &'static [&'static str] {
         SshHelpTopic::Connect => &[
             "Enter user@host[:port], or press `F3` to search recent successful endpoints. The history stores the host, port and username.",
             "Use `Tab` / `Shift+Tab` to move between fields and buttons. Use `Left` / `Right` on Authentication. In Private key mode, `F4` searches ~/.ssh.",
-            "Press `Enter` to connect or activate the focused button. Press `Esc` to cancel. Use `F1` for Help while editing a key path or secret.",
+            "Automatic uses the methods allowed by the host configuration and offered by the server. It can ask for a password or a second factor. Choose an explicit method to start with that method.",
+            "In a challenge, move between answers with `Tab` and choose Continue. Use `Page Up` / `Page Down` for long challenges and `F1` for Help while typing an answer.",
+            "A compatible live session can serve both panes. A lost transport requires fresh authentication.",
+            "Press `Enter` to connect or activate the focused button. Press `Esc` to cancel.",
         ],
         SshHelpTopic::Session => &[
             "Use `Tab` / `Shift+Tab` or the arrow keys to choose a button. Press `Enter` to activate it.",

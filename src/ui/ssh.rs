@@ -1,5 +1,7 @@
 //! SSH connection, private-key search and host confirmation share the modal shell.
+mod hit;
 mod hosts;
+mod interactive;
 mod session;
 
 use super::{
@@ -26,6 +28,7 @@ use ratatui::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Intent {
     Connect,
+    Answer,
     Another,
     Disconnect,
     Recovery(bool),
@@ -75,6 +78,8 @@ pub(crate) struct Layout {
     query: Option<Row<Field>>,
     title: &'static str,
     selection: Option<usize>,
+    scroll: usize,
+    scroll_limit: usize,
 }
 
 pub(crate) fn layout(dialog: &Dialog, area: Rect) -> Layout {
@@ -91,7 +96,8 @@ pub(crate) fn layout(dialog: &Dialog, area: Rect) -> Layout {
     let mut shell = spec.measure(area, |width| rows(dialog, width).len());
     let rows = rows(dialog, shell.body.width);
     protect_confirmation(dialog, &mut shell, rows.len());
-    let start = start(dialog, &shell, &rows);
+    let scroll_limit = shell.scroll_limit(rows.len());
+    let start = start(dialog, &shell, &rows, scroll_limit);
     let rows = rows
         .into_iter()
         .skip(start)
@@ -103,6 +109,8 @@ pub(crate) fn layout(dialog: &Dialog, area: Rect) -> Layout {
         query,
         title,
         selection,
+        scroll: start,
+        scroll_limit,
     }
 }
 
@@ -133,7 +141,9 @@ fn confirmation_buttons(dialog: &Dialog) -> Option<usize> {
     dialog.draft_note.as_ref().map(|_| 1)
 }
 
-fn action_group(dialog: &Dialog) -> (&'static str, Vec<Action<Intent>>, Option<usize>) {
+type ActionGroup = (&'static str, Vec<Action<Intent>>, Option<usize>);
+
+fn action_group(dialog: &Dialog) -> ActionGroup {
     let cancel = Action::custom("Cancel", Intent::Cancel, KeyCode::Esc);
     if dialog.trust.is_some() {
         return (
@@ -145,6 +155,9 @@ fn action_group(dialog: &Dialog) -> (&'static str, Vec<Action<Intent>>, Option<u
             ],
             Some(dialog.choice),
         );
+    }
+    if let Some(actions) = interactive::actions(dialog, &cancel) {
+        return actions;
     }
     if dialog.hosts.is_some() {
         return host_actions(dialog, cancel);
@@ -171,10 +184,7 @@ fn action_group(dialog: &Dialog) -> (&'static str, Vec<Action<Intent>>, Option<u
     form_actions(dialog, cancel)
 }
 
-fn host_actions(
-    dialog: &Dialog,
-    cancel: Action<Intent>,
-) -> (&'static str, Vec<Action<Intent>>, Option<usize>) {
+fn host_actions(dialog: &Dialog, cancel: Action<Intent>) -> ActionGroup {
     let selection = dialog.selected_host();
     let mut actions = HostAction::BUTTONS
         .into_iter()
@@ -188,10 +198,7 @@ fn host_actions(
     ("SSH hosts", actions, None)
 }
 
-fn form_actions(
-    dialog: &Dialog,
-    cancel: Action<Intent>,
-) -> (&'static str, Vec<Action<Intent>>, Option<usize>) {
+fn form_actions(dialog: &Dialog, cancel: Action<Intent>) -> ActionGroup {
     let editing = matches!(dialog.management, Some(Management::Edit { .. }));
     let mut connect = if editing {
         Action::custom("Save", Intent::SaveHost, KeyCode::Enter)
@@ -245,12 +252,19 @@ fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
     if let Some(trust) = &dialog.trust {
         return trust_rows(trust, width);
     }
+    if let Some(rows) = interactive::rows(dialog, width) {
+        return rows;
+    }
     if let Some(search) = &dialog.hosts {
         return hosts::rows(search, width);
     }
     if let Some(picker) = &dialog.picker {
         return picker_rows(picker, width);
     }
+    connection_rows(dialog, width)
+}
+
+fn connection_rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
     if dialog.duplicate_pending {
         return prose("Reading OpenSSH connection settings…", Role::Muted, width);
     }
@@ -367,7 +381,12 @@ fn prose(text: &str, role: Role, width: u16) -> Vec<Row<Field>> {
         .collect()
 }
 
-fn start(dialog: &Dialog, shell: &modal::Layout<Intent>, rows: &[Row<Field>]) -> usize {
+fn start(
+    dialog: &Dialog,
+    shell: &modal::Layout<Intent>,
+    rows: &[Row<Field>],
+    limit: usize,
+) -> usize {
     let focused = match &dialog.picker {
         Some(Picker::Search(search)) => Field::Result(search.selected),
         _ => dialog
@@ -379,7 +398,14 @@ fn start(dialog: &Dialog, shell: &modal::Layout<Intent>, rows: &[Row<Field>]) ->
         .iter()
         .position(|row| row.field == Some(focused))
         .unwrap_or(0);
-    focus.min(shell.scroll_limit(rows.len()))
+    if let Some(round) = &dialog.round {
+        let visible = usize::from(shell.body.height.saturating_sub(1));
+        return round
+            .scroll
+            .unwrap_or_else(|| focus.saturating_sub(visible))
+            .min(limit);
+    }
+    focus.min(limit)
 }
 
 fn row(dialog: &Dialog, field: Field, width: u16) -> Row<Field> {
@@ -421,50 +447,6 @@ fn managed_name(dialog: &Dialog) -> (&str, &crate::editor::Editor) {
         unreachable!("managed host form")
     };
     (name, editor)
-}
-
-impl Layout {
-    pub(crate) fn help(&self) -> Option<Rect> {
-        self.shell.help
-    }
-
-    pub(crate) fn buttons(&self) -> impl Iterator<Item = usize> + '_ {
-        self.shell
-            .actions
-            .iter()
-            .filter(|region| region.action.enabled)
-            .map(|region| region.index)
-    }
-
-    pub(crate) fn action(&self, index: usize) -> Option<Intent> {
-        self.shell
-            .actions
-            .iter()
-            .find(|region| region.index == index && region.action.enabled)
-            .map(|region| region.action.intent)
-    }
-
-    pub(crate) fn click(&self, dialog: &mut Dialog, column: u16, row: u16) -> Option<Intent> {
-        let point = Position::new(column, row);
-        if self.shell.close.is_some_and(|area| area.contains(point)) {
-            return Some(Intent::Cancel);
-        }
-        if self.shell.body.contains(point)
-            && let Some(field) = self
-                .rows
-                .get(usize::from(row - self.shell.body.y))
-                .and_then(|row| row.field)
-        {
-            if let Field::Result(index) = field {
-                return Some(Intent::Pick(index));
-            }
-            if dialog.focus == field && field == Field::Method {
-                dialog.change_method(1);
-            }
-            dialog.focus = field;
-        }
-        self.shell.hit(column, row).copied()
-    }
 }
 
 pub(crate) fn render(frame: &mut Frame, layout: &Layout, theme: &Theme) {
