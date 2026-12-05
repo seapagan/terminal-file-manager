@@ -158,6 +158,35 @@ async fn refuses_forwarding_without_connecting_directly() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_destination_trust_retires_both_authenticated_jumps() {
+    let (target, _) = destination([()]).await;
+    let middle = gateway(4, Some(target.port), None, [()]).await;
+    let first = gateway(3, Some(middle.port), None, [()]).await;
+    let home = profile(
+        &target,
+        &[
+            ("first", &first, first.port, 3, "publickey"),
+            ("middle", &middle, middle.port, 4, "publickey"),
+        ],
+        "first,middle",
+    );
+    known(&home, "lab", fixture_key(11).public_key());
+    let output = home.run(&[
+        OPEN[0],
+        OPEN[1],
+        ("SSH host key changed", "\x1b"),
+        ("local-marker", "q"),
+    ]);
+    assert!(!output.contains("SSH read-only"));
+    assert!(matches!(
+        target.server_finished().await,
+        Err(russh::Error::IO(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof
+    ));
+    middle.server_finished().await.unwrap();
+    first.server_finished().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refuses_changed_and_revoked_jump_keys_before_the_destination() {
     let (target, _events) = destination([]).await;
     let first = gateway(3, Some(target.port), None, [(), ()]).await;

@@ -205,6 +205,7 @@ async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {
             .success()
     );
     let transport = Session {
+        forward: Default::default(),
         handle: Arc::new(handle),
         opens: Default::default(),
         capacity: Default::default(),

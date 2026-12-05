@@ -60,6 +60,7 @@ pub enum Credentials<'a> {
 pub struct Session {
     handle: Arc<client::Handle<PinnedHost>>,
     opens: channels::Openers,
+    forward: tokio::sync::Mutex<Option<handshake::Forward>>,
     capacity: capabilities::Capacity,
     jumps: Vec<Session>,
     host_key: PublicKey,
@@ -123,9 +124,7 @@ impl Session {
         };
         let handle = timeout(CONNECT_TIMEOUT, async {
             match via {
-                Some(parent) => {
-                    handshake::forward(config, (host, port), check, &parent.handle).await
-                }
+                Some(parent) => handshake::forward(config, (host, port), check, parent).await,
                 None => handshake::connect(config, (host, port), check).await,
             }
         })
@@ -142,6 +141,7 @@ impl Session {
         Ok(Self {
             handle: Arc::new(handle),
             opens: Default::default(),
+            forward: Default::default(),
             capacity: Default::default(),
             jumps: Vec::new(),
             host_key,
@@ -233,10 +233,14 @@ impl Session {
         }
         result
     }
-    async fn close_transport(self, budget: Duration) -> io::Result<()> {
+    async fn close_transport(mut self, budget: Duration) -> io::Result<()> {
         self.opens.stop().await;
+        let forwarded = timeout(budget / 3, handshake::close_forward(self.forward.get_mut()))
+            .await
+            .map_err(|_| timed_out("SSH forwarding channel closure timed out"))
+            .and_then(|result| result.map_err(io::Error::other));
         let handle = Arc::into_inner(self.handle).expect("SSH open tasks have stopped");
-        close(handle, budget).await
+        forwarded.and(close(handle, budget).await)
     }
 
     fn authentication_handle(&mut self) -> &mut client::Handle<PinnedHost> {
