@@ -68,15 +68,16 @@ impl History {
                 original,
                 replacement,
             } => {
+                let index = self.0.iter().position(|previous| *previous == original).ok_or_else(
+                    || io::Error::other("SSH history entry changed or was removed. Reopen SSH hosts to refresh.")
+                )?;
                 if original == replacement {
                     return Ok(());
                 }
                 if self.0.contains(&replacement) {
                     return Err(io::Error::other("That endpoint is already in SSH history"));
                 }
-                if let Some(previous) = self.0.iter_mut().find(|previous| **previous == original) {
-                    *previous = replacement;
-                }
+                self.0[index] = replacement;
             }
         }
         Ok(())
@@ -145,6 +146,47 @@ fn with_lock<T>(lock: fs::File, write: impl FnOnce() -> io::Result<T>) -> io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_history_edits_preserve_the_current_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("ssh-history");
+        let recent = |host: &str| Recent::Manual(Endpoint::parse(host).unwrap());
+        let original = recent("user@original");
+        let newer = recent("user@newer");
+        for edit in [
+            Change::Remove(original.clone()),
+            Change::Replace {
+                original: original.clone(),
+                replacement: newer.clone(),
+            },
+        ] {
+            History::change(&path, Change::Use(original.clone())).unwrap();
+            History::change(&path, edit).unwrap();
+            let before = fs::read(&path).unwrap();
+            for replacement in [original.clone(), recent("user@stale")] {
+                let result = History::change(
+                    &path,
+                    Change::Replace {
+                        original: original.clone(),
+                        replacement,
+                    },
+                );
+                assert!(matches!(result, Err(error) if error.to_string().contains("refresh")));
+                assert_eq!(fs::read(&path).unwrap(), before);
+            }
+        }
+        let before = fs::read(&path).unwrap();
+        History::change(
+            &path,
+            Change::Replace {
+                original: newer.clone(),
+                replacement: newer,
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
 
     #[cfg(unix)]
     #[test]
