@@ -2,6 +2,7 @@ use super::{alias_name, invalid};
 use crate::ssh::{dialog::Auth, key_picker, trust};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
     fs, io,
     path::{Component, Path, PathBuf},
 };
@@ -364,7 +365,7 @@ fn expand_glob(pattern: &Path) -> io::Result<Vec<PathBuf>> {
                 .build()
                 .map_err(io::Error::other)?
                 .compile_matcher();
-            paths = expand_component(paths, &matcher, &mut visited)?;
+            paths = expand_component(paths, &matcher, text.starts_with('.'), &mut visited)?;
         } else {
             for path in &mut paths {
                 path.push(part);
@@ -378,6 +379,7 @@ fn expand_glob(pattern: &Path) -> io::Result<Vec<PathBuf>> {
 fn expand_component(
     paths: Vec<PathBuf>,
     matcher: &globset::GlobMatcher,
+    explicit_dot: bool,
     visited: &mut usize,
 ) -> io::Result<Vec<PathBuf>> {
     let mut result = Vec::new();
@@ -400,12 +402,16 @@ fn expand_component(
                 return Err(invalid("SSH Include directory scan limit exceeded"));
             }
             let entry = entry?;
-            if matcher.is_match(entry.file_name()) {
+            if matches_component(matcher, &entry.file_name(), explicit_dot) {
                 result.push(entry.path());
             }
         }
     }
     Ok(result)
+}
+
+fn matches_component(matcher: &globset::GlobMatcher, name: &OsStr, explicit_dot: bool) -> bool {
+    (explicit_dot || !name.as_encoded_bytes().starts_with(b".")) && matcher.is_match(name)
 }
 
 const MAX_INCLUDE_MATCHES: usize = 4096;

@@ -47,6 +47,36 @@ fn includes_aliases_and_preserves_first_values_in_glob_order() {
 }
 
 #[test]
+fn include_globs_require_a_literal_leading_dot_in_every_component() {
+    let (root, config) = fixture("Include conf.d/?*/*.conf conf.d/.hidden/.*.conf\n");
+    let base = root.path().join(".ssh/conf.d");
+    for directory in ["visible", ".hidden"] {
+        fs::create_dir_all(base.join(directory)).unwrap();
+    }
+    for (path, host, destination) in [
+        (".hidden/00.conf", "lab", "wrong-directory"),
+        ("visible/.disabled.conf", "leaf", "wrong-file"),
+        ("visible/10.conf", "lab", "visible"),
+        ("visible/20.conf", "leaf", "visible"),
+        (".hidden/.enabled.conf", "explicit", "hidden"),
+    ] {
+        fs::write(
+            base.join(path),
+            format!("Host {host}\n HostName {destination}\n"),
+        )
+        .unwrap();
+    }
+    for (alias, destination) in [
+        ("lab", "visible"),
+        ("leaf", "visible"),
+        ("explicit", "hidden"),
+    ] {
+        let route = config.resolve_route(alias, &Auth::Agent).unwrap();
+        assert_eq!(route.destination.endpoint.host, destination);
+    }
+}
+
+#[test]
 fn rejects_active_routes_and_authentication_requirements() {
     for (value, message) in [
         ("ProxyJump \"none\"", "proxyjump"),
