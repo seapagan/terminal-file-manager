@@ -1,3 +1,5 @@
+#[path = "metadata.rs"]
+mod metadata;
 mod relative;
 
 use super::*;
@@ -243,7 +245,8 @@ fn ssh_metadata_uses_cached_listing_and_clears_on_parent_focus() {
     let g = ui::geometry(&c.app, AREA);
     assert!(c.dispatch(Action::Metadata, &g).is_empty());
     assert!(c.app.popup);
-    assert!(c.app.request_metadata(1).is_none());
+    let request = c.app.request_metadata(1).unwrap();
+    assert!(request.native_path().is_none());
     let entry = c.app.details[1].entry.as_ref().unwrap();
     assert_eq!(entry.size, Some(42));
     assert_eq!(entry.owner_display(Default::default()), "1002:1003");

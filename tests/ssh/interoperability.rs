@@ -14,6 +14,8 @@ pub(super) mod terminal_driver;
 
 #[path = "interop_jumps.rs"]
 pub(super) mod jumps;
+#[path = "interop_primitives.rs"]
+mod primitives;
 
 struct Fixture {
     root: PathBuf,

@@ -50,6 +50,7 @@ fn apply_completion(
         }
         Value::SftpListing(result) => apply_sftp_listing(app, pool, &request, result),
         Value::SftpFile => app.complete_sftp_file(&request),
+        Value::SftpMetadata(result) => app.complete_remote_metadata(&request, result),
         Value::SftpIgnored(excluded) => app.complete_sftp_ignore(&request, excluded),
         Value::ParentIdentity(identity) => app.complete_parent_identity(&request, identity),
         Value::Metadata(entry, canonical) => {

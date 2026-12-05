@@ -16,6 +16,7 @@ mod private_key;
 pub(crate) use private_key::{key_load_error, read_private_key};
 use private_key::{private_key, rsa_hash};
 mod sftp;
+pub use sftp::{SftpCommit, SftpMetadata, SftpMutation, SftpStage};
 pub(crate) mod trust;
 
 use std::{

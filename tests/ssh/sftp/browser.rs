@@ -127,6 +127,23 @@ fn manages_ssh_hosts_and_keeps_changes_across_restarts() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_metadata_popup_requests_server_canonical_path() {
+    let (peer, _events) = super::peer_with_sftp().await;
+    let home = Home::new(peer.port);
+    let host = format!("[127.0.0.1]:{}", peer.port);
+    write_hashed_host(&home.known_hosts(), &host, &peer.host_key);
+    let output = home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", &home.password()),
+        ("SSH read-only", "\x1b[F\x1bo"),
+        ("canonical-metadata-marker", "\x1b"),
+        ("other-local", "q"),
+    ]);
+    assert!(output.contains("Canonical"));
+    peer.server_finished().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_git_ignore_display_uses_the_existing_cycle_control() {
     let (events, _received) = mpsc::unbounded_channel();
     let (files, _reads) = super::ignore::Files::browser();

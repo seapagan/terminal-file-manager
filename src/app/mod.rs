@@ -34,6 +34,8 @@ pub struct Detail {
     pub path: Option<PathBuf>,
     pub entry: Option<Entry>,
     pub canonical: Option<PathBuf>,
+    pub(crate) remote_canonical: Option<russh_sftp::protocol::SftpString>,
+    pub(crate) remote_link_target: Option<russh_sftp::protocol::SftpString>,
     pub canonical_pending: bool,
     pub totals: Option<Result<Totals, String>>,
     pub totals_generation: u64,
@@ -361,6 +363,8 @@ impl App {
         detail.generation += 1;
         detail.entry = None;
         detail.canonical = None;
+        detail.remote_canonical = None;
+        detail.remote_link_target = None;
         detail.canonical_pending = false;
         detail.totals = None;
         detail.totals_generation += 1;
@@ -373,8 +377,7 @@ impl App {
             return None;
         }
         if self.panes[pane].is_remote() {
-            self.cache_remote_metadata(pane);
-            return None;
+            return self.request_remote_metadata(pane);
         }
         let entry = self.panes[pane].current();
         let path = entry.and_then(|entry| entry.path.clone());
@@ -509,6 +512,7 @@ impl App {
                 self.complete_sftp(request, Err(error))
             }
             RequestKind::SftpIgnore { .. } => self.complete_sftp_ignore(request, None),
+            RequestKind::SftpMetadata(_) => self.complete_remote_metadata(request, Err(error)),
             RequestKind::Listing | RequestKind::ParentListing(_) => {
                 self.complete_listing(request.pane, request.generation, Err(error))
             }

@@ -112,12 +112,12 @@ impl App {
         self.request_reconciliation(id)
     }
 
-    pub(super) fn cache_remote_metadata(&mut self, id: usize) {
+    pub(super) fn request_remote_metadata(&mut self, id: usize) -> Option<Request> {
         let entry = self.panes[id].current();
         if entry.and_then(Entry::remote_path)
             == self.details[id].entry.as_ref().and_then(Entry::remote_path)
         {
-            return;
+            return None;
         }
         let entry = entry.cloned();
         self.clear_replaced_details(id);
@@ -125,6 +125,60 @@ impl App {
         if self.active == id {
             self.metadata_scroll = 0;
         }
+        if self.panes[id].ssh_link() != Some(Link::Online) {
+            return None;
+        }
+        let detail = &mut self.details[id];
+        let path = detail.entry.as_ref()?.remote_path()?;
+        detail.canonical_pending = true;
+        Some(Request {
+            pane: id,
+            generation: detail.generation,
+            path: None,
+            kind: RequestKind::SftpMetadata(SftpString::from(path)),
+        })
+    }
+
+    pub(crate) fn complete_remote_metadata(
+        &mut self,
+        request: &Request,
+        result: Result<crate::ssh::SftpMetadata, String>,
+    ) -> bool {
+        let pane = &self.panes[request.pane];
+        let detail = &mut self.details[request.pane];
+        let Some(entry) = pane.current() else {
+            return false;
+        };
+        let Some(remote) = entry.remote.as_ref() else {
+            return false;
+        };
+        if detail.generation != request.generation
+            || request.kind.sftp_path() != Some(&remote.path)
+            || pane.ssh_link() != Some(Link::Online)
+        {
+            return false;
+        }
+        detail.canonical_pending = false;
+        match result {
+            Ok(inspected) => {
+                let mut fresh = Entry::from_sftp_metadata(
+                    remote.path.clone(),
+                    remote.name.clone(),
+                    inspected.attributes,
+                    remote.order,
+                );
+                fresh.ignored = entry.ignored;
+                detail.entry = Some(fresh);
+                detail.remote_canonical = inspected.canonical;
+                detail.remote_link_target = inspected.link_target;
+            }
+            Err(error) => {
+                let mut entry = entry.clone();
+                entry.error = Some(error);
+                detail.entry = Some(entry);
+            }
+        }
+        true
     }
 
     fn clear_replaced_details(&mut self, id: usize) {

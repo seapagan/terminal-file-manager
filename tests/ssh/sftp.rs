@@ -27,6 +27,10 @@ mod handlers;
 pub(super) use discovery::ExecProbe;
 #[path = "sftp/ignore.rs"]
 mod ignore;
+#[path = "sftp/metadata.rs"]
+mod metadata;
+#[path = "sftp/staging.rs"]
+mod staging;
 use handlers::Directory;
 
 const HOME: &[u8] = b"/home/user-\xff";
@@ -41,6 +45,7 @@ enum Event {
     SubsystemEnded,
     StalledChannelClosed,
     ListingBlocked,
+    MetadataBlocked,
     TargetStat(SftpString),
 }
 
@@ -52,11 +57,13 @@ pub(super) struct Subsystem {
     handoff_skip: usize,
     opened_sessions: std::collections::HashSet<ChannelId>,
     ignore: Option<std::sync::Arc<ignore::Files>>,
+    stages: VecDeque<staging::Fixture>,
     refused_channel: Option<oneshot::Sender<RefusedChannel>>,
     refused_close_ping: Option<oneshot::Sender<()>>,
     events: Option<UnboundedSender<Event>>,
     stall_close: bool,
     list_gates: ListingGates,
+    metadata_gate: Option<oneshot::Receiver<()>>,
     listing_closes: Option<UnboundedSender<ChannelId>>,
     pub exec: ExecProbe,
     stalled: Option<(ChannelId, oneshot::Sender<()>)>,
@@ -91,6 +98,12 @@ impl Subsystem {
         session: &mut server::Session,
     ) -> Result<(), russh::Error> {
         let channel = self.channels.remove(&id).expect("opened SFTP channel");
+        if let Some(mut stage) = (name == "sftp").then(|| self.stages.pop_front()).flatten() {
+            session.channel_success(id)?;
+            stage.transport = Some(session.handle());
+            sftp::run(channel.into_stream(), stage).await;
+            return Ok(());
+        }
         if let Some(events) = &self.events
             && name == "sftp"
         {
@@ -101,6 +114,7 @@ impl Subsystem {
                 ssh: session.handle(),
                 channel: id,
                 list_gates: self.list_gates.clone(),
+                metadata_gate: self.metadata_gate.take(),
                 announced_listing: false,
                 stated_directory: false,
                 extensions: self.exec.extensions(),
@@ -116,12 +130,22 @@ impl Subsystem {
                 sftp::run(channel.into_stream(), directory).await;
             }
         } else {
-            session.channel_failure(id)?;
-            if let Some(refused) = self.refused_channel.take() {
-                assert!(refused.send((channel, session.handle())).is_ok());
-            } else {
-                session.close(id)?;
-            }
+            self.refuse_subsystem(channel, session)?;
+        }
+        Ok(())
+    }
+
+    fn refuse_subsystem(
+        &mut self,
+        channel: Channel<server::Msg>,
+        session: &mut server::Session,
+    ) -> Result<(), russh::Error> {
+        let id = channel.id();
+        session.channel_failure(id)?;
+        if let Some(refused) = self.refused_channel.take() {
+            assert!(refused.send((channel, session.handle())).is_ok());
+        } else {
+            session.close(id)?;
         }
         Ok(())
     }

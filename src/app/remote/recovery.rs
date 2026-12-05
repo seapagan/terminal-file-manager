@@ -45,6 +45,9 @@ impl App {
         state.context += 1;
         state.listing = false;
         state.refresh_pending = false;
+        let detail = &mut self.details[pane];
+        detail.generation += 1;
+        detail.canonical_pending = false;
     }
 
     pub(crate) fn refresh_recovered_ssh(&mut self, pane: usize) -> Option<Request> {

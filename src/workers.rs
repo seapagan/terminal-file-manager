@@ -28,6 +28,7 @@ pub enum Value {
     Listing(Result<Snapshot, String>),
     SftpListing(Result<Vec<Entry>, String>),
     SftpFile,
+    SftpMetadata(Result<crate::ssh::SftpMetadata, String>),
     SftpIgnored(Option<std::collections::HashSet<russh_sftp::protocol::SftpString>>),
     Cancelled,
     ParentIdentity(Option<Identity>),
@@ -330,7 +331,7 @@ fn lane_index(pane: usize, kind: &RequestKind) -> Option<usize> {
         | RequestKind::ParentListing(_) => 0,
         RequestKind::Metadata | RequestKind::SftpIgnore { .. } => 1,
         RequestKind::Totals => 2,
-        RequestKind::ParentIdentity => 3,
+        RequestKind::ParentIdentity | RequestKind::SftpMetadata(_) => 3,
     };
     Some(kind * PANE_COUNT + pane)
 }
@@ -352,7 +353,7 @@ impl RequestKind {
             Self::Listing | Self::SftpListing(_) | Self::SftpActivate(_) => "Directory listing",
             Self::ParentListing(_) => "Parent listing",
             Self::ParentIdentity => "Parent identity lookup",
-            Self::Metadata | Self::SftpIgnore { .. } => "Metadata",
+            Self::Metadata | Self::SftpMetadata(_) | Self::SftpIgnore { .. } => "Metadata",
             Self::Totals => "Directory totals",
         }
     }
@@ -388,7 +389,8 @@ fn execute(request: &Request, context: &IgnoreContext, cancelled: &AtomicBool) -
     match &request.kind {
         RequestKind::SftpListing(_)
         | RequestKind::SftpActivate(_)
-        | RequestKind::SftpIgnore { .. } => {
+        | RequestKind::SftpIgnore { .. }
+        | RequestKind::SftpMetadata(_) => {
             unreachable!("SFTP requests execute asynchronously")
         }
         RequestKind::Listing | RequestKind::ParentListing(_) => {

@@ -244,7 +244,7 @@ Match LocalPort $restrictedPort
     }
     Wait-OpenSsh -Port $port -Server $daemon
     Wait-OpenSsh -Port $restrictedPort -Server $daemon | Out-Null
-    $info = Get-ProcessInfo -Program $contract -Arguments @('interoperability::', '--ignored', '--test-threads=1', '--show-output') -Environment $environment
+    $info = Get-ProcessInfo -Program $contract -Arguments @('interoperability::', '--ignored', '--test-threads=1', '--show-output', '--skip', 'staging_primitives') -Environment $environment
     Invoke-Bounded -Info $info -Seconds 90
     $result = 0
 }

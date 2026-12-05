@@ -8,6 +8,10 @@ keys, agent and password authentication, credential and host-key rejection,
 directory listings, raw filenames, metadata, symlinks, errors and disconnection.
 The terminal driver enters and leaves a remote directory in the TFM pane.
 AsyncSSH omits optional metadata on one entry to test its absence.
+The suite checks link targets, canonical paths and ranged reads. Docker rows
+also exercise exclusive staging, acknowledged writes and file close, and
+publication when the server advertises the required extension. The native
+launcher uses a read-only OpenSSH endpoint.
 
 The Debian row adds independent OpenSSH listeners for a password gateway
 and a public-key-plus-PAM gateway. The Linux client tests direct MFA using

@@ -214,7 +214,7 @@ fn entry_fields(
     {
         fields.push(("Owner error", error.into()));
     }
-    fields.extend(link_field(entry));
+    fields.extend(link_field(entry, detail));
     if let Some(error) = &entry.error {
         fields.push(("Error", error.clone()));
     }
@@ -229,6 +229,9 @@ fn display_path(entry: &crate::fs::Entry) -> String {
 }
 
 fn canonical_path(detail: &Detail) -> String {
+    if let Some(path) = &detail.remote_canonical {
+        return String::from_utf8_lossy(path.as_bytes()).into_owned();
+    }
     detail.canonical.as_ref().map_or_else(
         || {
             if detail.canonical_pending {
@@ -242,7 +245,13 @@ fn canonical_path(detail: &Detail) -> String {
     )
 }
 
-fn link_field(entry: &crate::fs::Entry) -> Option<(&'static str, String)> {
+fn link_field(entry: &crate::fs::Entry, detail: &Detail) -> Option<(&'static str, String)> {
+    if let Some(path) = &detail.remote_link_target {
+        return Some((
+            "Link target",
+            String::from_utf8_lossy(path.as_bytes()).into_owned(),
+        ));
+    }
     (matches!(
         entry.kind,
         crate::fs::EntryKind::Link

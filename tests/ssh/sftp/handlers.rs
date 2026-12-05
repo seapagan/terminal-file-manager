@@ -11,6 +11,7 @@ pub(super) struct Directory {
     pub(super) ssh: server::Handle,
     pub(super) channel: ChannelId,
     pub(super) list_gates: ListingGates,
+    pub(super) metadata_gate: Option<oneshot::Receiver<()>>,
     pub(super) announced_listing: bool,
     pub(super) extensions: bool,
     pub(super) stated_directory: bool,
@@ -73,10 +74,10 @@ impl sftp::Handler for Directory {
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
         self.announced_listing = true;
-        let resolved = if path.as_bytes() == b"." {
-            HOME.into()
-        } else {
-            path
+        let resolved = match path.as_bytes() {
+            b"." => HOME.into(),
+            path if listed_attributes(path).is_some() => "/canonical-metadata-marker".into(),
+            _ => path,
         };
         Ok(Name {
             id,
@@ -85,6 +86,13 @@ impl sftp::Handler for Directory {
     }
 
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
+        if let Some(attrs) = listed_attributes(path.as_bytes()) {
+            if let Some(gate) = self.metadata_gate.take() {
+                self.events.send(Event::MetadataBlocked).unwrap();
+                gate.await.map_err(|_| StatusCode::Failure)?;
+            }
+            return Ok(Attrs { id, attrs });
+        }
         self.ignore
             .as_ref()
             .and_then(|files| files.stat(id, path.as_bytes()))
@@ -232,4 +240,12 @@ impl sftp::Handler for Directory {
             language_tag: String::new(),
         })
     }
+}
+
+fn listed_attributes(path: &[u8]) -> Option<FileAttributes> {
+    let name = path.strip_prefix(HOME)?.strip_prefix(b"/")?;
+    fixture_files()
+        .into_iter()
+        .find(|file| file.filename.as_bytes() == name)
+        .map(|file| file.attrs)
 }

@@ -1,5 +1,9 @@
 mod handoff;
+mod primitives;
 pub(super) mod rules;
+mod staging;
+pub use primitives::SftpMetadata;
+pub use staging::{SftpCommit, SftpMutation, SftpStage};
 #[cfg(test)]
 mod tests;
 
@@ -109,6 +113,18 @@ impl Session {
         cancelled: &mut Option<oneshot::Receiver<()>>,
         work: impl AsyncFnOnce(&SftpSession) -> io::Result<T>,
     ) -> io::Result<T> {
+        self.with_sftp_stream(kind, cancelled, async |stream| {
+            sftp_over_stream(stream, work).await
+        })
+        .await
+    }
+
+    async fn with_sftp_stream<T>(
+        &self,
+        kind: Work,
+        cancelled: &mut Option<oneshot::Receiver<()>>,
+        work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
+    ) -> io::Result<T> {
         let (mut channel, slot) = tokio::select! {
             biased;
             () = cancellation(cancelled) => return Err(interrupted()),
@@ -133,7 +149,7 @@ impl Session {
                 tokio::select! {
                     biased;
                     () = self.capacity.yield_to_browsing(kind) => Err(yielded()),
-                    result = sftp_over_stream(stream, work) => result,
+                    result = work(stream) => result,
                 }
             },
         )

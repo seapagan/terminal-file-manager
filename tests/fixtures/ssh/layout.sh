@@ -6,7 +6,8 @@ suite=$1/suite
 mkdir -p "$suite/child" "$suite/empty"
 chmod 755 "$1" "$suite" "$suite/child" "$suite/empty"
 if [ "${3:-container}" = container ]; then
-    mkdir -p "$suite/denied"
+    mkdir -p "$suite/denied" "$suite/staging"
+    chmod 755 "$suite/staging"
     chmod 000 "$suite/denied"
 fi
 touch "$suite/child/child-marker"

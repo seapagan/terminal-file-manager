@@ -384,6 +384,9 @@ pub(super) async fn execute_sftp(
     cancelled: oneshot::Receiver<()>,
 ) -> super::Value {
     use crate::app::RequestKind;
+    if let RequestKind::SftpMetadata(path) = kind {
+        return inspect_sftp(session, path, cancelled).await;
+    }
     if let RequestKind::SftpIgnore {
         path,
         entries,
@@ -410,6 +413,20 @@ pub(super) async fn execute_sftp(
         cancelled,
     )
     .await
+}
+
+async fn inspect_sftp(
+    session: Option<Arc<Connection>>,
+    path: &SftpString,
+    cancelled: oneshot::Receiver<()>,
+) -> super::Value {
+    let Some(session) = session else {
+        return super::Value::SftpMetadata(Err("SSH session is unavailable".into()));
+    };
+    match session.inspect_sftp(path.as_bytes(), Some(cancelled)).await {
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => super::Value::Cancelled,
+        result => super::Value::SftpMetadata(result.map_err(|error| error.to_string())),
+    }
 }
 
 async fn read_sftp(

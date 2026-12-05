@@ -30,7 +30,7 @@ prepare() {
     prepare_keys "$password" "$passphrase"
     chmod 755 "$seed"
     cp /opt/tfm-ssh/{layout,sftpgo}.sh "$seed"
-    printf '{"version":16,"users":[{"id":1,"status":1,"username":"tfm","password":"%s","home_dir":"/tmp/tfm-home","public_keys":["%s","%s"],"permissions":{"/":["list","download"]}}]}\n' \
+    printf '{"version":16,"users":[{"id":1,"status":1,"username":"tfm","password":"%s","home_dir":"/tmp/tfm-home","public_keys":["%s","%s"],"permissions":{"/":["list","download"],"/suite/staging":["list","download","upload","rename","overwrite"]}}]}\n' \
         "$(cat "$seed/password")" "$(cat "$root/client.pub")" "$(cat "$root/encrypted.pub")" > "$seed/users.json"
     chmod 644 "$seed"/{password,host,jump-mfa,jump-entry,authorized_keys,users.json,layout.sh,sftpgo.sh}
     ssh-agent -a "$SSH_AUTH_SOCK" >/dev/null
@@ -55,13 +55,16 @@ wait_for_ssh() {
 
 run_contract() {
     local missing=0
-    if [[ "$1" == asyncssh ]]; then missing=1; fi
+    if [[ "$1" == asyncssh ]]; then
+        missing=1
+        export TFM_SSH_INTEROP_RELATIVE_READLINK=0
+    fi
     export TFM_SSH_INTEROP_HOST=server TFM_SSH_INTEROP_PORT=2022 TFM_SSH_INTEROP_ROOT="$root"
     export TFM_SSH_INTEROP_MISSING_METADATA="$missing" TFM_SSH_INTEROP_CLIENT=/opt/tfm-ssh/tfm
     TFM_SSH_INTEROP_PASSPHRASE=$(cat "$root/passphrase")
     export TFM_SSH_INTEROP_PASSPHRASE
     wait_for_ssh 2022
-    timeout -k 5s 90s /opt/tfm-ssh/contract interoperability:: --ignored --test-threads=1
+    timeout -k 5s 90s /opt/tfm-ssh/contract interoperability:: --ignored --test-threads=1 --show-output
     if [[ "$1" == debian ]]; then
         wait_for_ssh 2023
         wait_for_ssh 2024

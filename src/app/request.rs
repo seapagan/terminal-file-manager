@@ -17,6 +17,7 @@ pub enum RequestKind {
     Listing,
     SftpListing(russh_sftp::protocol::SftpString),
     SftpActivate(SftpString),
+    SftpMetadata(SftpString),
     /// Classify names from a completed remote listing on the metadata lane.
     SftpIgnore {
         path: SftpString,
@@ -62,9 +63,10 @@ impl Request {
 impl RequestKind {
     pub(crate) fn sftp_path(&self) -> Option<&russh_sftp::protocol::SftpString> {
         match self {
-            Self::SftpListing(path) | Self::SftpActivate(path) | Self::SftpIgnore { path, .. } => {
-                Some(path)
-            }
+            Self::SftpListing(path)
+            | Self::SftpActivate(path)
+            | Self::SftpMetadata(path)
+            | Self::SftpIgnore { path, .. } => Some(path),
             _ => None,
         }
     }

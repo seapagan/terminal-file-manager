@@ -192,7 +192,9 @@ fn assert_remote_actions_blocked(controller: &mut Controller, geometry: &ui::Geo
     assert!(controller.app.operations.outbox.is_empty());
     assert!(!controller.quit);
     assert!(controller.app.panes[1].eligible().is_empty());
-    assert!(controller.app.request_metadata(1).is_none());
+    let request = controller.app.request_metadata(1).unwrap();
+    assert!(request.native_path().is_none());
+    assert!(matches!(request.kind, RequestKind::SftpMetadata(_)));
 }
 
 fn remote_app() -> App {
