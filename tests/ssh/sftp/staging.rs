@@ -1,5 +1,7 @@
 #[path = "staging/reads.rs"]
 mod reads;
+#[path = "staging/writes.rs"]
+mod writes;
 
 use super::*;
 use russh_sftp::{
@@ -28,6 +30,7 @@ enum Failure {
     BadSize,
     Changed,
     SmallReadLimit,
+    WriteLimits { packet: u64, payload: u64 },
     NoLimits,
     OverlongRead,
 }
@@ -41,6 +44,7 @@ pub(super) struct Fixture {
 #[derive(Default)]
 struct State {
     writes: Vec<u8>,
+    chunks: Vec<usize>,
     reads: Vec<(u64, u32)>,
     closed: bool,
     destination: Vec<u8>,
@@ -109,6 +113,7 @@ impl sftp::Handler for Fixture {
         {
             let mut state = self.state.lock().unwrap();
             assert_eq!(offset, state.writes.len() as u64);
+            state.chunks.push(data.len());
             state.writes.extend(data);
         }
         match self.failure.take() {
@@ -203,10 +208,7 @@ impl sftp::Handler for Fixture {
         data: Vec<u8>,
     ) -> Result<Packet, Self::Error> {
         match request.as_str() {
-            LIMITS => Ok(limits(
-                id,
-                matches!(self.failure, Some(Failure::SmallReadLimit)),
-            )),
+            LIMITS => Ok(limits(id, self.failure.as_ref())),
             HARDLINK => self.publish(id, data),
             POSIX_RENAME => self.replace(id, data).await,
             _ => panic!("unexpected extension {request}"),
@@ -253,15 +255,19 @@ impl Fixture {
     }
 }
 
-fn limits(id: u32, small_read_limit: bool) -> Packet {
+fn limits(id: u32, failure: Option<&Failure>) -> Packet {
+    let (packet_len, write_len) = match failure {
+        Some(Failure::WriteLimits { packet, payload }) => (*packet, *payload),
+        _ => (262_144, 32_768),
+    };
     let limits = LimitsExtension {
-        max_packet_len: 262_144,
-        max_read_len: if small_read_limit {
+        max_packet_len: packet_len,
+        max_read_len: if matches!(failure, Some(Failure::SmallReadLimit)) {
             u64::from(MAX_READ_LEN)
         } else {
             32_768
         },
-        max_write_len: 32_768,
+        max_write_len: write_len,
         max_open_handles: 4,
     };
     ExtendedReply {

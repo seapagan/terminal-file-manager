@@ -1,7 +1,7 @@
 //! Exclusive SFTP staging and acknowledgement tracking.
 use super::{Session, Work, sftp_error};
 use russh_sftp::{
-    client::{RawSftpSession, error::Error, rawsession::Limits},
+    client::{Config, RawSftpSession, error::Error, rawsession::Limits},
     extensions,
     protocol::{FileAttributes, FileType, OpenFlags, SftpString, StatusCode, Version},
 };
@@ -9,6 +9,8 @@ use std::io;
 use tokio::sync::oneshot;
 
 const CHUNK: usize = 16 * 1024;
+// Packet length and type, request ID, handle and data lengths, and file offset.
+const WRITE_OVERHEAD: u64 = 25;
 
 /// A validated staging file on the authenticated transport that created it.
 pub struct SftpStage<'a> {
@@ -58,8 +60,8 @@ impl Session {
         parent(path)?;
         let path = SftpString::from(path);
         let size = bytes.len() as u64;
-        self.sftp_mutation(cancelled, async |sftp, _, pending| {
-            stage(sftp, &path, bytes, pending).await?;
+        self.sftp_mutation(cancelled, async |sftp, _, limits, pending| {
+            stage(sftp, &path, bytes, limits, pending).await?;
             validate(sftp, &path, size).await
         })
         .await?;
@@ -73,7 +75,12 @@ impl Session {
     async fn sftp_mutation<T>(
         &self,
         mut cancelled: Option<oneshot::Receiver<()>>,
-        work: impl AsyncFnOnce(&RawSftpSession, &Version, &mut Pending) -> Result<T, SftpMutation>,
+        work: impl AsyncFnOnce(
+            &RawSftpSession,
+            &Version,
+            Limits,
+            &mut Pending,
+        ) -> Result<T, SftpMutation>,
     ) -> Result<T, SftpMutation> {
         let mut pending = Pending::default();
         let mut receipt = None;
@@ -84,14 +91,8 @@ impl Session {
                     .init()
                     .await
                     .map_err(|e| sftp_error("SFTP initialization", e))?;
-                if advertised(&version, extensions::LIMITS) {
-                    let limits = sftp
-                        .limits()
-                        .await
-                        .map_err(|e| sftp_error("SFTP limits", e))?;
-                    sftp.set_limits(Limits::from(limits));
-                }
-                receipt = Some(work(&sftp, &version, &mut pending).await);
+                let limits = mutation_limits(&mut sftp, &version).await?;
+                receipt = Some(work(&sftp, &version, limits, &mut pending).await);
                 let _ = sftp.close_session();
                 Ok(())
             })
@@ -124,7 +125,7 @@ impl SftpStage<'_> {
             ));
         }
         self.session
-            .sftp_mutation(cancelled, async |sftp, version, pending| {
+            .sftp_mutation(cancelled, async |sftp, version, _, pending| {
                 let extension = match mode {
                     SftpCommit::Publish => extensions::HARDLINK,
                     SftpCommit::Replace => extensions::POSIX_RENAME,
@@ -162,10 +163,33 @@ fn advertised(version: &Version, extension: &str) -> bool {
         .is_some_and(|revision| revision == "1")
 }
 
+async fn mutation_limits(sftp: &mut RawSftpSession, version: &Version) -> io::Result<Limits> {
+    if !advertised(version, extensions::LIMITS) {
+        return Ok(Limits::default());
+    }
+    let limits = sftp
+        .limits()
+        .await
+        .map(Limits::from)
+        .map_err(|e| sftp_error("SFTP limits", e))?;
+    sftp.set_limits(limits);
+    Ok(limits)
+}
+
+fn write_chunk(limits: Limits, handle_len: usize) -> usize {
+    let local_packet = u64::from(Config::default().max_packet_len);
+    let packet = limits.packet_len.unwrap_or(local_packet).min(local_packet);
+    let payload = packet.saturating_sub(WRITE_OVERHEAD + handle_len as u64);
+    payload
+        .min(limits.write_len.unwrap_or(CHUNK as u64))
+        .min(CHUNK as u64) as usize
+}
+
 async fn stage(
     sftp: &RawSftpSession,
     path: &SftpString,
     bytes: &[u8],
+    limits: Limits,
     pending: &mut Pending,
 ) -> Result<(), SftpMutation> {
     let handle = pending
@@ -182,8 +206,15 @@ async fn stage(
         )
         .await?
         .handle;
+    let chunk_len = write_chunk(limits, handle.as_bytes().len());
+    if chunk_len == 0 && !bytes.is_empty() {
+        pending
+            .request("SFTP file close", sftp.close(handle))
+            .await?;
+        return Err(invalid("SFTP packet limit leaves no room for write data"));
+    }
     let mut offset = 0;
-    for chunk in bytes.chunks(CHUNK) {
+    for chunk in bytes.chunks(chunk_len.max(1)) {
         pending
             .request(
                 "SFTP write",
