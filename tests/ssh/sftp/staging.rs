@@ -1,3 +1,6 @@
+#[path = "staging/reads.rs"]
+mod reads;
+
 use super::*;
 use russh_sftp::{
     de,
@@ -10,6 +13,7 @@ use russh_sftp::{
 use std::sync::{Arc, Mutex};
 use terminal_file_manager::ssh::{SftpCommit, SftpMutation};
 
+const MAX_READ_LEN: u32 = 5;
 const STAGE: &[u8] = b"/staging/raw-\xff";
 const FILE: &[u8] = b"\xff-file-handle";
 const FINAL: &[u8] = b"/staging/output";
@@ -23,6 +27,9 @@ enum Failure {
     Publish,
     BadSize,
     Changed,
+    SmallReadLimit,
+    NoLimits,
+    OverlongRead,
 }
 
 pub(super) struct Fixture {
@@ -34,6 +41,7 @@ pub(super) struct Fixture {
 #[derive(Default)]
 struct State {
     writes: Vec<u8>,
+    reads: Vec<(u64, u32)>,
     closed: bool,
     destination: Vec<u8>,
 }
@@ -51,7 +59,9 @@ impl sftp::Handler for Fixture {
         _: std::collections::HashMap<String, String>,
     ) -> Result<Version, Self::Error> {
         let mut version = Version::new();
-        version.extensions.insert(LIMITS.into(), "1".into());
+        if !matches!(self.failure, Some(Failure::NoLimits)) {
+            version.extensions.insert(LIMITS.into(), "1".into());
+        }
         match self.failure {
             Some(Failure::HoldRename(..)) => {
                 version.extensions.insert(POSIX_RENAME.into(), "1".into());
@@ -168,9 +178,15 @@ impl sftp::Handler for Fixture {
         len: u32,
     ) -> Result<Data, Self::Error> {
         assert_eq!(handle.as_bytes(), FILE);
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.reads.push((offset, len));
         let start = usize::try_from(offset).unwrap();
-        let end = (start + 3.min(len as usize)).min(state.writes.len());
+        let returned = if matches!(self.failure, Some(Failure::OverlongRead)) {
+            len as usize + 1
+        } else {
+            3.min(len as usize)
+        };
+        let end = (start + returned).min(state.writes.len());
         if start >= end {
             return Err(StatusCode::Eof.into());
         }
@@ -187,7 +203,10 @@ impl sftp::Handler for Fixture {
         data: Vec<u8>,
     ) -> Result<Packet, Self::Error> {
         match request.as_str() {
-            LIMITS => Ok(limits(id)),
+            LIMITS => Ok(limits(
+                id,
+                matches!(self.failure, Some(Failure::SmallReadLimit)),
+            )),
             HARDLINK => self.publish(id, data),
             POSIX_RENAME => self.replace(id, data).await,
             _ => panic!("unexpected extension {request}"),
@@ -234,10 +253,14 @@ impl Fixture {
     }
 }
 
-fn limits(id: u32) -> Packet {
+fn limits(id: u32, small_read_limit: bool) -> Packet {
     let limits = LimitsExtension {
         max_packet_len: 262_144,
-        max_read_len: 32_768,
+        max_read_len: if small_read_limit {
+            u64::from(MAX_READ_LEN)
+        } else {
+            32_768
+        },
         max_write_len: 32_768,
         max_open_handles: 4,
     };
@@ -397,78 +420,6 @@ async fn cancelled_rename_is_unknown_even_if_the_server_already_published() {
     let _ = release.send(());
     session.disconnect().await.unwrap();
     peer.server_finished().await.unwrap();
-}
-
-#[tokio::test]
-async fn read_primitives_preserve_raw_links_and_continue_after_short_reads() {
-    let (peer, state, _events) = start([
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(Failure::Changed),
-    ])
-    .await;
-    *state.lock().unwrap() = State {
-        writes: b"abcdefgh".to_vec(),
-        closed: true,
-        ..Default::default()
-    };
-    let session = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
-    let link = session.inspect_sftp(LINK, None).await.unwrap();
-    assert_eq!(link.attributes.file_type(), FileType::Symlink);
-    assert_eq!(
-        session.lstat_sftp(LINK).await.unwrap().file_type(),
-        FileType::Symlink
-    );
-    assert_eq!(link.link_target.unwrap().as_bytes(), b"raw-\xff");
-    assert_eq!(link.canonical.unwrap().as_bytes(), STAGE);
-    assert_eq!(
-        session.read_link_sftp(LINK).await.unwrap().as_bytes(),
-        b"raw-\xff"
-    );
-    assert_eq!(session.stat_sftp(LINK).await.unwrap().size, Some(8));
-    check_reads(&session).await;
-    let regular = session.inspect_sftp(STAGE, None).await.unwrap();
-    assert!(regular.link_target.is_none());
-    let changed = session
-        .read_sftp_range(STAGE, 0, 4, None)
-        .await
-        .unwrap_err();
-    assert!(changed.to_string().contains("changed while it was opened"));
-    session.disconnect().await.unwrap();
-    peer.server_finished().await.unwrap();
-}
-
-async fn check_reads(session: &terminal_file_manager::ssh::Session) {
-    assert_eq!(
-        session.read_sftp_range(STAGE, 2, 20, None).await.unwrap(),
-        b"cdefgh"
-    );
-    assert_eq!(
-        session.read_sftp_range(STAGE, 3, 4, None).await.unwrap(),
-        b"defg"
-    );
-    assert_eq!(
-        session
-            .read_sftp_range(LINK, 0, 4, None)
-            .await
-            .unwrap_err()
-            .kind(),
-        ErrorKind::Unsupported
-    );
-    assert_eq!(
-        session
-            .read_sftp_range(STAGE, u64::MAX, 1, None)
-            .await
-            .unwrap_err()
-            .kind(),
-        ErrorKind::InvalidInput
-    );
 }
 
 #[tokio::test]

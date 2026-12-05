@@ -1,17 +1,20 @@
 //! Read-only SFTP requests over the shared channel owner.
 use super::{CONNECT_TIMEOUT, Session, Work, has_yielded, sftp_error, timed_out, timeout};
 use russh_sftp::{
-    client::SftpSession,
-    protocol::{FileAttributes, FileType, SftpString},
+    client::{Config, RawSftpSession, SftpSession, error::Error, rawsession::Limits},
+    extensions,
+    protocol::{FileAttributes, FileType, OpenFlags, SftpHandle, SftpString, StatusCode},
 };
 use std::io;
 use tokio::{
-    io::{AsyncReadExt, AsyncSeekExt},
+    io::DuplexStream,
     sync::oneshot,
     time::{Instant, timeout_at},
 };
 
 const MAX_RANGE: usize = 256 * 1024;
+// DATA frames carry a length, packet type, request ID and string length.
+const DATA_OVERHEAD: u64 = 13;
 
 /// No-follow metadata and optional server-resolved paths.
 #[derive(Debug)]
@@ -104,13 +107,8 @@ impl Session {
                 "Invalid SFTP read range",
             ));
         }
-        self.with_sftp(Work::Browse, &mut cancelled, async |sftp| {
-            timeout(
-                CONNECT_TIMEOUT,
-                read_range(sftp, SftpString::from(path), offset, length),
-            )
-            .await
-            .map_err(|_| timed_out("SFTP ranged read timed out"))?
+        self.with_sftp_stream(Work::Browse, &mut cancelled, true, async |stream| {
+            range_over_stream(stream, SftpString::from(path), offset, length).await
         })
         .await
     }
@@ -147,38 +145,124 @@ async fn attributes(
     }
 }
 
-async fn read_range(
-    sftp: &SftpSession,
+async fn range_over_stream(
+    stream: DuplexStream,
     path: SftpString,
     offset: u64,
     length: usize,
 ) -> io::Result<Vec<u8>> {
-    let before = attributes(sftp, path.clone(), false).await?;
-    regular(&before)?;
-    let mut file = sftp
-        .open(path)
+    let config = Config::default();
+    let packet_len = u64::from(config.max_packet_len);
+    let mut sftp = RawSftpSession::new_with_config(stream, config);
+    let limits = timeout(CONNECT_TIMEOUT, range_limits(&sftp))
         .await
-        .map_err(|e| sftp_error("SFTP open for reading", e))?;
-    let result = async {
-        let opened = file
-            .metadata()
+        .map_err(|_| timed_out("SFTP initialization timed out"))??;
+    sftp.set_limits(limits);
+    let packet_budget = packet_len
+        .min(limits.packet_len.unwrap_or(packet_len))
+        .saturating_sub(DATA_OVERHEAD)
+        .max(1);
+    let chunk = packet_budget.min(limits.read_len.unwrap_or(packet_budget)) as usize;
+
+    let result = timeout(
+        CONNECT_TIMEOUT,
+        read_range(&sftp, path, offset, length, chunk),
+    )
+    .await
+    .unwrap_or_else(|_| Err(timed_out("SFTP ranged read timed out")));
+    let closed = sftp
+        .close_session()
+        .map_err(|error| sftp_error("SFTP close", error));
+    result.and_then(|bytes| closed.map(|()| bytes))
+}
+
+async fn range_limits(sftp: &RawSftpSession) -> io::Result<Limits> {
+    let version = sftp
+        .init()
+        .await
+        .map_err(|error| sftp_error("SFTP initialization", error))?;
+    if version
+        .extensions
+        .get(extensions::LIMITS)
+        .is_some_and(|v| v == "1")
+    {
+        return sftp
+            .limits()
             .await
-            .map_err(|e| sftp_error("SFTP FSTAT", e))?;
+            .map(Limits::from)
+            .map_err(|error| sftp_error("SFTP limits", error));
+    }
+    Ok(Limits::default())
+}
+
+async fn read_range(
+    sftp: &RawSftpSession,
+    path: SftpString,
+    offset: u64,
+    length: usize,
+    chunk: usize,
+) -> io::Result<Vec<u8>> {
+    let before = sftp
+        .lstat(path.clone())
+        .await
+        .map_err(|error| sftp_error("SFTP LSTAT", error))?
+        .attrs;
+    regular(&before)?;
+    let handle = sftp
+        .open(path, OpenFlags::READ, FileAttributes::default())
+        .await
+        .map_err(|error| sftp_error("SFTP open for reading", error))?
+        .handle;
+    let result = async {
+        let opened = sftp
+            .fstat(&handle)
+            .await
+            .map_err(|error| sftp_error("SFTP FSTAT", error))?
+            .attrs;
         regular(&opened)?;
         if before.size != opened.size || before.mtime != opened.mtime {
             return Err(io::Error::other("SFTP file changed while it was opened"));
         }
-        file.seek(io::SeekFrom::Start(offset)).await?;
-        let mut bytes = Vec::with_capacity(length);
-        (&mut file)
-            .take(length as u64)
-            .read_to_end(&mut bytes)
-            .await?;
-        Ok(bytes)
+        read_bytes(sftp, &handle, offset, length, chunk).await
     }
     .await;
-    let closed = file.close().await;
-    result.and_then(|bytes| closed.map(|()| bytes))
+    let closed = sftp
+        .close(handle)
+        .await
+        .map_err(|error| sftp_error("SFTP file close", error));
+    result.and_then(|bytes| closed.map(|_| bytes))
+}
+
+async fn read_bytes(
+    sftp: &RawSftpSession,
+    handle: &SftpHandle,
+    offset: u64,
+    length: usize,
+    chunk: usize,
+) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(length);
+    while bytes.len() < length {
+        let request = (length - bytes.len()).min(chunk);
+        let data = match sftp
+            .read(handle, offset + bytes.len() as u64, request as u32)
+            .await
+        {
+            Ok(data) => data.data,
+            Err(Error::Status(status)) if status.status_code == StatusCode::Eof => break,
+            Err(error) => return Err(sftp_error("SFTP read", error)),
+        };
+        if data.is_empty() {
+            break;
+        }
+        if data.len() > request {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SFTP server returned more data than requested",
+            ));
+        }
+        bytes.extend(data);
+    }
+    Ok(bytes)
 }
 
 fn regular(attributes: &FileAttributes) -> io::Result<()> {
