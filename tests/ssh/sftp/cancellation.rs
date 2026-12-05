@@ -1,6 +1,74 @@
 use super::*;
 
 #[tokio::test]
+async fn replacement_listing_waits_for_the_peer_to_release_its_only_slot() {
+    let (events, rx) = mpsc::unbounded_channel();
+    let (release, listing_gate) = oneshot::channel();
+    let (handoff, eof) = oneshot::channel();
+    let peer = Peer::start_with(Subsystem {
+        events: Some(events),
+        max_sessions: Some(1),
+        list_gates: [Some(listing_gate)].into(),
+        handoff: Some(handoff),
+        hold_session_until_eof: true,
+        ..Subsystem::default()
+    })
+    .await;
+    let ssh = std::sync::Arc::new(peer.connect(Credentials::Password(PASSWORD)).await.unwrap());
+    let worker = ssh.clone();
+    let mut browsing = tokio::task::spawn_blocking(move || replace_listing(worker, rx));
+    let (channel, server) = tokio::select! {
+        signal = timeout(LIMIT, eof) => signal.unwrap().unwrap(),
+        completed = &mut browsing => {
+            completed.unwrap();
+            panic!("replacement completed before the peer released its slot");
+        }
+    };
+    release.send(()).unwrap();
+    server.close(channel).await.unwrap();
+    browsing.await.unwrap();
+    std::sync::Arc::into_inner(ssh)
+        .unwrap()
+        .disconnect()
+        .await
+        .unwrap();
+    peer.server_finished().await.unwrap();
+}
+
+fn replace_listing(
+    session: std::sync::Arc<terminal_file_manager::ssh::Session>,
+    mut events: UnboundedReceiver<Event>,
+) {
+    use terminal_file_manager::{
+        app::{Request, RequestKind},
+        fs::IgnoreContext,
+        workers::{Pool, Value},
+    };
+    let mut pool = Pool::new(IgnoreContext::isolated()).unwrap();
+    pool.attach_sftp(session);
+    let request = |generation, path: &[u8]| Request {
+        pane: 1,
+        generation,
+        path: None,
+        kind: RequestKind::SftpListing(path.into()),
+    };
+    pool.submit(request(1, b"/empty-\xfe"));
+    tokio::runtime::Handle::current().block_on(expect_event(&mut events, Event::ListingBlocked));
+    pool.submit(request(2, HOME));
+    for _ in 0..2 {
+        let completion = pool.next(LIMIT).expect("listing completion");
+        match (completion.request.generation, completion.value) {
+            (1, Value::Cancelled) => {}
+            (2, Value::SftpListing(result)) => {
+                let entries = result.expect("replacement listing succeeded");
+                assert_eq!(entries[0].remote_name(), Some(b"entry-\xff".as_slice()));
+            }
+            _ => panic!("unexpected listing result"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn delayed_sftp_listing_leaves_native_listing_lane_available() {
     let (events, rx) = mpsc::unbounded_channel();
     let (release, list_gate) = oneshot::channel();
@@ -73,6 +141,7 @@ async fn superseded_sftp_listings_close_both_channels_and_release_the_latest_req
         events: Some(events),
         list_gates: [Some(first), Some(second)].into(),
         listing_closes: Some(listing_closes),
+        max_sessions: Some(1),
         ..Subsystem::default()
     })
     .await;
@@ -84,7 +153,7 @@ async fn superseded_sftp_listings_close_both_channels_and_release_the_latest_req
     let first = timeout(LIMIT, closes.recv()).await.unwrap().unwrap();
     let second = timeout(LIMIT, closes.recv()).await.unwrap().unwrap();
     assert_ne!(first, second);
-    // Keep both requests stalled until the server has observed both SSH CLOSE messages.
+    // Keep each handler stalled until the client has sent EOF and the peer has closed both channels.
     drop((release_first, release_second));
     for _ in 0..2 {
         expect_event(&mut events, Event::SubsystemEnded).await;

@@ -78,7 +78,7 @@ impl Session {
         let mut pending = Pending::default();
         let mut receipt = None;
         let transport = self
-            .with_sftp_stream(Work::Browse, &mut cancelled, async |stream| {
+            .with_sftp_stream(Work::Browse, &mut cancelled, false, async |stream| {
                 let mut sftp = RawSftpSession::new(stream);
                 let version = sftp
                     .init()

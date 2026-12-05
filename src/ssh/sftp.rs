@@ -113,7 +113,7 @@ impl Session {
         cancelled: &mut Option<oneshot::Receiver<()>>,
         work: impl AsyncFnOnce(&SftpSession) -> io::Result<T>,
     ) -> io::Result<T> {
-        self.with_sftp_stream(kind, cancelled, async |stream| {
+        self.with_sftp_stream(kind, cancelled, true, async |stream| {
             sftp_over_stream(stream, work).await
         })
         .await
@@ -123,6 +123,7 @@ impl Session {
         &self,
         kind: Work,
         cancelled: &mut Option<oneshot::Receiver<()>>,
+        handoff_on_cancel: bool,
         work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
     ) -> io::Result<T> {
         let (mut channel, slot) = tokio::select! {
@@ -137,7 +138,9 @@ impl Session {
         };
         let mut subsystem = slot
             .as_deref()
-            .filter(|slot| slot.is_sole_ignore())
+            .filter(|slot| {
+                slot.is_sole() && (kind == Work::Ignore || handoff_on_cancel && cancelled.is_some())
+            })
             .map(|_| Subsystem::default());
         let result = sftp_exchange(
             &mut channel,
@@ -154,7 +157,8 @@ impl Session {
             },
         )
         .await;
-        self.finish_sftp((channel, slot), subsystem, result).await
+        let handoff = subsystem.filter(|_| kind == Work::Ignore || was_interrupted(&result));
+        self.finish_sftp((channel, slot), handoff, result).await
     }
 
     async fn finish_sftp<T>(
@@ -164,15 +168,17 @@ impl Session {
         result: io::Result<T>,
     ) -> io::Result<T> {
         if let Some(subsystem) = subsystem.filter(|subsystem| subsystem.needs_close) {
-            let closed = self
-                .opens
-                .finish_release(
-                    channel,
-                    slot.expect("SFTP handoff holds its slot"),
-                    subsystem.eof_sent,
-                    DISCONNECT_TIMEOUT,
-                )
-                .await;
+            let release = self.opens.finish_release(
+                channel,
+                slot.expect("SFTP handoff holds its slot"),
+                subsystem.eof_sent,
+                DISCONNECT_TIMEOUT,
+            );
+            if was_interrupted(&result) {
+                // The release task holds the slot without keeping the pane's connection alive.
+                return result;
+            }
+            let closed = release.await;
             if has_yielded(&result) {
                 return closed.and(result);
             }
@@ -330,6 +336,12 @@ fn has_yielded<T>(result: &io::Result<T>) -> bool {
     result
         .as_ref()
         .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+}
+
+fn was_interrupted<T>(result: &io::Result<T>) -> bool {
+    result
+        .as_ref()
+        .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted)
 }
 
 fn yielded() -> io::Error {

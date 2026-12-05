@@ -154,8 +154,8 @@ pub(in crate::ssh) struct Slot {
 }
 
 impl Slot {
-    pub(in crate::ssh) fn is_sole_ignore(&self) -> bool {
-        self.work == Work::Ignore && self.capacity.state.borrow().limit == 1
+    pub(in crate::ssh) fn is_sole(&self) -> bool {
+        self.capacity.state.borrow().limit == 1
     }
 
     pub(in crate::ssh) fn mark_unconfirmed_release(&self) {
@@ -175,7 +175,7 @@ impl Drop for Slot {
     fn drop(&mut self) {
         self.capacity.state.send_modify(|state| {
             state.active[self.work as usize] -= 1;
-            if self.work == Work::Ignore {
+            if matches!(self.work, Work::Browse | Work::Ignore) {
                 state.unconfirmed_release = false;
             }
         });

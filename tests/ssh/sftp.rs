@@ -55,6 +55,7 @@ pub(super) struct Subsystem {
     max_sessions: Option<usize>,
     handoff: Option<oneshot::Sender<Handoff>>,
     handoff_skip: usize,
+    hold_session_until_eof: bool,
     opened_sessions: std::collections::HashSet<ChannelId>,
     ignore: Option<std::sync::Arc<ignore::Files>>,
     stages: VecDeque<staging::Fixture>,
@@ -79,8 +80,10 @@ impl Subsystem {
         if let Some(limit) = self.max_sessions {
             // Locally initiated closure can retire a russh channel without a
             // peer-close callback. Count established channels, not callbacks.
-            self.opened_sessions
-                .retain(|id| session.max_packet_size(id) > 0);
+            if !self.hold_session_until_eof {
+                self.opened_sessions
+                    .retain(|id| session.max_packet_size(id) > 0);
+            }
             if self.opened_sessions.len() >= limit {
                 reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
                 return;
@@ -158,10 +161,12 @@ impl Subsystem {
         if self.handoff_skip == 0
             && let Some(handoff) = self.handoff.take()
         {
+            self.hold_session_until_eof = false;
             assert!(handoff.send((id, session.handle())).is_ok());
         } else if self.max_sessions == Some(1) {
             self.handoff_skip = self.handoff_skip.saturating_sub(1);
             session.close(id)?;
+            self.report_listing_close(id);
         }
         Ok(())
     }
@@ -172,13 +177,12 @@ impl Subsystem {
         session: &mut server::Session,
     ) -> Result<(), russh::Error> {
         self.channels.remove(&id);
-        self.opened_sessions.remove(&id);
-        self.exec.closed(id);
-        if self.list_gates.closed(id)
-            && let Some(closes) = &self.listing_closes
-        {
-            let _ = closes.send(id);
+        // An OpenSSH subsystem can still occupy its slot after client CLOSE.
+        if !self.hold_session_until_eof {
+            self.opened_sessions.remove(&id);
         }
+        self.exec.closed(id);
+        self.report_listing_close(id);
         if let Some(reply) = self.refused_close_ping.take() {
             // russh queues its CHANNEL_CLOSE reply before invoking this callback.
             session.send_ping(reply)?;
@@ -194,6 +198,14 @@ impl Subsystem {
             }
         }
         Ok(())
+    }
+
+    fn report_listing_close(&self, id: ChannelId) {
+        if self.list_gates.closed(id)
+            && let Some(closes) = &self.listing_closes
+        {
+            let _ = closes.send(id);
+        }
     }
 }
 

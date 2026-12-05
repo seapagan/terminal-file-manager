@@ -1,5 +1,5 @@
 //! Keep the only session slot owned until the SFTP subsystem releases it.
-use std::{io, sync::Arc, time::Duration};
+use std::{future::Future, io, sync::Arc, time::Duration};
 
 use russh::ChannelMsg;
 use tokio::sync::oneshot;
@@ -7,16 +7,16 @@ use tokio::sync::oneshot;
 use super::{Openers, SessionChannel, Slot};
 use crate::ssh::{timed_out, timeout};
 
-pub(in crate::ssh) const UNCONFIRMED_RELEASE: &str = "SSH server has not released its only session slot after Git-ignore work. Retry when the remote SFTP subsystem finishes";
+pub(in crate::ssh) const UNCONFIRMED_RELEASE: &str = "SSH server has not released its only session slot. Retry when the remote SFTP subsystem finishes";
 
 impl Openers {
-    pub(in crate::ssh) async fn finish_release(
+    pub(in crate::ssh) fn finish_release(
         &self,
         channel: SessionChannel,
         slot: Arc<Slot>,
         eof_sent: bool,
         budget: Duration,
-    ) -> io::Result<()> {
+    ) -> impl Future<Output = io::Result<()>> + use<> {
         let (report, result) = oneshot::channel();
         let mut stop = self.stop.subscribe();
         tokio::spawn(async move {
@@ -44,7 +44,7 @@ impl Openers {
                 }
             }
         });
-        result.await.map_err(|_| transport_closed())?
+        async move { result.await.map_err(|_| transport_closed())? }
     }
 }
 
