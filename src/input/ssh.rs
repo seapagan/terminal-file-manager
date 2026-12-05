@@ -40,6 +40,12 @@ pub(super) fn handle(controller: &mut Controller, event: &Event, geometry: &Geom
     if matches!(event, Event::Resize(..)) {
         return false;
     }
+    if super::operations::interrupt(event) {
+        controller.app.ssh_dialog = None;
+        controller.app.context_help = None;
+        super::operations::exit(controller, false);
+        return true;
+    }
     if let Some(intent) = response(dialog, event, geometry) {
         apply(controller, intent);
     }
