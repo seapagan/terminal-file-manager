@@ -1,32 +1,30 @@
-use crate::ssh::capabilities::{Capabilities, Evidence, Exec, Protocol, Zoxide};
+use crate::ssh::capabilities::{Capabilities, Check, Evidence, Exec, Protocol, Zoxide};
 
 use super::{Field, Role, Row, prose};
 
 pub(super) fn rows(facts: &Capabilities, width: u16) -> Vec<Row<Field>> {
-    let mut rows = capacity_row(facts.capacity, width);
+    let mut rows = capacity_row(facts.capacity, facts.usable_slots, width);
     rows.extend(section("SFTP capabilities", width));
     match facts.sftp {
-        None => rows.extend(prose("Checking advertised support…", Role::Muted, width)),
-        Some(Err(())) if facts.capacity == Evidence::Usable(1) => {
-            rows.extend(prose("Capability details unverified", Role::Muted, width))
-        }
-        Some(Err(())) => rows.extend(prose(
+        Check::Pending => rows.extend(prose("Checking advertised support…", Role::Muted, width)),
+        Check::Skipped => rows.extend(prose(
+            "Capability details unverified (one usable session slot)",
+            Role::Muted,
+            width,
+        )),
+        Check::Unavailable => rows.extend(prose(
             "Capability details unavailable",
             Role::Disabled,
             width,
         )),
-        Some(Ok(protocol)) => rows.extend(sftp_rows(protocol, width)),
+        Check::Complete(protocol) => rows.extend(sftp_rows(protocol, width)),
     }
     rows.extend(section("Remote tools", width));
-    let (label, status, role) = if facts.capacity == Evidence::Usable(1) {
-        ("Remote exec", "unverified (one session slot)", Role::Muted)
-    } else {
-        tool_status(facts.exec.as_ref())
-    };
+    let (label, status, role) = tool_status(&facts.exec);
     rows.extend(detail(label, status, role, 13, width));
     rows.extend(detail(
         "Trash",
-        trash_status(facts.exec.as_ref()),
+        trash_status(&facts.exec),
         Role::Label,
         13,
         width,
@@ -34,9 +32,13 @@ pub(super) fn rows(facts: &Capabilities, width: u16) -> Vec<Row<Field>> {
     rows
 }
 
-fn capacity_row(evidence: Evidence, width: u16) -> Vec<Row<Field>> {
+fn capacity_row(evidence: Evidence, usable: usize, width: u16) -> Vec<Row<Field>> {
     let (text, role) = match evidence {
         Evidence::Pending => return Vec::new(),
+        Evidence::Usable(measured) if measured != usable => (
+            format!("SSH session slots: {measured} measured, {usable} usable"),
+            Role::Warning,
+        ),
         Evidence::Usable(4) => ("SSH session slots: 4".into(), Role::Value),
         Evidence::Usable(slots) => (format!("SSH session slots: {slots} (reduced)"), Role::Label),
         Evidence::Inconclusive => (
@@ -121,12 +123,19 @@ fn selected<const N: usize>(fields: [(bool, &str); N]) -> String {
     }
 }
 
-fn tool_status(exec: Option<&Exec>) -> (&'static str, &'static str, Role) {
+fn tool_status(exec: &Check<Exec>) -> (&'static str, &'static str, Role) {
     match exec {
-        None => ("Remote exec", "checking…", Role::Muted),
-        Some(Exec::Restricted) => ("Remote exec", "restricted", Role::Warning),
-        Some(Exec::Unavailable) => ("Remote exec", "unavailable", Role::Disabled),
-        Some(Exec::Checked(tools)) => match tools.zoxide {
+        Check::Pending => ("Remote exec", "checking…", Role::Muted),
+        Check::Skipped => (
+            "Remote exec",
+            "unverified (one usable session slot)",
+            Role::Muted,
+        ),
+        Check::Unavailable | Check::Complete(Exec::Unavailable) => {
+            ("Remote exec", "unavailable", Role::Disabled)
+        }
+        Check::Complete(Exec::Restricted) => ("Remote exec", "restricted", Role::Warning),
+        Check::Complete(Exec::Checked(tools)) => match tools.zoxide {
             Zoxide::Runs(_) => ("zoxide", "available", Role::Status),
             Zoxide::NotFound => ("zoxide", "not found", Role::Disabled),
             Zoxide::Failed => (
@@ -138,10 +147,12 @@ fn tool_status(exec: Option<&Exec>) -> (&'static str, &'static str, Role) {
     }
 }
 
-fn trash_status(exec: Option<&Exec>) -> &'static str {
+fn trash_status(exec: &Check<Exec>) -> &'static str {
     match exec {
-        Some(Exec::Checked(tools)) if tools.trash_put || tools.gio => "candidate found, unverified",
-        Some(Exec::Checked(_)) => "no known tool, unverified",
+        Check::Complete(Exec::Checked(tools)) if tools.trash_put || tools.gio => {
+            "candidate found, unverified"
+        }
+        Check::Complete(Exec::Checked(_)) => "no known tool, unverified",
         _ => "unverified",
     }
 }

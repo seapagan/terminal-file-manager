@@ -20,11 +20,25 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Capabilities {
     pub capacity: Evidence,
-    pub sftp: Option<Result<Protocol, ()>>,
-    pub exec: Option<Exec>,
+    pub usable_slots: usize,
+    pub sftp: Check<Protocol>,
+    pub exec: Check<Exec>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Check<T> {
+    #[default]
+    Pending,
+    Skipped,
+    Unavailable,
+    Complete(T),
 }
 
 impl Session {
+    pub(crate) fn usable_session_slots(&self) -> usize {
+        self.capacity.usable()
+    }
+
     pub(crate) async fn discover(
         &self,
         cancelled: oneshot::Receiver<()>,
@@ -35,12 +49,15 @@ impl Session {
             return;
         };
         updates.send_modify(|facts| facts.capacity = capacity);
-        let Some((channel, slot)) = self.open_probe(&mut cancelled).await else {
-            updates.send_modify(|facts| {
-                facts.sftp = Some(Err(()));
-                facts.exec = Some(Exec::Unavailable);
-            });
-            return;
+        let (channel, slot) = match self.open_probe(&mut cancelled).await {
+            Ok(open) => open,
+            Err(failure) => {
+                updates.send_modify(|facts| {
+                    facts.sftp = failure.check();
+                    facts.exec = failure.check();
+                });
+                return;
+            }
         };
         let sftp = protocol::probe(channel, &mut cancelled).await;
         if sftp
@@ -50,18 +67,20 @@ impl Session {
             slot.retain_uncertain_slot();
         }
         drop(slot);
-        updates.send_modify(|facts| facts.sftp = Some(sftp.map_err(|_| ())));
+        updates.send_modify(|facts| {
+            facts.sftp = sftp.map_or(Check::Unavailable, Check::Complete);
+        });
         let exec = match self.open_probe(&mut cancelled).await {
-            Some((channel, slot)) => {
+            Ok((channel, slot)) => {
                 let (exec, closed) = exec::probe(channel, &mut cancelled).await;
                 if !closed {
                     slot.retain_uncertain_slot();
                 }
-                exec
+                Check::Complete(exec)
             }
-            None => Exec::Unavailable,
+            Err(failure) => failure.check(),
         };
-        updates.send_modify(|facts| facts.exec = Some(exec));
+        updates.send_modify(|facts| facts.exec = exec);
     }
 
     pub(super) async fn channel_capacity(
@@ -85,10 +104,13 @@ impl Session {
     async fn open_probe(
         &self,
         cancelled: &mut Option<oneshot::Receiver<()>>,
-    ) -> Option<(super::channels::SessionChannel, std::sync::Arc<Slot>)> {
+    ) -> Result<OpenProbe, ProbeFailure> {
         use super::{channels::Priority, sftp::cancellation, timeout};
-        if !self.capacity.can_probe() || was_cancelled(cancelled) {
-            return None;
+        if !self.capacity.can_probe() {
+            return Err(ProbeFailure::Skipped);
+        }
+        if was_cancelled(cancelled) {
+            return Err(ProbeFailure::Unavailable);
         }
         let open = async {
             let slot = self.capacity.acquire(Work::Probe).await;
@@ -101,8 +123,25 @@ impl Session {
         };
         tokio::select! {
             biased;
-            () = cancellation(cancelled) => None,
-            result = timeout(PROBE_TIMEOUT, open) => result.ok().flatten(),
+            () = cancellation(cancelled) => Err(ProbeFailure::Unavailable),
+            result = timeout(PROBE_TIMEOUT, open) => result.ok().flatten().ok_or(ProbeFailure::Unavailable),
+        }
+    }
+}
+
+type OpenProbe = (super::channels::SessionChannel, std::sync::Arc<Slot>);
+
+#[derive(Clone, Copy)]
+enum ProbeFailure {
+    Skipped,
+    Unavailable,
+}
+
+impl ProbeFailure {
+    fn check<T>(self) -> Check<T> {
+        match self {
+            Self::Skipped => Check::Skipped,
+            Self::Unavailable => Check::Unavailable,
         }
     }
 }

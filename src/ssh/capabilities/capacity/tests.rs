@@ -44,6 +44,7 @@ async fn optional_work_leaves_the_measured_browsing_slots_available() {
         }
         probe.retain_uncertain_slot();
         drop(probe);
+        assert_eq!(capacity.usable(), limit - 1);
         if limit == 2 {
             assert!(!capacity.can_probe());
             queued(capacity.acquire(Work::Browse)).await;

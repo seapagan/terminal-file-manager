@@ -211,12 +211,12 @@ async fn challenge_scrolling_exposes_long_sanitized_server_instructions() {
 
 #[test]
 fn connection_details_render_three_sections_and_distinguish_evidence_in_colour_and_monochrome() {
-    use crate::ssh::capabilities::{Exec, Protocol};
+    use crate::ssh::capabilities::{Check, Exec, Protocol};
     use colored_text::ColorLevel;
     let mut dialog = Dialog::default();
     dialog.session_menu = true;
     dialog.connected = crate::ssh::endpoint::Endpoint::parse("user@fixture:2222");
-    dialog.capabilities.sftp = Some(Ok(Protocol {
+    dialog.capabilities.sftp = Check::Complete(Protocol {
         version: 3,
         copy: true,
         atomic_replace: false,
@@ -225,8 +225,8 @@ fn connection_details_render_three_sections_and_distinguish_evidence_in_colour_a
         statvfs: true,
         read_limit: Some(32768),
         metadata: None,
-    }));
-    dialog.capabilities.exec = Some(Exec::Restricted);
+    });
+    dialog.capabilities.exec = Check::Complete(Exec::Restricted);
     let area = Rect::new(0, 0, 100, 24);
     let layout = layout(&dialog, area);
     for colors in [ColorLevel::Ansi16, ColorLevel::NoColor] {
@@ -237,12 +237,46 @@ fn connection_details_render_three_sections_and_distinguish_evidence_in_colour_a
 }
 
 #[test]
+fn connection_details_distinguish_measured_capacity_from_usable_slots() {
+    use crate::ssh::capabilities::{Check, Evidence, Protocol};
+    let mut dialog = Dialog::default();
+    dialog.session_menu = true;
+    dialog.capabilities.capacity = Evidence::Usable(2);
+    dialog.capabilities.usable_slots = 1;
+    dialog.capabilities.sftp = Check::Complete(Protocol {
+        version: 3,
+        copy: false,
+        atomic_replace: false,
+        hardlink: false,
+        fsync: false,
+        statvfs: false,
+        read_limit: None,
+        metadata: None,
+    });
+    dialog.capabilities.exec = Check::Skipped;
+    let area = Rect::new(0, 0, 100, 24);
+    let layout = layout(&dialog, area);
+    let rows = connection_cells(
+        &layout,
+        area,
+        &Theme::new(colored_text::ColorLevel::NoColor),
+    );
+    for expected in [
+        "SSH session slots: 2 measured, 1 usable",
+        "SFTP v3",
+        "Remote exec: unverified (one usable session slot)",
+    ] {
+        assert!(rows.iter().any(|(text, _)| text.contains(expected)));
+    }
+}
+
+#[test]
 fn connection_details_show_verified_zoxide_and_unverified_trash() {
-    use crate::ssh::capabilities::{Exec, Tools, Zoxide};
+    use crate::ssh::capabilities::{Check, Exec, Tools, Zoxide};
     use colored_text::ColorLevel;
     let mut dialog = Dialog::default();
     dialog.session_menu = true;
-    dialog.capabilities.exec = Some(Exec::Checked(Tools {
+    dialog.capabilities.exec = Check::Complete(Exec::Checked(Tools {
         zoxide: Zoxide::Runs(b"/bin/zoxide".as_slice().into()),
         trash_put: true,
         gio: false,

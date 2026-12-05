@@ -151,29 +151,30 @@ async fn skips_discovery_on_a_single_session_transport_and_keeps_browsing() {
     server.max_sessions = Some(1);
     let peer = Peer::start_with(server).await;
     let home = browser::pooling::listing_home(&peer);
-    let browser = crate::proxy::Browser::new(home.command(), b"\x1b[?1049l");
-    browser.finish(&[
+    let mut browser = crate::proxy::Browser::new(home.command(), b"\x1b[?1049l");
+    browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
         ("SSH read-only", "\x1bs"),
-        ("SSH session slots: 1 (reduced)", "\r\x1bl"),
-        ("Go to directory", "\x1b[H\r"),
-        ("root-marker", "q"),
+        ("Capability details unverified", "\r\x1bl"),
     ]);
-    assert!(
-        requests.try_recv().is_err(),
-        "the probe started without a spare slot"
-    );
+    browser.finish(&[("Go to directory", "\x1b[H\r"), ("root-marker", "q")]);
     assert_eq!(peer.attempts.load(std::sync::atomic::Ordering::Relaxed), 1);
     peer.server_finished().await.unwrap();
+    assert!(
+        requests.recv().await.is_none(),
+        "the probe started without a spare slot"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stalled_probe_leaves_two_pooled_listing_slots_on_a_limited_transport() {
     let (mut server, mut requests, mut closes) = subsystem(Reply::Stall);
     let (events, mut received) = mpsc::unbounded_channel();
+    let (trace, mut listings) = mpsc::unbounded_channel();
     let (release, blocked) = oneshot::channel();
     server.events = Some(events);
+    server.listing_trace = Some(("pooled", trace));
     server.max_sessions = Some(3);
     server.list_gates = [None, None, Some(blocked)].into();
     let peer = Peer::start_with(server).await;

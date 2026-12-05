@@ -63,11 +63,14 @@ impl Connection {
     }
 
     pub(super) fn capabilities(&self) -> Capabilities {
-        self.discovery
+        let mut facts = self
+            .discovery
             .get()
             .map_or_else(Capabilities::default, |discovery| {
                 discovery.result.borrow().clone()
-            })
+            });
+        facts.usable_slots = self.usable_session_slots();
+        facts
     }
 
     pub(super) fn cancel_discovery(&self) {

@@ -137,8 +137,12 @@ impl Capacity {
         }
     }
 
+    pub(super) fn usable(&self) -> usize {
+        self.state.borrow().limit
+    }
+
     pub(super) fn can_probe(&self) -> bool {
-        self.state.borrow().limit > 1
+        self.usable() > 1
     }
 
     pub(in crate::ssh) async fn wait_for_unconfirmed_release(&self, work: Work) {
