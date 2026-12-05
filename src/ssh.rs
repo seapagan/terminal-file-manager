@@ -246,6 +246,8 @@ impl Session {
             .await
             .map_err(|_| timed_out("SSH forwarding channel closure timed out"))
             .and_then(|result| result.map_err(io::Error::other));
+        // An abandoned handshake pump cannot enqueue a channel CLOSE after the ping.
+        handshake::stop_forward(self.forward.get_mut()).await;
         let handle = Arc::into_inner(self.handle).expect("SSH open tasks have stopped");
         forwarded.and(close(handle, budget).await)
     }

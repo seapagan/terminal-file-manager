@@ -1,5 +1,8 @@
 //! Bound the socket lifetime until russh hands back the client session.
-use super::{PinnedHost, Session, channels::SessionChannel};
+use super::{
+    PinnedHost, Session,
+    channels::{Priority, SessionChannel},
+};
 use russh::{ChannelWriteHalf, client};
 use std::{net, sync::Arc};
 use tokio::{
@@ -15,49 +18,59 @@ pub(super) async fn forward(
     handler: PinnedHost,
     parent: &Session,
 ) -> Result<client::Handle<PinnedHost>, russh::Error> {
-    let stream = {
+    let (stream, ready) = {
         let mut owner = parent.forward.lock().await;
         close_forward(&mut owner).await?;
-        let channel = parent
-            .handle
-            .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0)
+        let handle = parent.handle.clone();
+        let host = host.to_owned();
+        let (channel, _) = parent
+            .opens
+            .open_with(Priority::Foreground, None, move || async move {
+                handle
+                    .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0)
+                    .await
+            })
             .await?;
-        let (forward, stream) = Forward::new(channel);
+        let (ready, pending) = oneshot::channel();
+        let (forward, stream) = Forward::new(channel, pending);
         *owner = Some(forward);
-        stream
+        (stream, ready)
     };
-    client::connect_stream(Arc::new(config), stream, handler).await
+    let handle = client::connect_stream(Arc::new(config), stream, handler).await?;
+    let _ = ready.send(());
+    Ok(handle)
 }
 
 pub(super) struct Forward {
     stop_reading: Option<oneshot::Sender<()>>,
-    pump: Option<JoinHandle<()>>,
+    pump: Option<JoinHandle<Result<bool, russh::Error>>>,
     writer: Arc<ChannelWriteHalf<client::Msg>>,
 }
 
 impl Forward {
-    fn new(channel: SessionChannel) -> (Self, impl io::AsyncRead + io::AsyncWrite + Unpin) {
-        let (mut reader, writer) = channel.split();
+    fn new(
+        channel: SessionChannel,
+        pending: oneshot::Receiver<()>,
+    ) -> (Self, impl io::AsyncRead + io::AsyncWrite + Unpin) {
+        let (reader, writer) = channel.split();
         let writer = Arc::new(writer);
         let sending = writer.clone();
         // Separate pipes let each direction signal EOF independently on drop.
-        let (incoming, mut receive) = io::duplex(64 * 1024);
-        let (mut send, outgoing) = io::duplex(64 * 1024);
+        let (incoming, receive) = io::duplex(64 * 1024);
+        let (send, outgoing) = io::duplex(64 * 1024);
         let (stop_reading, stop) = oneshot::channel();
         let pump = tokio::spawn(async move {
-            let read = async move {
-                let mut stream = reader.make_reader();
-                tokio::select! {
-                    _ = stop => {}
-                    _ = io::copy(&mut stream, &mut receive) => {}
-                }
+            let abandoned = tokio::select! {
+                biased;
+                Err(_) = pending => true,
+                () = pump_streams(reader, &sending, receive, send, stop) => false,
             };
-            let write = async {
-                let mut stream = sending.make_writer();
-                let _ = io::copy(&mut send, &mut stream).await;
-                let _ = stream.shutdown().await;
-            };
-            tokio::join!(read, write);
+            if abandoned {
+                // The unclaimed russh task may still own the child stream.
+                // Drop both bridge halves before closing the forwarding channel.
+                sending.close().await?;
+            }
+            Ok(abandoned)
         });
         (
             Self {
@@ -68,6 +81,28 @@ impl Forward {
             io::join(incoming, outgoing),
         )
     }
+}
+
+async fn pump_streams(
+    mut reader: russh::ChannelReadHalf,
+    writer: &ChannelWriteHalf<client::Msg>,
+    mut receive: io::DuplexStream,
+    mut send: io::DuplexStream,
+    stop: oneshot::Receiver<()>,
+) {
+    let read = async move {
+        let mut stream = reader.make_reader();
+        tokio::select! {
+            _ = stop => {}
+            _ = io::copy(&mut stream, &mut receive) => {}
+        }
+    };
+    let write = async {
+        let mut stream = writer.make_writer();
+        let _ = io::copy(&mut send, &mut stream).await;
+        let _ = stream.shutdown().await;
+    };
+    tokio::join!(read, write);
 }
 
 impl Drop for Forward {
@@ -82,14 +117,28 @@ pub(super) async fn close_forward(owner: &mut Option<Forward>) -> Result<(), rus
     if let Some(forward) = owner {
         // Unblock the child and flush its already-queued DISCONNECT before submitting CLOSE.
         drop(forward.stop_reading.take());
-        if let Some(pump) = &mut forward.pump {
-            let _ = pump.await;
-            forward.pump = None;
+        let closed = if let Some(pump) = &mut forward.pump {
+            pump.await
+                .unwrap_or_else(|error| Err(io::Error::other(error).into()))
+        } else {
+            Ok(false)
+        };
+        forward.pump = None;
+        if !closed? {
+            forward.writer.close().await?;
         }
-        forward.writer.close().await?;
         *owner = None;
     }
     Ok(())
+}
+
+pub(super) async fn stop_forward(owner: &mut Option<Forward>) {
+    if let Some(mut forward) = owner.take()
+        && let Some(pump) = forward.pump.take()
+    {
+        pump.abort();
+        let _ = pump.await;
+    }
 }
 
 pub(super) async fn connect(
@@ -169,6 +218,105 @@ mod tests {
             .expect("forwarding teardown stalled");
     }
 
+    #[tokio::test]
+    async fn cancelling_a_direct_open_closes_the_late_confirmation() {
+        let (started, request) = oneshot::channel();
+        let (release, delayed) = oneshot::channel();
+        let (closed, closure) = oneshot::channel();
+        let (parent, peer) = parent(Gateway {
+            closed: Some(closed),
+            gate: Some((started, delayed)),
+        })
+        .await;
+        {
+            let handshake = negotiate_child(&parent, 22);
+            tokio::pin!(handshake);
+            tokio::select! {
+                result = request => result.unwrap(),
+                _ = &mut handshake => panic!("the forwarding open is still unconfirmed"),
+            }
+        }
+        release.send(()).unwrap();
+        timeout(Duration::from_secs(2), closure)
+            .await
+            .expect("the abandoned forwarding channel must close on confirmation")
+            .unwrap();
+        parent.disconnect().await.unwrap();
+        peer.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_forwarded_key_exchange_releases_the_silent_destination() {
+        timeout(Duration::from_secs(5), verify_cancelled_exchange())
+            .await
+            .expect("cancelled jump handshake stalled route retirement");
+    }
+
+    async fn verify_cancelled_exchange() {
+        let (closed, closure) = oneshot::channel();
+        let (parent, peer) = parent(Gateway::closing(closed)).await;
+        let target = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = target.local_addr().unwrap().port();
+        let (started, key_exchange) = oneshot::channel();
+        let silent = tokio::spawn(hold_key_exchange(target, started));
+        {
+            let handshake = negotiate_child(&parent, port);
+            tokio::pin!(handshake);
+            tokio::select! {
+                result = key_exchange => result.unwrap(),
+                _ = &mut handshake => panic!("the silent peer has not completed key exchange"),
+            }
+        }
+        timeout(Duration::from_secs(2), closure)
+            .await
+            .expect("cancelling key exchange must release the forwarding channel")
+            .unwrap();
+        parent.disconnect().await.unwrap();
+        peer.await.unwrap().unwrap();
+        silent.await.unwrap();
+    }
+
+    async fn hold_key_exchange(listener: TcpListener, started: oneshot::Sender<()>) {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut peer = BufReader::new(socket);
+        peer.read_until(b'\n', &mut Vec::new()).await.unwrap();
+        peer.write_all(b"SSH-2.0-stalled-fixture\r\n")
+            .await
+            .unwrap();
+        assert_ne!(peer.read_u32().await.unwrap(), 0);
+        started.send(()).unwrap();
+        peer.read_to_end(&mut Vec::new()).await.unwrap();
+    }
+
+    async fn parent(handler: Gateway) -> (Session, JoinHandle<Result<(), russh::Error>>) {
+        let jump = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = jump.local_addr().unwrap().port();
+        let key = PrivateKey::from(Ed25519Keypair::from_seed(&[0x3a; 32]));
+        let trust = key.public_key().clone();
+        let peer = serve(jump, key, handler);
+        let session = Session::connect(
+            "127.0.0.1",
+            port,
+            "fixture",
+            trust,
+            super::super::Credentials::Password("fixture"),
+        )
+        .await
+        .unwrap();
+        (session, peer)
+    }
+
+    async fn negotiate_child(parent: &Session, port: u16) -> io::Result<Session> {
+        Session::negotiate(
+            "127.0.0.1",
+            port,
+            PinnedHost::Pinned(parent.host_key().clone()),
+            &Preferred::DEFAULT,
+            Some(parent),
+        )
+        .await
+    }
+
     async fn verify_close_order() {
         let jump = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let jump_port = jump.local_addr().unwrap().port();
@@ -177,8 +325,8 @@ mod tests {
         let key = PrivateKey::from(Ed25519Keypair::from_seed(&[0x3a; 32]));
         let trusted = key.public_key().clone();
         let (closed, closure) = oneshot::channel();
-        let peer = serve(jump, key.clone(), Gateway(Some(closed)));
-        let destination = serve(target, key, Gateway(None));
+        let peer = serve(jump, key.clone(), Gateway::closing(closed));
+        let destination = serve(target, key, Gateway::default());
         let parent = Session::connect(
             "127.0.0.1",
             jump_port,
@@ -227,7 +375,20 @@ mod tests {
         })
     }
 
-    struct Gateway(Option<oneshot::Sender<()>>);
+    #[derive(Default)]
+    struct Gateway {
+        closed: Option<oneshot::Sender<()>>,
+        gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    }
+
+    impl Gateway {
+        fn closing(closed: oneshot::Sender<()>) -> Self {
+            Self {
+                closed: Some(closed),
+                gate: None,
+            }
+        }
+    }
 
     impl server::Handler for Gateway {
         type Error = russh::Error;
@@ -247,6 +408,14 @@ mod tests {
             _: &mut server::Session,
         ) -> Result<(), Self::Error> {
             assert_eq!(host, "127.0.0.1");
+            if let Some((started, release)) = self.gate.take() {
+                started.send(()).unwrap();
+                tokio::spawn(async move {
+                    release.await.unwrap();
+                    reply.accept().await;
+                });
+                return Ok(());
+            }
             let mut target = TcpStream::connect((host, u16::try_from(port).unwrap())).await?;
             reply.accept().await;
             tokio::spawn(async move {
@@ -260,7 +429,7 @@ mod tests {
             _: ChannelId,
             _: &mut server::Session,
         ) -> Result<(), Self::Error> {
-            self.0.take().unwrap().send(()).unwrap();
+            self.closed.take().unwrap().send(()).unwrap();
             Ok(())
         }
     }

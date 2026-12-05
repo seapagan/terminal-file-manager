@@ -1,5 +1,5 @@
 //! Keep an open confirmation owned after its caller times out or cancels.
-use std::{io, sync::Arc};
+use std::{future::Future, io, sync::Arc};
 mod handoff;
 pub(super) use handoff::UNCONFIRMED_RELEASE;
 
@@ -45,13 +45,28 @@ impl Openers {
     where
         H: client::Handler + Send + Sync + 'static,
     {
+        self.open_with(priority, slot, {
+            let handle = handle.clone();
+            move || async move { handle.channel_open_session().await }
+        })
+        .await
+    }
+
+    pub(super) async fn open_with<F>(
+        &self,
+        priority: Priority,
+        slot: Option<Arc<Slot>>,
+        open: impl FnOnce() -> F + Send + 'static,
+    ) -> io::Result<OpenedSession>
+    where
+        F: Future<Output = Result<SessionChannel, russh::Error>> + Send + 'static,
+    {
         let permits = match priority {
             Priority::Foreground => &self.foreground,
             Priority::Discovery => &self.discovery,
         };
         let permit = permits.clone().acquire_owned().await.expect("open permits");
         let (reply, result) = oneshot::channel();
-        let handle = handle.clone();
         let mut stop = self.stop.subscribe();
         tokio::spawn(async move {
             if reply.is_closed() {
@@ -60,9 +75,8 @@ impl Openers {
             let opened = tokio::select! {
                 biased;
                 _ = stop.wait_for(|stopped| *stopped) => None,
-                opened = handle.channel_open_session() => Some(opened),
+                opened = open() => Some(opened),
             };
-            drop(handle);
             // A reply can also be dropped after send succeeds, before it is claimed.
             if let Some(opened) = opened {
                 let _ = reply.send(opened.map(|channel| Unclaimed::new((channel, slot), permit)));
