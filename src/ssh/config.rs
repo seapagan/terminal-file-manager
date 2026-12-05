@@ -122,7 +122,7 @@ impl Config {
     }
 
     fn read_with(&self, host: Option<&str>, draft: bool) -> io::Result<read::Reader<'_>> {
-        self.read_routed(host, draft, false)
+        self.read_routed(host, draft, false, (None, None))
     }
 
     fn read_routed(
@@ -130,11 +130,12 @@ impl Config {
         host: Option<&str>,
         draft: bool,
         routed: bool,
+        overrides: (Option<&str>, Option<&str>),
     ) -> io::Result<read::Reader<'_>> {
-        let mut reader = read::Reader::new(&self.home, host);
+        let mut reader = read::Reader::new(&self.home, &self.local_user, host, overrides);
         reader.draft = draft;
         if routed {
-            reader.options.route("proxyjump", "none")?;
+            reader.options.suppress_nested_routing();
         }
         let user = self.home.join(".ssh");
         reader.file(&user.join("config"), &user)?;
@@ -145,7 +146,24 @@ impl Config {
     }
 
     pub(crate) fn aliases(&self) -> io::Result<Vec<String>> {
-        Ok(self.read(None)?.aliases.into_iter().collect())
+        let reader = self.read(None)?;
+        let mut aliases = reader.aliases;
+        for alias in reader
+            .conditional_aliases
+            .difference(&aliases)
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            // Discovery visits conditional files speculatively. Keep only names
+            // whose own configuration reaches their declaration.
+            if self
+                .read_with(Some(&alias), true)
+                .is_ok_and(|reader| reader.aliases.contains(&alias))
+            {
+                aliases.insert(alias);
+            }
+        }
+        Ok(aliases.into_iter().collect())
     }
 
     fn endpoint(&self, alias: &str, opts: &read::Options) -> io::Result<Endpoint> {
@@ -297,7 +315,7 @@ fn trust_name(endpoint: &Endpoint, alias: Option<&str>) -> io::Result<String> {
     Ok(alias.into())
 }
 
-fn expand<'a>(input: &str, token: impl Fn(char) -> Option<&'a str>) -> io::Result<String> {
+fn expand<'a>(input: &str, mut token: impl FnMut(char) -> Option<&'a str>) -> io::Result<String> {
     let mut result = String::new();
     let mut input = input.chars();
     while let Some(ch) = input.next() {
@@ -305,7 +323,7 @@ fn expand<'a>(input: &str, token: impl Fn(char) -> Option<&'a str>) -> io::Resul
             result.push_str(
                 input
                     .next()
-                    .and_then(&token)
+                    .and_then(&mut token)
                     .ok_or_else(|| invalid("Unsupported SSH expansion token"))?,
             );
         } else {

@@ -72,10 +72,11 @@ impl Config {
         // override the corresponding settings, but do not select the section.
         let (alias, suffix) =
             split_address(address).ok_or_else(|| invalid("Invalid ProxyJump hop"))?;
-        let reader = self.read_routed(Some(&alias), false, routed)?;
+        let port = suffix.strip_prefix(':');
+        let reader = self.read_routed(Some(&alias), false, routed, (user, port))?;
         let opts = reader.options;
         opts.check_auth(&Auth::Automatic)?;
-        let endpoint = self.endpoint_with(&alias, &opts, user, suffix.strip_prefix(':'))?;
+        let endpoint = self.endpoint_with(&alias, &opts, user, port)?;
         if seen.contains(&endpoint) {
             return Err(invalid(&format!("ProxyJump cycle at {endpoint}")));
         }

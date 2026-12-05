@@ -111,13 +111,83 @@ fn rejects_active_routes_and_authentication_requirements() {
 #[test]
 fn inactive_routing_and_lower_priority_routing_do_not_block_direct_hosts() {
     let (_root, config) =
-        fixture("Host !lab *\nProxyJump unused\nHost lab\nProxyJump none\nProxyCommand ignored\n");
+        fixture("Host !lab *\nProxyJump unused\nHost lab\nProxyCommand none\nProxyJump ignored\n");
     let direct = config
         .resolve_route("lab", &Auth::Agent)
         .unwrap()
         .destination;
     assert_eq!(direct.endpoint.to_string(), "local@lab:22");
     assert!(config.resolve_route("missing", &Auth::Agent).is_err());
+}
+
+#[test]
+fn proxy_jump_none_does_not_hide_an_effective_proxy_command() {
+    let (_root, config) =
+        fixture("Host lab\nProxyJump none\nProxyJump ignored\nProxyCommand echo configured\n");
+    let error = config.resolve_route("lab", &Auth::Agent).err().unwrap();
+    assert!(error.to_string().contains("proxycommand"));
+}
+
+#[test]
+fn a_selected_multi_hop_route_suppresses_its_later_hops_nested_routing() {
+    let (_root, config) =
+        fixture("Host lab\nProxyJump first,second\nHost second\nProxyCommand echo nested\n");
+    let route = config.resolve_route("lab", &Auth::Agent).unwrap();
+    assert_eq!(route.jumps.len(), 2);
+    assert_eq!(route.jumps[1].endpoint.host, "second");
+}
+
+#[test]
+fn discovery_excludes_aliases_from_unreachable_conditional_includes() {
+    let (root, config) = fixture("Host trigger\n Include conditional\nHost !excluded excluded\n");
+    fs::write(
+        root.path().join(".ssh/conditional"),
+        "Host hidden\nHostName other.example\nHost trigger\nHostName included.example\n",
+    )
+    .unwrap();
+    assert_eq!(config.aliases().unwrap(), ["trigger"]);
+    assert!(config.resolve_route("hidden", &Auth::Agent).is_err());
+    assert_eq!(
+        config
+            .resolve_route("trigger", &Auth::Agent)
+            .unwrap()
+            .destination
+            .endpoint
+            .host,
+        "included.example",
+    );
+}
+
+#[test]
+fn include_tokens_use_values_at_the_directive() {
+    let (root, config) =
+        fixture("Host lab\n Include %d/.ssh/%u-%p-%%.conf\n Port 2222\n Include %n-%p.conf\n");
+    fs::write(
+        root.path().join(".ssh/local-22-%.conf"),
+        "HostName included.example\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(".ssh/lab-2222.conf"),
+        "StrictHostKeyChecking yes\n",
+    )
+    .unwrap();
+    let direct = config
+        .resolve_route("lab", &Auth::Agent)
+        .unwrap()
+        .destination;
+    assert_eq!(direct.endpoint.to_string(), "local@included.example:2222");
+    assert!(direct.require_known);
+    assert_eq!(config.aliases().unwrap(), ["lab"]);
+}
+
+#[test]
+fn refuses_unsupported_include_tokens() {
+    for token in ["%Q", "%", "${DO_NOT_EXPAND}"] {
+        let (_root, config) = fixture(&format!("Host lab\nInclude {token}\n"));
+        let error = config.resolve_route("lab", &Auth::Agent).err().unwrap();
+        assert!(error.to_string().contains("Include"), "{token}: {error}");
+    }
 }
 
 #[test]
@@ -189,7 +259,7 @@ fn duplicates_supported_fields_and_reports_omitted_routing_and_trust() {
 #[test]
 fn retains_first_transport_preferences_across_matching_sections() {
     let (_root, config) = fixture(
-        "# Client policy\nHost=lab\n MACs ^hmac-sha2-256\nMatch all\n MACs hmac-sha2-512\n StrictHostKeyChecking yes\n",
+        "# Client policy\nHost=lab\n MACs ^hmac-sha2-256\nMatch AlL\n MACs hmac-sha2-512\n StrictHostKeyChecking yes\n",
     );
     let direct = config
         .resolve_route("lab", &Auth::Agent)
@@ -225,7 +295,7 @@ fn duplicate_warns_for_effective_security_and_algorithm_changes_only() {
     let notice = config.duplicate("lab").unwrap().warning;
     assert_eq!(
         notice.as_deref(),
-        Some("Omitted OpenSSH settings: identityagent, macs, stricthostkeychecking.")
+        Some("Omitted OpenSSH settings: identityagent, macs, proxycommand, stricthostkeychecking.")
     );
 }
 
