@@ -130,7 +130,7 @@ regular polling consumed substantial CPU in large directories. Buffered NTFS
 records returned stale hard-link/open-writer metadata despite matching identities.
 The original listing and independent M2 validation remain authoritative.
 See [acceptance evidence](acceptance.md) for historical and current proof.
-Remote refresh remains a separate M3 capability.
+SSH panes use explicit refresh and refresh again after reconnecting.
 
 `terminal` restores attempted raw/alternate-screen/mouse/paste/keyboard modes on
 normal exit, I/O errors and unwind. Keyboard protocol pushes are capability
@@ -395,15 +395,20 @@ Full navigation history persistence
 remains outside the implemented contract. Future preference/bookmark/history
 writes must remain lazy and atomic.
 
-The selected future transport is embedded russh with ring, RSA disabled,
-and Yazi's byte-preserving SFTP boundary. It requires corrected opaque handles,
-acknowledged close/write, bounded session resources, cancellation/teardown,
-trust/auth/config and native compatibility proof. System SSH/SFTP executables
-are optional integrations, not the core backend. The
-[selected-dependency handover](m0-dependency-feasibility.md) records accepted
-eight-target feasibility, the required HANDLE correction and the remaining
-production obligations. Adopt dependencies only after checking the shipping
-source, compiler, security, licence and native graph.
+M3 uses registry russh with ring and RSA/SHA-2, and russh-sftp with raw strings
+for byte-exact remote paths. One authenticated transport can serve both panes.
+SFTP requests use short-lived channels. Channel admission
+gives browsing priority and adapts to the server's session limit. Connection
+recovery revalidates trust for the destination and each jump host before panes
+refresh. The embedded client needs no system SSH or SFTP executable.
+
+Remote metadata reports the fields the server supplies, including numeric
+ownership, link targets and canonical paths where available. M3 discovers and
+verifies the remote zoxide executable. M5 owns ranked loading and navigation.
+Remote recursive totals remain open. The SFTP backend proves acknowledged
+staging and publication primitives for M4. The browser remains read-only.
+The [M0 dependency handover](m0-dependency-feasibility.md) records the earlier
+feasibility experiments.
 
 Mutations use owned staging and three layers: exact identity where guaranteed,
 fresh best-effort revalidation at every boundary, and explicit residual race
@@ -447,9 +452,6 @@ reported as direct. The default scheduler permits two jobs. Viewer/search/
 comparison must remain bounded and cancellable; incomplete or failed scans never
 prove equality or authorize deletion. Optional capabilities expose unavailable
 reasons without preventing unrelated basic browsing.
-
-M2 implements local operations on the M1 browsing foundation. M3–M8 add the
-remaining application contracts, including SSH sessions.
 
 Jobs uses a responsive viewport derived from terminal size, with fixed history,
 safety and action regions. Job selection, action eligibility and Summary/Evidence

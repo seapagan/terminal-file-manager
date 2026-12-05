@@ -416,8 +416,10 @@ formats. Alt+v offers **Compact**, **Detailed** and **Minimal** profiles, or you
 can save a named view. Profiles apply to the active pane unless you choose
 **Apply to both**.
 
-Metadata views show the highlighted entry's details. Press `c` within one to
-count directory contents and size; press it again to refresh the count.
+Metadata views show the highlighted entry's details. For a local directory,
+press `c` to count its contents and size. Press it again to refresh the count.
+SSH metadata shows numeric user and group IDs when the server supplies them.
+SSH panes do not calculate recursive totals.
 
 On Unix, choose **Symbolic** for the file type and permissions (`drwxrwxr-x`),
 or **Octal** for four permission digits (`0775`).

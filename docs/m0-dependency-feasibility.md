@@ -16,12 +16,12 @@ This tracked document is the public handover. Its local planning counterpart is
 canonical specification. Repository readers can use the evidence links and fix
 guidance below without access to those local files.
 
-During M3, use a **maintained narrow Yazi SFTP fork pinned to a full Cargo Git
-revision**. Do not ship the M0 extracted snapshot or assume upstream has these
-corrections. Fork creation, shipping ownership and notices interpretation remain
-real-implementation work. Embedded russh/SFTP is the selected core direction;
-system OpenSSH is optional, not a required core transport. Genuine direct
-server-to-server payload transfer remains post-v1; M4 allows labelled client relay.
+The M0 handover recommended a narrow Yazi SFTP fork. M3 later adopted registry
+russh and russh-sftp with raw strings. See the
+[current architecture](architecture.md) for the adopted backend. The
+experiments below describe the historical probe graph. Genuine direct
+server-to-server payload transfer remains post-v1. M4 allows labelled client
+relay.
 
 ## Accepted native proof
 
