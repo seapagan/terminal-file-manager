@@ -52,11 +52,13 @@ impl server::Handler for Server {
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.attempts.fetch_add(1, Ordering::Relaxed);
-        Ok(if user == USER && password == PASSWORD {
-            Auth::Accept
-        } else {
-            Auth::reject()
-        })
+        Ok(
+            if user == self.sftp.password_user.unwrap_or(USER) && password == PASSWORD {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            },
+        )
     }
 
     async fn auth_publickey_offered(

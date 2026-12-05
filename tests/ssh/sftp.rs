@@ -27,6 +27,9 @@ mod handlers;
 pub(super) use discovery::ExecProbe;
 #[path = "sftp/ignore.rs"]
 mod ignore;
+#[path = "sftp/instrumentation.rs"]
+mod instrumentation;
+use instrumentation::*;
 #[path = "sftp/metadata.rs"]
 mod metadata;
 #[path = "sftp/staging.rs"]
@@ -62,7 +65,10 @@ pub(super) struct Subsystem {
     refused_channel: Option<oneshot::Sender<RefusedChannel>>,
     refused_close_ping: Option<oneshot::Sender<()>>,
     events: Option<UnboundedSender<Event>>,
+    listing_trace: Option<ListingTrace>,
+    listing_marker: Option<&'static str>,
     pub(super) key_offers: Option<UnboundedSender<russh::keys::PublicKey>>,
+    pub(super) password_user: Option<&'static str>,
     stall_close: bool,
     list_gates: ListingGates,
     metadata_gates: VecDeque<Option<oneshot::Receiver<()>>>,
@@ -120,6 +126,9 @@ impl Subsystem {
                 list_gates: self.list_gates.clone(),
                 metadata_gate: self.metadata_gates.pop_front().flatten(),
                 announced_listing: false,
+                listing_path: None,
+                listing_trace: self.listing_trace.clone(),
+                listing_marker: self.listing_marker,
                 stated_directory: false,
                 extensions: self.exec.extensions(),
                 ignore: self.ignore.clone(),
@@ -289,19 +298,29 @@ fn fixture_files() -> Vec<File> {
 }
 
 async fn peer_with_sftp() -> (Peer, UnboundedReceiver<Event>) {
-    sftp_peer(false).await
+    let (peer, events, _) = sftp_peer(false).await;
+    (peer, events)
 }
 
-async fn sftp_peer(stall_close: bool) -> (Peer, UnboundedReceiver<Event>) {
+async fn sftp_peer(
+    stall_close: bool,
+) -> (
+    Peer,
+    UnboundedReceiver<Event>,
+    UnboundedReceiver<ListingEvent>,
+) {
     let (events, rx) = mpsc::unbounded_channel();
+    let (trace, listings) = mpsc::unbounded_channel();
     (
         Peer::start_with(Subsystem {
             events: Some(events),
+            listing_trace: Some(("direct", trace)),
             stall_close,
             ..Subsystem::default()
         })
         .await,
         rx,
+        listings,
     )
 }
 
@@ -316,7 +335,7 @@ async fn expect_event(events: &mut UnboundedReceiver<Event>, event: Event) {
 
 #[tokio::test]
 async fn lists_initial_directory_with_byte_exact_names_and_metadata() {
-    let (peer, mut events) = peer_with_sftp().await;
+    let (peer, _events, mut listings) = sftp_peer(false).await;
     let ssh = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
     let (path, entries) = ssh.list_sftp(None).await.unwrap();
     let entries: Vec<_> = entries.collect();
@@ -338,15 +357,14 @@ async fn lists_initial_directory_with_byte_exact_names_and_metadata() {
         (absent.uid, absent.gid, absent.atime, absent.mtime),
         (None, None, None, None)
     );
-    expect_event(&mut events, Event::HandleClosed).await;
-    expect_event(&mut events, Event::SubsystemEnded).await;
+    completed_listing(&mut listings, "direct", HOME).await;
     ssh.disconnect().await.unwrap();
     peer.server_finished().await.unwrap();
 }
 
 #[tokio::test]
 async fn denies_inaccessible_paths_and_lists_an_empty_byte_path_on_same_ssh_connection() {
-    let (peer, mut events) = peer_with_sftp().await;
+    let (peer, _events, mut listings) = sftp_peer(false).await;
     let ssh = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
     for (path, kind, message) in [
         (
@@ -367,20 +385,23 @@ async fn denies_inaccessible_paths_and_lists_an_empty_byte_path_on_same_ssh_conn
             error.to_string(),
             format!("SFTP directory listing failed: {message}")
         );
-        expect_event(&mut events, Event::SubsystemEnded).await;
+        let channel = listing_event(&mut listings, "direct", path, ListingStatus::Opened).await;
+        assert_eq!(
+            listing_event(&mut listings, "direct", path, ListingStatus::SubsystemEnded).await,
+            channel
+        );
     }
     let (path, mut entries) = ssh.list_sftp(Some(b"/empty-\xfe")).await.unwrap();
     assert_eq!(path.as_bytes(), b"/empty-\xfe");
     assert!(entries.next().is_none());
-    expect_event(&mut events, Event::HandleClosed).await;
-    expect_event(&mut events, Event::SubsystemEnded).await;
+    completed_listing(&mut listings, "direct", path.as_bytes()).await;
     ssh.disconnect().await.unwrap();
     peer.server_finished().await.unwrap();
 }
 
 #[tokio::test]
 async fn bounds_unresponsive_sftp_closure_and_reuses_ssh() {
-    let (peer, mut events) = sftp_peer(true).await;
+    let (peer, mut events, mut listings) = sftp_peer(true).await;
     let ssh = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
     let result = timeout(LIMIT, ssh.list_sftp(Some(b"/empty-\xfe")))
         .await
@@ -391,11 +412,12 @@ async fn bounds_unresponsive_sftp_closure_and_reuses_ssh() {
     expect_event(&mut events, Event::HandleClosed).await;
     expect_event(&mut events, Event::SubsystemEnded).await;
     expect_event(&mut events, Event::StalledChannelClosed).await;
+    let stalled = completed_listing(&mut listings, "direct", b"/empty-\xfe").await;
 
     let (_, mut entries) = ssh.list_sftp(Some(b"/empty-\xfe")).await.unwrap();
     assert!(entries.next().is_none());
-    expect_event(&mut events, Event::HandleClosed).await;
-    expect_event(&mut events, Event::SubsystemEnded).await;
+    let replacement = completed_listing(&mut listings, "direct", b"/empty-\xfe").await;
+    assert_ne!(replacement, stalled);
     ssh.disconnect().await.unwrap();
     peer.server_finished().await.unwrap();
 }

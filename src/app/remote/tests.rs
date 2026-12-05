@@ -478,44 +478,7 @@ fn ssh_pane_border_setting_validates_and_round_trips() {
 
 mod layout;
 mod parity;
-
-#[test]
-fn recovery_preserves_pane_state_and_rejects_a_result_from_the_lost_connection() {
-    let mut app = remote_app();
-    let child_path = b"/name-\xff".as_slice();
-    let child = app.request_remote_entry(1, child_path.into()).unwrap();
-    assert!(app.complete_sftp(
-        &child,
-        Ok(vec![entry(b"keep", FileAttributes::default(), 0)])
-    ));
-    app.panes[1].set_filter("keep".into());
-    app.panes[1].move_cursor(1, 12);
-    let cursor = app.panes[1]
-        .current()
-        .unwrap()
-        .remote_name()
-        .unwrap()
-        .to_owned();
-    let obsolete = app.remote_refresh(1).unwrap();
-    app.ssh_unavailable(1, Link::Reconnecting);
-    assert!(!app.complete_sftp(&obsolete, Ok(vec![])));
-    assert!(app.request_sftp_ignore(1).is_none());
-    assert!(app.remote_history(false).is_none());
-    assert_eq!(app.panes[1].filter, "keep");
-
-    let refresh = app.refresh_recovered_ssh(1).unwrap();
-    assert_eq!(refresh.kind.sftp_path().unwrap().as_bytes(), child_path);
-    assert!(app.complete_sftp(&refresh, Err("No such file".into())));
-    assert_eq!(app.panes[1].ssh_link().unwrap().suffix(), " [stale]");
-    assert_eq!(
-        app.panes[1].current().unwrap().remote_name(),
-        Some(cursor.as_slice())
-    );
-
-    let back = app.remote_history(false).unwrap();
-    assert!(app.complete_sftp(&back, Ok(vec![directory()])));
-    assert_eq!(app.panes[1].ssh_link().unwrap().suffix(), "");
-}
+mod recovery;
 
 #[test]
 fn narrow_ssh_pane_headers_keep_the_disconnection_label_visible() {

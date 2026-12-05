@@ -66,6 +66,9 @@ fn replace_listing(
             _ => panic!("unexpected listing result"),
         }
     }
+    assert_eq!(pool.active_count(), 0);
+    assert_eq!(pool.pending_count(), 0);
+    assert!(pool.next(Duration::from_millis(100)).is_none());
 }
 
 #[tokio::test]
@@ -119,11 +122,13 @@ fn drive_listing_lanes(
     });
     let completed = pool.next(LIMIT).unwrap();
     assert_eq!(completed.request.pane, 0);
+    assert_eq!(completed.request.generation, 1);
     assert!(matches!(completed.value, Value::Listing(Ok(listing)) if listing.path == local.path()));
 
     release.send(()).unwrap();
     let completed = pool.next(LIMIT).unwrap();
     assert_eq!(completed.request.pane, 1);
+    assert_eq!(completed.request.generation, 1);
     let Value::SftpListing(Ok(entries)) = completed.value else {
         panic!("expected a successful SFTP listing");
     };
@@ -135,10 +140,13 @@ fn drive_listing_lanes(
 async fn superseded_sftp_listings_close_both_channels_and_release_the_latest_request() {
     let (events, rx) = mpsc::unbounded_channel();
     let (listing_closes, mut closes) = mpsc::unbounded_channel();
+    let (trace, mut listings) = mpsc::unbounded_channel();
+    let (released, release_gate) = std::sync::mpsc::channel();
     let (release_first, first) = oneshot::channel();
     let (release_second, second) = oneshot::channel();
     let peer = Peer::start_with(Subsystem {
         events: Some(events),
+        listing_trace: Some(("superseded", trace)),
         list_gates: [Some(first), Some(second)].into(),
         listing_closes: Some(listing_closes),
         max_sessions: Some(1),
@@ -147,17 +155,19 @@ async fn superseded_sftp_listings_close_both_channels_and_release_the_latest_req
     .await;
     let ssh = std::sync::Arc::new(peer.connect(Credentials::Password(PASSWORD)).await.unwrap());
     let worker_session = ssh.clone();
-    let mut events = tokio::task::spawn_blocking(move || supersede_listings(worker_session, rx))
-        .await
-        .unwrap();
-    let first = timeout(LIMIT, closes.recv()).await.unwrap().unwrap();
-    let second = timeout(LIMIT, closes.recv()).await.unwrap().unwrap();
-    assert_ne!(first, second);
+    let worker = tokio::task::spawn_blocking(move || {
+        supersede_listings(worker_session, rx, release_gate);
+    });
+    let (first, second) = assert_replacement_channels(&mut listings, &mut closes).await;
     // Keep each handler stalled until the client has sent EOF and the peer has closed both channels.
     drop((release_first, release_second));
-    for _ in 0..2 {
-        expect_event(&mut events, Event::SubsystemEnded).await;
-    }
+    let events = [
+        received_listing(&mut listings).await,
+        received_listing(&mut listings).await,
+    ];
+    assert_cancelled_subsystems(events, first, second);
+    released.send(()).unwrap();
+    worker.await.unwrap();
     std::sync::Arc::into_inner(ssh)
         .unwrap()
         .disconnect()
@@ -166,14 +176,36 @@ async fn superseded_sftp_listings_close_both_channels_and_release_the_latest_req
     peer.server_finished().await.unwrap();
 }
 
+async fn assert_replacement_channels(
+    listings: &mut UnboundedReceiver<ListingEvent>,
+    closes: &mut UnboundedReceiver<ChannelId>,
+) -> (ChannelId, ChannelId) {
+    let first = listing_event(
+        listings,
+        "superseded",
+        b"/empty-\xfe",
+        ListingStatus::Opened,
+    )
+    .await;
+    let second = listing_event(listings, "superseded", b"/denied", ListingStatus::Opened).await;
+    assert_eq!(timeout(LIMIT, closes.recv()).await.unwrap(), Some(first));
+    assert_eq!(timeout(LIMIT, closes.recv()).await.unwrap(), Some(second));
+    assert_ne!(first, second);
+    let newest = completed_listing(listings, "superseded", HOME).await;
+    assert_ne!(first, newest);
+    assert_ne!(second, newest);
+    (first, second)
+}
+
 fn supersede_listings(
     ssh: std::sync::Arc<terminal_file_manager::ssh::Session>,
     mut events: UnboundedReceiver<Event>,
-) -> UnboundedReceiver<Event> {
+    released: std::sync::mpsc::Receiver<()>,
+) {
     use terminal_file_manager::{
         app::{Request, RequestKind},
         fs::IgnoreContext,
-        workers::{Pool, Value},
+        workers::Pool,
     };
 
     let mut pool = Pool::new(IgnoreContext::isolated()).unwrap();
@@ -185,14 +217,22 @@ fn supersede_listings(
         path: None,
         kind: RequestKind::SftpListing(path.into()),
     };
-    for generation in 1..=2 {
-        pool.submit(request(generation, b"/empty-\xfe"));
+    for (generation, path) in [(1, b"/empty-\xfe".as_slice()), (2, b"/denied")] {
+        pool.submit(request(generation, path));
         runtime.block_on(expect_event(&mut events, Event::ListingBlocked));
     }
     pool.submit(request(3, HOME));
     assert_eq!(pool.active_count(), 2);
     assert_eq!(pool.pending_count(), 1);
+    assert_exact_completions(&mut pool);
+    released.recv_timeout(LIMIT).unwrap();
+    assert_eq!(pool.active_count(), 0);
+    assert_eq!(pool.pending_count(), 0);
+    assert!(pool.next(Duration::from_millis(100)).is_none());
+}
 
+fn assert_exact_completions(pool: &mut terminal_file_manager::workers::Pool) {
+    use terminal_file_manager::workers::Value;
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     let mut finished = (0..3)
         .map(|_| {
@@ -201,6 +241,11 @@ fn supersede_listings(
         })
         .collect::<Vec<_>>();
     finished.sort_by_key(|item| item.request.generation);
+    let generations: Vec<_> = finished
+        .iter()
+        .map(|item| item.request.generation)
+        .collect();
+    assert_eq!(generations, [1, 2, 3]);
     assert!(matches!(finished[0].value, Value::Cancelled));
     assert!(matches!(finished[1].value, Value::Cancelled));
     let latest = finished.pop().unwrap();
@@ -209,7 +254,21 @@ fn supersede_listings(
         panic!("expected latest SFTP listing to succeed");
     };
     assert_eq!(entries[0].remote_name(), Some(b"entry-\xff".as_slice()));
-    runtime.block_on(expect_event(&mut events, Event::HandleClosed));
-    runtime.block_on(expect_event(&mut events, Event::SubsystemEnded));
-    events
+}
+
+async fn received_listing(trace: &mut UnboundedReceiver<ListingEvent>) -> ListingEvent {
+    timeout(LIMIT, trace.recv()).await.unwrap().unwrap()
+}
+
+fn assert_cancelled_subsystems(mut events: [ListingEvent; 2], first: ChannelId, second: ChannelId) {
+    events.sort_by_key(|event| event.channel);
+    for (event, (channel, path)) in events
+        .into_iter()
+        .zip([(first, b"/empty-\xfe".as_slice()), (second, b"/denied")])
+    {
+        assert_eq!(event.connection, "superseded");
+        assert_eq!(event.status, ListingStatus::SubsystemEnded);
+        assert_eq!(event.channel, channel);
+        assert_eq!(event.path.as_bytes(), path);
+    }
 }

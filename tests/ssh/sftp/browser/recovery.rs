@@ -1,15 +1,24 @@
 use super::*;
 use crate::proxy::{Browser, Proxy, Route};
+use crate::sftp::{HOME, ListingEvent, ListingStatus, completed_listing};
+use russh_sftp::protocol::SftpString;
 
-async fn fixture() -> (Peer, Proxy, Home, mpsc::UnboundedReceiver<Event>) {
+type ListingEvents = (
+    mpsc::UnboundedReceiver<Event>,
+    mpsc::UnboundedReceiver<ListingEvent>,
+);
+
+async fn fixture() -> (Peer, Proxy, Home, ListingEvents) {
     let (events, received) = mpsc::unbounded_channel();
-    let sftp = || Subsystem {
+    let (trace, listings) = mpsc::unbounded_channel();
+    let sftp = |connection| Subsystem {
         events: Some(events.clone()),
+        listing_trace: Some((connection, trace.clone())),
         ..Subsystem::default()
     };
-    let peer = Peer::start_sequence([sftp(), sftp()]).await;
+    let peer = Peer::start_sequence([sftp("initial"), sftp("recovered")]).await;
     let (proxy, home) = proxied_home(&peer).await;
-    (peer, proxy, home, received)
+    (peer, proxy, home, (received, listings))
 }
 
 async fn proxied_home(peer: &Peer) -> (Proxy, Home) {
@@ -29,13 +38,14 @@ fn key(home: &Home) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exhausted_recovery_leaves_the_listing_and_supports_manual_reconnect() {
-    let (peer, proxy, home, mut events) = fixture().await;
+    let (peer, proxy, home, (_events, mut listings)) = fixture().await;
     let mut browser = Browser::new(home.command(), b"\x1b[?1049l");
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &key(&home)),
         ("SSH read-only", ""),
     ]);
+    completed_listing(&mut listings, "initial", HOME).await;
     proxy.change(Route::Reject);
     browser.until(&[("SSH reconnection attempts exhausted", "")]);
     assert_eq!(proxy.attempts(), 4);
@@ -47,7 +57,7 @@ async fn exhausted_recovery_leaves_the_listing_and_supports_manual_reconnect() {
         ("SSH connection restored", "q"),
     ]);
     assert_eq!(proxy.attempts(), 5);
-    expect_event(&mut events, Event::HandleClosed).await;
+    completed_listing(&mut listings, "recovered", HOME).await;
     peer.server_finished().await.unwrap();
 }
 
@@ -128,7 +138,7 @@ async fn password_recovery_prompts_for_credentials_and_reuses_the_pane() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_unresponsive_transport_recovers_once_for_both_panes() {
-    let (peer, proxy, home, mut events) = fixture().await;
+    let (peer, proxy, home, (_events, mut listings)) = fixture().await;
     let mut browser = Browser::new(home.command(), b"\x1b[?1049l");
     browser.until(&[
         ("local-marker", "\x1bs"),
@@ -139,18 +149,60 @@ async fn an_idle_unresponsive_transport_recovers_once_for_both_panes() {
         ("Authentication", &key(&home)),
         ("SSH read-only", ""),
     ]);
+    for path in [HOME, b"/", HOME] {
+        completed_listing(&mut listings, "initial", path).await;
+    }
     assert_eq!(proxy.attempts(), 1);
     proxy.change(Route::Freeze);
     browser.until(&[("SSH connection lost", "")]);
     proxy.change(Route::Relay);
-    browser.finish(&[
-        ("SSH connection restored", "\x1bl"),
-        ("Go to directory", "\x1b[H\r"),
-        ("root-marker", "q"),
-    ]);
+    browser.until(&[("SSH connection restored", "")]);
+    both_panes_relisted(&mut listings).await;
+    navigate_restored_panes(&mut browser, &mut listings).await;
+    browser.send(b"q");
+    browser.finish(&[]);
     assert_eq!(proxy.attempts(), 2);
-    expect_event(&mut events, Event::HandleClosed).await;
     peer.server_finished().await.unwrap();
+}
+
+async fn navigate_restored_panes(
+    browser: &mut Browser,
+    listings: &mut mpsc::UnboundedReceiver<ListingEvent>,
+) {
+    browser.send(b"\x1bl");
+    browser.until(&[("Go to directory", "\x1b[H\r")]);
+    completed_listing(listings, "recovered", b"/").await;
+    browser.send(b"\t\x1b[1;3D");
+    completed_listing(listings, "recovered", HOME).await;
+    browser.send(b"\tr");
+    completed_listing(listings, "recovered", b"/").await;
+}
+
+async fn both_panes_relisted(listings: &mut mpsc::UnboundedReceiver<ListingEvent>) {
+    let mut channels = std::collections::HashMap::new();
+    for _ in 0..6 {
+        let event = tokio::time::timeout(LIMIT, listings.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.connection, "recovered");
+        let (channel, states) = channels
+            .entry(event.path)
+            .or_insert_with(|| (event.channel, Vec::new()));
+        assert_eq!(*channel, event.channel);
+        states.push(event.status);
+    }
+    for path in [HOME, b"/"] {
+        assert_eq!(
+            channels.remove(&SftpString::from(path)).unwrap().1,
+            [
+                ListingStatus::Opened,
+                ListingStatus::HandleClosed,
+                ListingStatus::SubsystemEnded
+            ]
+        );
+    }
+    assert!(channels.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -286,12 +338,20 @@ async fn disconnecting_the_last_pane_retires_its_pending_recovery() {
         ("SSH read-only", ""),
     ]);
     proxy.change(Route::Reject);
-    browser.finish(&[
+    browser.until(&[
         ("reconnecting", "\x1bs"),
         ("SSH connection", "\x1b[D\r"),
-        ("Returned to the local directory", "q"),
+        ("Returned to the local directory", ""),
     ]);
-    assert!(proxy.attempts() < 4);
+    assert_eq!(proxy.attempts(), 1, "first retry must still be pending");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        proxy.attempts(),
+        1,
+        "retry attempted after final-pane disconnect"
+    );
+    browser.send(b"\x1bs");
+    browser.finish(&[("Authentication", "\x03")]);
 }
 
 #[cfg(unix)]

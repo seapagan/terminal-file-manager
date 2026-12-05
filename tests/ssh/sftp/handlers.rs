@@ -13,13 +13,36 @@ pub(super) struct Directory {
     pub(super) list_gates: ListingGates,
     pub(super) metadata_gate: Option<oneshot::Receiver<()>>,
     pub(super) announced_listing: bool,
+    pub(super) listing_path: Option<SftpString>,
+    pub(super) listing_trace: Option<ListingTrace>,
+    pub(super) listing_marker: Option<&'static str>,
     pub(super) extensions: bool,
     pub(super) stated_directory: bool,
     pub(super) ignore: Option<std::sync::Arc<ignore::Files>>,
 }
 
+impl Directory {
+    fn home_files(&self) -> Vec<File> {
+        let mut files = fixture_files();
+        files.extend(self.listing_marker.map(File::dummy));
+        files
+    }
+
+    fn trace_listing(&self, status: ListingStatus) {
+        if let (Some((connection, trace)), Some(path)) = (&self.listing_trace, &self.listing_path) {
+            let _ = trace.send(ListingEvent {
+                connection,
+                channel: self.channel,
+                path: path.clone(),
+                status,
+            });
+        }
+    }
+}
+
 impl Drop for Directory {
     fn drop(&mut self) {
+        self.trace_listing(ListingStatus::SubsystemEnded);
         if self.announced_listing {
             let _ = self.events.send(Event::SubsystemEnded);
         }
@@ -174,12 +197,14 @@ impl sftp::Handler for Directory {
 
     async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, Self::Error> {
         self.announced_listing = true;
+        self.listing_path = Some(path.clone());
+        self.trace_listing(ListingStatus::Opened);
         if let Some(gate) = self.list_gates.next(self.channel) {
             self.events.send(Event::ListingBlocked).unwrap();
             gate.await.map_err(|_| StatusCode::Failure)?;
         }
         self.files = Some(match path.as_bytes() {
-            HOME => fixture_files(),
+            HOME => self.home_files(),
             b"/" => vec![File::new(
                 "root-marker",
                 FileAttributes {
@@ -229,6 +254,7 @@ impl sftp::Handler for Directory {
 
     async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
         if handle.as_bytes() == HANDLE {
+            self.trace_listing(ListingStatus::HandleClosed);
             self.events.send(Event::HandleClosed).unwrap();
         } else {
             assert!(self.ignore.is_some(), "unknown SFTP handle");
