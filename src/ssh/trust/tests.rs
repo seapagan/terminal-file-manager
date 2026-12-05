@@ -1,5 +1,6 @@
 use super::*;
 use russh::keys::{PrivateKey, ssh_key::private::Ed25519Keypair};
+use std::fs;
 
 fn key(seed: u8) -> PublicKey {
     PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]))
@@ -14,6 +15,22 @@ fn owned_files(root: &Path) -> Files {
         user: Some(user),
         hash: false,
     }
+}
+
+#[test]
+fn rejects_oversized_trust_file_even_with_a_matching_key() {
+    use std::io::Write;
+
+    let root = tempfile::tempdir().unwrap();
+    let known_hosts = root.path().join("known_hosts");
+    let accepted = key(1);
+    let mut file = fs::File::create(&known_hosts).unwrap();
+    writeln!(file, "lab {}", accepted.to_openssh().unwrap()).unwrap();
+    write!(file, "#").unwrap();
+    file.set_len(16 * 1024 * 1024 + 1).unwrap();
+    let files = Files::new(vec![known_hosts], vec![], false);
+    let error = files.load("lab").err().unwrap();
+    assert!(error.to_string().contains("16 MiB"), "{error}");
 }
 
 #[test]

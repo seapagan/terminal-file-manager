@@ -3,15 +3,15 @@ use std::{io, path::Path, sync::Arc};
 use russh::{
     CryptoVec, client,
     keys::{
-        Error as KeyError, HashAlg, PrivateKey, PrivateKeyWithHashAlg, load_secret_key,
+        Error as KeyError, HashAlg, PrivateKey, PrivateKeyWithHashAlg, decode_secret_key,
         ssh_key::Fingerprint,
     },
 };
 use tokio::time::timeout;
 
 use super::{
-    Authentication, CONNECT_TIMEOUT, Factor, PinnedHost, Session, dialog, rejected_credentials,
-    timed_out,
+    Authentication, CONNECT_TIMEOUT, Factor, PinnedHost, Session, dialog, files,
+    rejected_credentials, timed_out,
 };
 
 impl Session {
@@ -78,17 +78,15 @@ pub(crate) async fn read_private_key(
 ) -> Result<PrivateKey, KeyError> {
     let path = path.to_path_buf();
     let passphrase = passphrase.map(CryptoVec::from);
-    let read = tokio::task::spawn_blocking(move || {
-        if !std::fs::metadata(&path)?.is_file() {
-            return Err(KeyError::CouldNotReadKey);
-        }
+    files::blocking(move || {
+        let bytes = files::key_bytes(&path)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "SSH private key not found"))?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let passphrase = passphrase.as_ref().map(dialog::secret_text);
-        load_secret_key(&path, passphrase)
-    });
-    timeout(CONNECT_TIMEOUT, read)
-        .await
-        .map_err(|_| timed_out("Reading SSH private key timed out"))?
-        .map_err(io::Error::other)?
+        decode_secret_key(text, passphrase)
+    })
+    .await
 }
 
 pub(crate) fn key_load_error(path: &Path, error: KeyError) -> io::Error {
@@ -110,4 +108,27 @@ pub(super) async fn rsa_hash(handle: &client::Handle<PinnedHost>) -> io::Result<
     // Some(None) is the legacy SHA-1 choice. When no list is available,
     // try SHA-256 once. An authentication failure never selects SHA-1.
     Ok(supported.unwrap_or(Some(HashAlg::Sha256)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use russh::keys::ssh_key::{LineEnding, private::Ed25519Keypair};
+
+    #[tokio::test]
+    async fn refuses_oversized_key_file_with_otherwise_valid_key() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("identity");
+        let key = PrivateKey::from(Ed25519Keypair::from_seed(&[13; 32]));
+        key.write_openssh_file(&path, LineEnding::LF).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(256 * 1024 + 1)
+            .unwrap();
+
+        let error = read_private_key(&path, None).await.err().unwrap();
+        assert!(error.to_string().contains("256 KiB"), "{error}");
+    }
 }

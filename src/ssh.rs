@@ -7,8 +7,10 @@ pub(crate) mod profiles;
 pub(crate) mod dialog;
 pub(crate) mod endpoint;
 mod factor;
+mod files;
 mod handshake;
 pub(crate) mod history;
+mod identity;
 mod interactive;
 pub(crate) use factor::Factor;
 pub(crate) mod key_picker;
@@ -186,19 +188,19 @@ impl Session {
         paths: Option<&[std::path::PathBuf]>,
         expected: Option<Fingerprint>,
     ) -> io::Result<Factor> {
-        let allowed = match paths {
-            Some(paths) => Some(identity_keys(paths).await?),
-            None => None,
-        };
-        timeout(
-            CONNECT_TIMEOUT,
+        timeout(CONNECT_TIMEOUT, async {
+            let allowed = match paths {
+                Some(paths) => Some(identity::keys(paths).await?),
+                None => None,
+            };
             agent(
                 self.authentication_handle(),
                 user,
                 allowed.as_deref(),
                 expected,
-            ),
-        )
+            )
+            .await
+        })
         .await
         .map_err(|_| timed_out("SSH authentication timed out"))??
         .ok_or_else(rejected_credentials)
@@ -401,28 +403,6 @@ fn rejected_credentials() -> io::Error {
     )
 }
 
-fn identity_key(path: &Path) -> Option<PublicKey> {
-    let mut sidecar = path.as_os_str().to_os_string();
-    sidecar.push(".pub");
-    russh::keys::load_public_key(path)
-        .ok()
-        .or_else(|| russh::keys::load_public_key(sidecar).ok())
-        .or_else(|| {
-            russh::keys::PrivateKey::read_openssh_file(path)
-                .ok()
-                .map(|key| key.public_key().clone())
-        })
-}
-
-async fn identity_keys(paths: &[std::path::PathBuf]) -> io::Result<Vec<PublicKey>> {
-    let paths = paths.to_vec();
-    tokio::task::spawn_blocking(move || {
-        paths.iter().filter_map(|path| identity_key(path)).collect()
-    })
-    .await
-    .map_err(io::Error::other)
-}
-
 async fn agent(
     handle: &mut client::Handle<PinnedHost>,
     user: &str,
@@ -485,7 +465,7 @@ async fn prove_agent_key(
     let mut agent = open_agent().await?;
     let identities = agent.request_identities().await.map_err(io::Error::other)?;
     let allowed = if let Some(paths) = allowed {
-        Some(identity_keys(paths).await?)
+        Some(identity::keys(paths).await?)
     } else {
         None
     };

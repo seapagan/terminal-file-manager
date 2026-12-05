@@ -1,7 +1,8 @@
 //! Host trust for explicit endpoints. SSH negotiation remains in russh.
 mod remember;
+use super::files;
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -9,6 +10,10 @@ use russh::keys::{
     PublicKey,
     ssh_key::known_hosts::{Entry, HostPatterns, Marker},
 };
+
+// Shared by all configured trust sources. This accommodates over 100,000
+// ordinary Ed25519 host entries while bounding one verification's working set.
+const KNOWN_HOSTS_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub(super) enum Verdict {
@@ -42,23 +47,23 @@ impl Files {
 
     pub(crate) async fn trusts(&self, identity: &str, key: &PublicKey) -> bool {
         let (files, identity, key) = (self.clone(), identity.to_owned(), key.clone());
-        tokio::task::spawn_blocking(move || {
-            files
-                .load(&identity)
-                .is_ok_and(|records| records.verify(&key) == Verdict::Known)
-        })
-        .await
-        .unwrap_or(false)
+        files::blocking(move || files.load(&identity).map(|records| records.verify(&key)))
+            .await
+            .is_ok_and(|verdict| verdict == Verdict::Known)
     }
 
     pub(super) fn load(&self, identity: &str) -> io::Result<Records> {
         let mut result = Records::default();
+        let mut remaining = KNOWN_HOSTS_BYTES;
         for path in &self.paths {
-            if let Err(error) = result.read(path, identity) {
-                return Err(io::Error::other(format!(
-                    "Could not verify SSH host using {}: {error}",
-                    path.display()
-                )));
+            if let Err(error) = result.read(path, identity, &mut remaining) {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "Could not verify SSH host using {}: {error}",
+                        path.display()
+                    ),
+                ));
             }
         }
         Ok(result)
@@ -129,12 +134,12 @@ impl Records {
         }
     }
 
-    fn read(&mut self, path: &Path, identity: &str) -> io::Result<()> {
-        let data = match fs::read_to_string(path) {
-            Ok(data) => data,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
+    fn read(&mut self, path: &Path, identity: &str, remaining: &mut usize) -> io::Result<()> {
+        let Some(file) = files::regular(path)? else {
+            return Ok(());
         };
+        let data = files::text(file, *remaining, "SSH known-hosts files exceed 16 MiB")?;
+        *remaining -= data.len();
         for (index, line) in data.lines().enumerate() {
             if let Some(entry) = entry_for(line, identity)
                 .map_err(|error| io::Error::other(format!("line {}: {error}", index + 1)))?
@@ -261,9 +266,7 @@ pub(crate) async fn negotiate(
     let name = &direct.trust_name;
     let lookup = name.clone();
     let files = direct.files.clone();
-    let records = tokio::task::spawn_blocking(move || files.load(&lookup))
-        .await
-        .map_err(io::Error::other)??;
+    let records = files::blocking(move || files.load(&lookup)).await?;
     let observation = std::sync::Arc::new(std::sync::OnceLock::new());
     let check = super::PinnedHost::Known(records, observation.clone());
     match super::Session::negotiate(
@@ -293,9 +296,7 @@ pub(crate) async fn confirmed(
     let files = direct.files.clone();
     let expected = key.clone();
     let name = direct.trust_name.clone();
-    tokio::task::spawn_blocking(move || files.confirm(&name, &expected, remember))
-        .await
-        .map_err(io::Error::other)??;
+    files::blocking(move || files.confirm(&name, &expected, remember)).await?;
     // Reconnect using the exact key displayed to the user.
     super::Session::negotiate(
         &direct.endpoint.host,

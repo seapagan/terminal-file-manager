@@ -257,6 +257,12 @@ Each hop verifies trust and authenticates independently. TFM refuses executable
 `ProxyCommand` and settings that require unsupported routing, authentication
 or trust.
 
+Host verification reads up to 16 MiB across the configured known-hosts files.
+That fits over 100,000 typical Ed25519 entries. Identity files have a 256 KiB
+limit per file. TFM reads only regular files and stops waiting for these
+reads after 30 seconds. If a filesystem call stalls, it holds one of four
+file-worker slots until the operating system returns it.
+
 Automatic authentication respects `PreferredAuthentications` and
 `KbdInteractiveAuthentication` and tries eligible agent identities before
 loading key files. For literal endpoints, it can discover `id_rsa`, `id_ecdsa`
