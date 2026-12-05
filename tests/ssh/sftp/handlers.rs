@@ -158,7 +158,7 @@ impl sftp::Handler for Directory {
                 self.stated_directory = true;
                 Some(0o040755)
             }
-            b"/file-link" => Some(0o100644),
+            b"/file-link" | b"/home/user-\xff/entry-\xfe" => Some(0o100644),
             b"/unknown" => None,
             b"/inaccessible-link" => return Err(StatusCode::PermissionDenied.into()),
             _ => return Err(StatusCode::NoSuchFile.into()),

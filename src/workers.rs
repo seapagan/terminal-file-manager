@@ -191,7 +191,9 @@ impl Pool {
         let Some(index) = lane_index(*pane, kind) else {
             return;
         };
+        // Activation can leave the selected entry and its metadata in place.
         if kind.is_listing()
+            && !matches!(kind, RequestKind::SftpActivate(_))
             && let Some(lookup_index) = lane_index(*pane, &RequestKind::ParentIdentity)
         {
             let lookup = &mut self.lanes[lookup_index];

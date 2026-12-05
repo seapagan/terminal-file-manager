@@ -64,3 +64,67 @@ fn check_targets(
         runtime.block_on(expect_event(events, Event::SubsystemEnded));
     }
 }
+
+#[tokio::test]
+async fn activating_a_file_link_preserves_in_flight_metadata() {
+    let (events, received) = mpsc::unbounded_channel();
+    let (release, gate) = oneshot::channel();
+    let (handoff, eof) = oneshot::channel();
+    let peer = Peer::start_with(Subsystem {
+        events: Some(events),
+        max_sessions: Some(1),
+        metadata_gates: [Some(gate)].into(),
+        handoff: Some(handoff),
+        ..Subsystem::default()
+    })
+    .await;
+    let ssh = std::sync::Arc::new(peer.connect(Credentials::Password(PASSWORD)).await.unwrap());
+    let session = ssh.clone();
+    let worker =
+        tokio::task::spawn_blocking(move || check_metadata_during_activation(session, received));
+    let (channel, server) = timeout(LIMIT, eof).await.unwrap().unwrap();
+    release.send(()).unwrap();
+    server.close(channel).await.unwrap();
+    worker.await.unwrap();
+    std::sync::Arc::into_inner(ssh)
+        .unwrap()
+        .disconnect()
+        .await
+        .unwrap();
+    peer.server_finished().await.unwrap();
+}
+
+fn check_metadata_during_activation(
+    ssh: std::sync::Arc<terminal_file_manager::ssh::Session>,
+    mut events: UnboundedReceiver<Event>,
+) {
+    use terminal_file_manager::{
+        app::{Request, RequestKind},
+        fs::IgnoreContext,
+        workers::{Pool, Value},
+    };
+
+    let mut pool = Pool::new(IgnoreContext::isolated()).unwrap();
+    pool.attach_sftp(ssh);
+    let path = [HOME, b"/entry-\xfe"].concat();
+    let request = |generation, kind| Request {
+        pane: 1,
+        generation,
+        path: None,
+        kind,
+    };
+    pool.submit(request(1, RequestKind::SftpMetadata(path.clone().into())));
+    tokio::runtime::Handle::current().block_on(expect_event(&mut events, Event::MetadataBlocked));
+    pool.submit(request(2, RequestKind::SftpActivate(path.into())));
+    let mut completions = [pool.next(LIMIT).unwrap(), pool.next(LIMIT).unwrap()];
+    completions.sort_by_key(|completion| completion.request.generation);
+    let [metadata, activation] = completions;
+    assert!(matches!(activation.value, Value::SftpFile));
+    let Value::SftpMetadata(Ok(details)) = metadata.value else {
+        panic!("activating a file link must preserve metadata for the selection");
+    };
+    assert_eq!(
+        details.canonical.unwrap().as_bytes(),
+        b"/canonical-metadata-marker"
+    );
+}
