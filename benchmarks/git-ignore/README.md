@@ -1,7 +1,7 @@
 # Git ignore benchmarks
 
 Use a Linux checkout with the repository's Rust toolchain, Bash, Git, GNU
-time, `ssh-keygen` and a running Docker Engine.
+time, Python 3.10+, `ssh-keygen` and a running Docker Engine.
 
 ```sh
 bash benchmarks/git-ignore/run.sh
@@ -10,7 +10,10 @@ bash benchmarks/git-ignore/run.sh
 The runner builds a release driver from a copy of the working source. It
 generates three datasets and uses a disposable Debian OpenSSH container on
 loopback. Native and SFTP listings read the same files. The runner records
-the revision, worktree status, server version and samples under `.runs/`.
+the revision, worktree status, compiler, container image, server version,
+raw samples and `medians.csv` under `.runs/`. Set `TFM_BENCH_OUTPUT` to
+retain the data elsewhere. Use `--revision REV` to apply the same harness to
+an archived revision with the shared matcher.
 Cargo reuses `target/`. The container and disposable private keys are removed
 on exit.
 

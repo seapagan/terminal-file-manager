@@ -1,4 +1,4 @@
-# Recorded release baselines
+# Historical release baselines
 
 Measured on Linux x86-64 with an Intel Core i7-14700K, Rust 1.99.1 and
 Debian OpenSSH 10.0p2. The original evaluation measured the `native` and `remote`
@@ -6,6 +6,13 @@ matchers at `94f3b1f`, the `gix-ignore` 0.25.0 prototype and the `shared` matche
 delivered in `9ff28b4`. The tables show medians. The table uses listed entry
 counts, including the leaf `.gitignore`. The workloads used 27, 139 and 523
 rules in total at depths 1, 4 and 8.
+
+For a direct comparison of subsequent shared-engine changes, run the current
+harness twice on the same host. First use `--revision e8d56d0` to measure
+the accepted pre-review tree, then use the candidate revision. Compare the
+two `medians.csv` files and keep their corresponding manifests and raw
+samples. The historical table predates the current harness and its
+machine-readable metadata.
 
 | Entries | Engine | Prepare, ms | Match, M paths/s | Peak RSS, MiB |
 |---:|---|---:|---:|---:|
