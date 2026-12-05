@@ -226,6 +226,10 @@ mod tests {
     }
 
     pub(super) fn collect_until_idle(controller: &mut Controller, pool: &mut Pool) {
+        assert!(drain_until_idle(controller, pool));
+    }
+
+    pub(super) fn drain_until_idle(controller: &mut Controller, pool: &mut Pool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut changed = false;
         while pool.active_count() != 0 {
@@ -233,8 +237,8 @@ mod tests {
             changed |= collect(controller, pool);
             std::thread::yield_now();
         }
-        assert!(changed);
         assert!(!collect(controller, pool));
+        changed
     }
 
     #[test]

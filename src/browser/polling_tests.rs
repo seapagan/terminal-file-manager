@@ -1,4 +1,4 @@
-use super::tests::{collect_until_idle, counting_controller, hold_first_count};
+use super::tests::{collect_until_idle, counting_controller, drain_until_idle, hold_first_count};
 use super::*;
 
 #[cfg(windows)]
@@ -258,7 +258,7 @@ fn automatic_changes_cancel_running_counts_and_reject_late_results() {
         }
         release.send(()).unwrap();
         stopped.recv_timeout(Duration::from_secs(10)).unwrap();
-        collect_until_idle(&mut controller, &mut pool);
+        assert!(!drain_until_idle(&mut controller, &mut pool), "{change}");
         assert!(!controller.app.details[0].counting, "{change}");
         assert!(controller.app.details[0].totals.is_none(), "{change}");
         assert!(
@@ -393,7 +393,7 @@ fn explicit_refresh_invalidates_running_and_completed_directory_counts() {
     );
     release.send(()).unwrap();
     stopped.recv_timeout(Duration::from_secs(10)).unwrap();
-    collect_until_idle(&mut controller, &mut pool);
+    assert!(!drain_until_idle(&mut controller, &mut pool));
     assert!(
         !controller
             .app
