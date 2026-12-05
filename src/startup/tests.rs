@@ -38,7 +38,7 @@ fn session_startup_normalizes_locations_before_initializing_focus() {
     }
     let mut saved = crate::app::App::with_locations([saved_left, saved_right]);
     saved.dual = true;
-    let session = crate::session::NavigationSession::capture(&saved);
+    let session = crate::session::NavigationSession::capture(&saved).unwrap();
     let app = session
         .restore_with(&Settings::default(), |path| validate_path(&path))
         .unwrap();

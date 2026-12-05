@@ -294,3 +294,19 @@ fn ssh_extension_and_refresh_keep_marks_only_for_surviving_entries() {
     assert_eq!(c.app.panes[1].selection_counts().visible, 0);
     assert!(c.app.panes[1].marks.is_empty());
 }
+#[test]
+fn save_refuses_remote_panes_and_preserves_the_existing_session() {
+    let root = tempfile::tempdir().unwrap();
+    let store = crate::session::SessionStore {
+        path: root.path().join("session.toml"),
+    };
+    let mut app = App::new(root.path().into());
+    store.save(&app).unwrap();
+    let before = std::fs::read(&store.path).unwrap();
+    app.install_remote_rows(1, b"/remote".as_slice().into(), vec![]);
+    assert_eq!(
+        store.save(&app).unwrap_err(),
+        "An SSH pane cannot be saved as a session"
+    );
+    assert_eq!(std::fs::read(&store.path).unwrap(), before);
+}

@@ -3,14 +3,25 @@ use crate::operations::{Dialog, Intent};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 
 pub(super) fn request(controller: &mut Controller, save: bool) {
+    let snapshot = match save
+        .then(|| crate::session::NavigationSession::capture(&controller.app))
+        .transpose()
+    {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            controller
+                .app
+                .notify(crate::notifications::Severity::Warning, error);
+            return;
+        }
+    };
     controller.app.operations.resume_dialog();
     if let Some(Dialog::Operation(dialog)) = controller.app.operations.dialog.take() {
         super::operation_dialog::cancel_preview(controller, &dialog);
     }
     controller.app.operations.waiting_exit = None;
     controller.app.operations.scroll = 0;
-    controller.app.operations.exit_snapshot =
-        save.then(|| crate::session::NavigationSession::capture(&controller.app));
+    controller.app.operations.exit_snapshot = snapshot;
     if controller.app.operations.active() || controller.app.operations.unknown() {
         controller.app.operations.dialog = Some(Dialog::Exit { save });
     } else {
