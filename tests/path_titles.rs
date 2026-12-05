@@ -33,16 +33,19 @@ fn titles(app: &App, width: u16) -> Vec<String> {
 
 #[test]
 fn narrow_dual_headers_keep_the_complete_directory_tail() {
+    const RIGHT: &str = "/home/seapagan/data/work/projects/terminal-library";
     let mut app = App::new(LONG.into());
+    app.panes[1].path = Some(RIGHT.into());
     app.dual = true;
     for width in [80, 90, 100] {
         let headers = titles(&app, width);
-        for header in &headers {
+        for (header, tail) in headers
+            .iter()
+            .zip(["terminal-file-manager", "terminal-library"])
+        {
             assert!(
                 header.contains("…/")
-                    && header
-                        .trim_end_matches('─')
-                        .ends_with("/terminal-file-manager"),
+                    && header.trim_end_matches('─').ends_with(&format!("/{tail}")),
                 "{width}: {header}"
             );
         }
@@ -50,7 +53,7 @@ fn narrow_dual_headers_keep_the_complete_directory_tail() {
         assert!(headers[1].starts_with("  /"));
     }
     assert_eq!(app.panes[0].local_path().as_os_str(), LONG);
-    assert_eq!(app.panes[1].local_path().as_os_str(), LONG);
+    assert_eq!(app.panes[1].local_path().as_os_str(), RIGHT);
 }
 
 #[test]

@@ -169,13 +169,15 @@ fn mouse(
 #[test]
 fn clicking_a_header_ancestor_requests_its_native_path() {
     let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("child");
-    std::fs::create_dir(&path).unwrap();
+    let ancestor = root.path().join("named-ancestor");
+    let path = ancestor.join("child");
+    std::fs::create_dir_all(&path).unwrap();
     let mut c = controller(&path);
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+    let mut geometry = ui::geometry(&c.app, Rect::new(0, 0, 120, 24));
     terminal
         .draw(|frame| {
-            ui::render(
+            geometry = ui::render(
                 frame,
                 &c.app,
                 &Theme::new(colored_text::ColorLevel::NoColor),
@@ -184,14 +186,30 @@ fn clicking_a_header_ancestor_requests_its_native_path() {
         .unwrap();
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(1, 0)].symbol(), ">");
-    let ancestor = path.ancestors().last().unwrap();
-    let ancestor_text = ancestor.to_string_lossy();
-    assert!(ancestor_text.starts_with(buffer[(3, 0)].symbol()));
-    let requests = mouse(
-        &mut c,
-        3,
-        0,
-        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+    let hit = geometry
+        .path_controls
+        .iter()
+        .find(|control| {
+            control
+                .target
+                .as_ref()
+                .and_then(|target| target.native_path())
+                == Some(&ancestor)
+        })
+        .unwrap();
+    let label: String = (hit.area.x..hit.area.right())
+        .map(|x| buffer[(x, hit.area.y)].symbol())
+        .collect();
+    assert!(label.contains("named-ancestor"), "{label:?}");
+    let requests = c.handle(
+        Event::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: hit.area.x + 2,
+            row: hit.area.y,
+            modifiers: KeyModifiers::NONE,
+        }),
+        &geometry,
+        Default::default(),
     );
     assert_eq!(requests.len(), 1);
     assert_eq!(*requests[0].local_path(), ancestor);
