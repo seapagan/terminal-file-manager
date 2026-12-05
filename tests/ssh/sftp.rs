@@ -62,6 +62,7 @@ pub(super) struct Subsystem {
     refused_channel: Option<oneshot::Sender<RefusedChannel>>,
     refused_close_ping: Option<oneshot::Sender<()>>,
     events: Option<UnboundedSender<Event>>,
+    pub(super) key_offers: Option<UnboundedSender<russh::keys::PublicKey>>,
     stall_close: bool,
     list_gates: ListingGates,
     metadata_gates: VecDeque<Option<oneshot::Receiver<()>>>,

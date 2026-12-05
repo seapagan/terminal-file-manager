@@ -2,7 +2,10 @@ use std::{io, path::Path, sync::Arc};
 
 use russh::{
     CryptoVec, client,
-    keys::{Error as KeyError, HashAlg, PrivateKey, PrivateKeyWithHashAlg, load_secret_key},
+    keys::{
+        Error as KeyError, HashAlg, PrivateKey, PrivateKeyWithHashAlg, load_secret_key,
+        ssh_key::Fingerprint,
+    },
 };
 use tokio::time::timeout;
 
@@ -12,10 +15,15 @@ use super::{
 };
 
 impl Session {
-    pub(crate) async fn key_factor(&mut self, user: &str, key: PrivateKey) -> io::Result<Factor> {
+    pub(crate) async fn key_factor(
+        &mut self,
+        user: &str,
+        key: PrivateKey,
+        expected: Option<Fingerprint>,
+    ) -> io::Result<Factor> {
         timeout(
             CONNECT_TIMEOUT,
-            sign(self.authentication_handle(), user, key),
+            sign(self.authentication_handle(), user, key, expected),
         )
         .await
         .map_err(|_| timed_out("SSH authentication timed out"))??
@@ -28,18 +36,27 @@ pub(super) async fn private_key(
     user: &str,
     path: &Path,
     passphrase: Option<&str>,
+    expected: Option<Fingerprint>,
 ) -> io::Result<Option<Factor>> {
     let key = read_private_key(path, passphrase)
         .await
         .map_err(|error| key_load_error(path, error))?;
-    sign(handle, user, key).await
+    sign(handle, user, key, expected).await
 }
 
 async fn sign(
     handle: &mut client::Handle<PinnedHost>,
     user: &str,
     key: PrivateKey,
+    expected: Option<Fingerprint>,
 ) -> io::Result<Option<Factor>> {
+    let fingerprint = key.public_key().fingerprint(HashAlg::Sha256);
+    if expected.is_some_and(|expected| expected != fingerprint) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "SSH private key changed since the pane was connected",
+        ));
+    }
     let hash = if key.algorithm().is_rsa() {
         Some(rsa_hash(handle).await?.ok_or_else(|| {
             io::Error::other("SSH server offers no RSA/SHA-2 signature algorithm")
@@ -47,7 +64,7 @@ async fn sign(
     } else {
         None
     };
-    let identity = Authentication::Key(key.public_key().fingerprint(HashAlg::Sha256));
+    let identity = Authentication::Key(fingerprint);
     handle
         .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
         .await

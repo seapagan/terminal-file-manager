@@ -6,7 +6,7 @@ use std::{
 
 use russh::{
     CryptoVec,
-    keys::{Error as KeyError, HashAlg, ssh_key::Fingerprint},
+    keys::{Error as KeyError, ssh_key::Fingerprint},
 };
 
 use crate::ssh::{
@@ -123,12 +123,9 @@ pub(super) async fn file_factor(
         }
         (Err(error), _) => return Err(key_load_error(path, error)),
     };
-    if expected.is_some_and(|expected| key.public_key().fingerprint(HashAlg::Sha256) != expected) {
-        return Err(super::denied(
-            "SSH private key changed since the pane was connected",
-        ));
-    }
-    let factor = session.key_factor(&host.endpoint.user, key).await?;
+    let factor = session
+        .key_factor(&host.endpoint.user, key, expected)
+        .await?;
     Ok((factor, Auth::Key(path.to_owned(), passphrase)))
 }
 

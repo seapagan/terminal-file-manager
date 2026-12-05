@@ -152,7 +152,7 @@ impl Session {
     }
 
     async fn login(&mut self, user: &str, credentials: Credentials<'_>) -> io::Result<()> {
-        let factor = self.first_factor(user, credentials).await?;
+        let factor = self.first_factor(user, credentials, None).await?;
         self.finish(factor.complete()?);
         Ok(())
     }
@@ -165,10 +165,16 @@ impl Session {
         &mut self,
         user: &str,
         credentials: Credentials<'_>,
+        expected_key: Option<Fingerprint>,
     ) -> io::Result<Factor> {
         timeout(
             CONNECT_TIMEOUT,
-            authenticate(self.authentication_handle(), user, credentials),
+            authenticate(
+                self.authentication_handle(),
+                user,
+                credentials,
+                expected_key,
+            ),
         )
         .await
         .map_err(|_| timed_out("SSH authentication timed out"))?
@@ -366,10 +372,11 @@ async fn authenticate(
     handle: &mut client::Handle<PinnedHost>,
     user: &str,
     credentials: Credentials<'_>,
+    expected_key: Option<Fingerprint>,
 ) -> io::Result<Factor> {
     let accepted = match credentials {
         Credentials::PrivateKey { path, passphrase } => {
-            private_key(handle, user, path, passphrase).await?
+            private_key(handle, user, path, passphrase, expected_key).await?
         }
         Credentials::Password(password) => Factor::accepted(
             Authentication::Password,

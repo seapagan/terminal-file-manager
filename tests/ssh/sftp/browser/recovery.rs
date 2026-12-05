@@ -208,6 +208,74 @@ async fn a_removed_private_key_stops_recovery_at_the_first_authentication_failur
     let _ = peer.server_finished().await;
 }
 
+async fn key_recovery_peer(
+    events: mpsc::UnboundedSender<Event>,
+    key_offers: mpsc::UnboundedSender<russh::keys::PublicKey>,
+) -> Peer {
+    Peer::start_with_keys(
+        [(); 3].map(|()| Subsystem {
+            events: Some(events.clone()),
+            key_offers: Some(key_offers.clone()),
+            ..Subsystem::default()
+        }),
+        russh::Preferred::DEFAULT,
+        None,
+        crate::PeerKeys {
+            host: 1,
+            clients: vec![2, 3],
+            forward: None,
+        },
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn destination_recovery_never_offers_a_replacement_private_key() {
+    let (events, _received) = mpsc::unbounded_channel();
+    let (key_offers, mut offers) = mpsc::unbounded_channel();
+    let peer = key_recovery_peer(events, key_offers).await;
+    let (proxy, home) = proxied_home(&peer).await;
+    let mut browser = Browser::new(home.command(), b"\x1b[?1049l");
+    browser.until(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", &key(&home)),
+        ("SSH read-only", ""),
+    ]);
+    let original = tokio::time::timeout(LIMIT, offers.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.key_data(), fixture_key(2).public_key().key_data());
+    fixture_key(3)
+        .write_openssh_file(
+            home.root.path().join(".ssh/fixture-identity"),
+            LineEnding::LF,
+        )
+        .unwrap();
+
+    proxy.change(Route::Relay);
+    browser.until(&[("disconnected", "")]);
+    assert_eq!(proxy.attempts(), 2);
+    assert!(
+        offers.try_recv().is_err(),
+        "automatic recovery offered a replacement key"
+    );
+
+    browser.send(b"\x1bs");
+    browser.finish(&[
+        ("SSH connection", "\t\r"),
+        ("Reconnect to SSH", "\r"),
+        // The notification counts the second failure without repainting its text.
+        ("(×2)", "\t\rq"),
+    ]);
+    assert_eq!(proxy.attempts(), 3);
+    let _ = peer.server_finished().await;
+    assert!(
+        offers.try_recv().is_err(),
+        "manual recovery offered a replacement key"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disconnecting_the_last_pane_retires_its_pending_recovery() {
     let (_peer, proxy, home, _events) = fixture().await;

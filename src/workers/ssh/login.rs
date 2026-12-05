@@ -33,7 +33,7 @@ pub(super) async fn login(
         .await?;
         finish_factor(session, host, factor, exchange).await?;
     } else {
-        selected(session, host, home, auth, exchange).await?;
+        selected(session, host, home, auth, exchange, expected).await?;
     }
     Ok(None)
 }
@@ -48,10 +48,18 @@ pub(super) async fn resume_jump(
     let factor = match recipe {
         Recipe::Password => {
             let auth = password(host, prompts(exchange)?).await?;
-            return selected(session, host, Path::new(""), &auth, exchange).await;
+            return selected(session, host, Path::new(""), &auth, exchange, None).await;
         }
         Recipe::Interactive => {
-            return selected(session, host, Path::new(""), &Auth::Interactive, exchange).await;
+            return selected(
+                session,
+                host,
+                Path::new(""),
+                &Auth::Interactive,
+                exchange,
+                None,
+            )
+            .await;
         }
         Recipe::Key(path, _) => {
             file_factor(session, host, path, exchange, Some(original_key(identity)))
@@ -141,7 +149,7 @@ async fn prompted(
         Method::Password => password(host, prompts(exchange)?).await?,
         _ => unreachable!("offered method requiring a prompt"),
     };
-    selected(session, host, home, &auth, exchange).await?;
+    selected(session, host, home, &auth, exchange, None).await?;
     Ok(auth)
 }
 
@@ -182,13 +190,14 @@ async fn selected(
     home: &Path,
     auth: &Auth,
     exchange: Option<&Exchange>,
+    expected: Option<&Authentication>,
 ) -> io::Result<()> {
     if matches!(auth, Auth::Interactive) {
         return session
             .interactive(host, Authentication::Interactive, prompts(exchange)?)
             .await;
     }
-    let factor = first_factor(session, host, home, auth).await?;
+    let factor = first_factor(session, host, home, auth, expected).await?;
     finish_factor(session, host, factor, exchange).await
 }
 
@@ -230,21 +239,25 @@ async fn first_factor(
     host: &config::Direct,
     home: &std::path::Path,
     auth: &Auth,
+    expected: Option<&Authentication>,
 ) -> io::Result<Factor> {
     let user = &host.endpoint.user;
     let identity;
-    let credentials = match auth {
+    let (credentials, expected_key) = match auth {
         Auth::Key(path, passphrase) => {
             identity = key_picker::expand(path, home);
-            Credentials::PrivateKey {
-                path: &identity,
-                passphrase: (!passphrase.is_empty()).then(|| secret_text(passphrase)),
-            }
+            (
+                Credentials::PrivateKey {
+                    path: &identity,
+                    passphrase: (!passphrase.is_empty()).then(|| secret_text(passphrase)),
+                },
+                expected.map(original_key),
+            )
         }
-        Auth::Password(password) => Credentials::Password(secret_text(password)),
+        Auth::Password(password) => (Credentials::Password(secret_text(password)), None),
         Auth::Agent | Auth::Interactive | Auth::Automatic => {
             unreachable!("first-factor credential")
         }
     };
-    session.first_factor(user, credentials).await
+    session.first_factor(user, credentials, expected_key).await
 }

@@ -11,7 +11,7 @@ use russh::{
         PrivateKey, PublicKey,
         ssh_key::{Cipher, Kdf, LineEnding, private::Ed25519Keypair},
     },
-    server::{self, Auth, VerifiedPublicKey},
+    server::{self, Auth, PublicKeyOffer, VerifiedPublicKey},
 };
 use terminal_file_manager::ssh::{Credentials, Session};
 use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
@@ -57,6 +57,17 @@ impl server::Handler for Server {
         } else {
             Auth::reject()
         })
+    }
+
+    async fn auth_publickey_offered(
+        &mut self,
+        _: &str,
+        offer: PublicKeyOffer<'_>,
+    ) -> Result<Auth, Self::Error> {
+        if let Some(offers) = &self.sftp.key_offers {
+            offers.send(offer.public_key.clone()).unwrap();
+        }
+        Ok(Auth::Accept)
     }
 
     async fn auth_publickey(
