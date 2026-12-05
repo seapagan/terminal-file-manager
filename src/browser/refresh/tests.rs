@@ -49,6 +49,26 @@ fn invalid_listing_completion_has_no_presentation_or_effect() {
 }
 
 #[test]
+fn stale_metadata_and_totals_do_not_request_a_redraw() {
+    let root = tempfile::tempdir().unwrap();
+    let mut controller = crate::browser::tests::counting_controller(root.path());
+    let pool = Pool::new(IgnoreContext::isolated()).unwrap();
+    let app = &mut controller.app;
+    let metadata = app.request_metadata(0).unwrap();
+    let totals = app.request_totals().unwrap();
+    let entry = app.panes[0].current().unwrap().clone();
+    for (mut request, value) in [
+        (metadata, Value::Metadata(Box::new(entry), None)),
+        (totals, Value::Totals(Err("obsolete count error".into()))),
+    ] {
+        request.generation += 1;
+        let completion = crate::workers::Completion { request, value };
+        assert!(!apply_completion(&mut controller, &pool, completion));
+    }
+    assert!(controller.app.notifications.history.is_empty());
+}
+
+#[test]
 fn unchanged_refresh_reenables_rendered_pattern_apply_without_an_input_event() {
     let root = tempfile::tempdir().unwrap();
     let mut controller = crate::browser::tests::counting_controller(root.path());

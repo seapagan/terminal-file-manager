@@ -53,18 +53,9 @@ fn apply_completion(
         Value::SftpMetadata(result) => app.complete_remote_metadata(&request, result),
         Value::SftpIgnored(excluded) => app.complete_sftp_ignore(&request, excluded),
         Value::ParentIdentity(identity) => app.complete_parent_identity(&request, identity),
-        Value::Metadata(entry, canonical) => {
-            app.complete_metadata(&request, *entry, canonical);
-            true
-        }
-        Value::Totals(result) => {
-            app.complete_totals(&request, result);
-            true
-        }
-        Value::Failed(error) => {
-            app.complete_failure(&request, error);
-            true
-        }
+        Value::Metadata(entry, canonical) => app.complete_metadata(&request, *entry, canonical),
+        Value::Totals(result) => app.complete_totals(&request, result),
+        Value::Failed(error) => app.complete_failure(&request, error),
     }
 }
 
