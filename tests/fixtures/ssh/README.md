@@ -23,6 +23,25 @@ The runners pull the current images for those tags and rebuild each
 distribution server with its current repository packages. The Linux client
 reuses BuildKit Cargo caches and builds with `Cargo.lock`.
 
+The Docker runner creates credentials, the agent and remote files inside
+containers. It publishes no ports and cleans up its private network, containers
+and fixture volume. The log records server versions, image IDs and timings.
+
+## Native OpenSSH fixture
+
+On Linux and macOS, run as a regular user with `sshd` at `/usr/sbin/sshd` and
+`ssh-keygen`, `ssh-agent` and `ssh-add` on PATH. On Windows, install OpenSSH
+Server and use an elevated console under a local account. The launcher uses a
+temporary scheduled task for its daemon and leaves the installed service and
+shared agent pipe alone. It uses disposable keys for the current account and a
+separate agent on Unix.
+
+The native run uses a second loopback listener with `internal-sftp -P opendir`
+to verify permission-denied handling. The Docker matrix checks filesystem
+permissions and password authentication. Linux checks a non-UTF-8 filename.
+macOS and Windows check the exact bytes of a Unicode filename. The Windows
+pane test uses the console API to verify restoration.
+
 ## Manual SSH and TOTP fixture
 
 ### 1. Start the fixture

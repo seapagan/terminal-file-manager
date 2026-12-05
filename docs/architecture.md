@@ -13,6 +13,10 @@ Help has aligned short/long options and an interactive-help hint; version output
 includes the executable name, package version, copyright and manifest licence.
 Both use `colored_text`'s stdout policy. Closing an output pipe early exits
 quietly; other stdout write failures produce a normal CLI error.
+Interactive browsing needs terminal stdin and stdout. `--` permits native paths
+that start with a hyphen. Help and version requests return 0. Invalid arguments
+and startup failures report to stderr and return 2. A startup path must be
+accessible to open its pane.
 
 `cli_diagnostics` renders stderr errors with the `tfm:` prefix and exit code 2.
 It normalises CRLF to LF, preserves blank/trailing lines and applies `ui::clean`
@@ -150,7 +154,14 @@ Interactive startup also runs a SemVer-gated compound-extension check. The share
 modal first resolves replacement differences, then offers additive cleanup only
 for entries already supplied by the chosen base. Each dialog has a safe Keep
 default; only explicit choices change either list. Completion records the running
-version and saves immediately through the same atomic store, including checks with no popup.
+version in `compound_extensions_checked_version` and saves through the same
+atomic store, including checks with no popup. An equal or newer marker skips
+the check. Invalid markers produce a configuration error. The default suffixes
+are `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`, `.tar.lz`, `.tar.lzma` and
+`.tar.Z`.
+A replacement, including an empty list, overrides these defaults. Additions
+extend the resulting list. Matching is case-sensitive, and duplicates keep
+their first occurrence.
 Configuration reads accept links to valid files; writes refuse linked destinations.
 `session` owns a separate strict version-1
 navigation schema: current native locations, relative-path base and layout.
@@ -159,11 +170,9 @@ and Windows UTF-16 arrays preserve identity without Unicode coercion. Q saves
 after teardown through the same owned atomic staging; normal quit never replaces
 session bytes. Restore is opt-in and validates both paths without fallback.
 
-The M1 browsing workers do not mutate selected files; completed M2 operations
-use the separate planner and executor below. Deliberate preference/session
-actions and completed startup compatibility checks write TFM's own configuration data. Unimplemented viewer/editor and
-direct-path/zoxide actions explain their later scope instead of falling back to
-a subprocess.
+Browsing workers are read-only. Local file operations use the separate planner
+and executor below. Preference and session actions write TFM's own data.
+Unavailable viewer, editor and zoxide actions give feedback in the UI.
 
 ### Implemented path navigation
 
@@ -221,6 +230,65 @@ keyboard eligibility share measured modal geometry. Input stays within the activ
 form; a higher-priority operation/conflict transition consumes its triggering
 event, and Ctrl+C retains Quit. Marked rows retain `[*]` independently of cursor
 and focus styling.
+
+### Git-ignore rules
+
+Local and SSH listings share one case-sensitive matcher. It applies inherited
+and nested `.gitignore` rules, repository excludes and global excludes without
+running Git. It reads `core.excludesFile` from directly discovered configuration
+files. Git `include`, `includeIf` and `core.ignoreCase` are outside this
+implementation. Remote global excludes use the initial SFTP directory as home.
+In Dim or Hide mode, a background SFTP request retrieves and caches rules for
+the connection. Refresh reloads the rules. Entries with unknown ignore status
+stay visible.
+
+## SSH configuration, trust and sessions
+
+TFM uses registry russh with ring and RSA/SHA-2, and russh-sftp with raw strings
+for byte-exact remote paths. The embedded client needs no system SSH or SFTP
+executable. It refuses legacy RSA/SHA-1 and unsupported certificate-based
+host trust.
+
+A literal `user@host[:port]` connects directly. An alias resolves through user
+and system OpenSSH configuration, including matching `Include` files. TFM
+honours `HostKeyAlias`, `UserKnownHostsFile` and `GlobalKnownHostsFile`.
+`ProxyJump` accepts up to eight hops in order as aliases or `[user@]host[:port]`.
+Each hop verifies trust and authenticates independently. TFM refuses executable
+`ProxyCommand` and settings that require unsupported routing, authentication
+or trust.
+
+Automatic authentication respects `PreferredAuthentications` and
+`KbdInteractiveAuthentication` and tries eligible agent identities before
+loading key files. For literal endpoints, it can discover `id_rsa`, `id_ecdsa`
+and `id_ed25519` under `~/.ssh`. With `IdentitiesOnly yes`, agent identities must
+match configured identity files. `Ciphers`, `KexAlgorithms` and `MACs` support
+replacement lists and the `+`, `-` and `^` modifiers within TFM's supported
+algorithm sets. The picker retains the 24 most recently used connections.
+`ssh-hosts.toml` holds saved definitions beside the preferences, including
+authentication choices and key paths. TFM never persists passwords, passphrases
+or MFA answers.
+
+The pool rechecks live connections against the effective route, settings,
+credentials and host trust. Panes share compatible transports and keep their
+own directories and requests. A transport closes when its final owner releases
+it. SFTP requests use short-lived channels. Channel admission gives browsing
+priority and adapts to the server's limit. Recovery revalidates trust for the
+destination and each jump host and requests fresh secrets when needed. A
+directory that no longer exists stays stale until a readable listing succeeds.
+
+After the first listing, bounded read-only probes check SFTP and remote tools.
+Executable discovery searches remote `PATH`, `$HOME/.local/bin` and
+`${CARGO_HOME:-$HOME/.cargo}/bin` without sourcing shell startup files.
+Discovery distinguishes inconclusive checks and advertised extensions from
+verified functionality and path-specific permission. Browsing remains usable
+on SFTP-only servers and with one session slot.
+
+Remote metadata reports available fields, including numeric ownership, link
+targets and canonical paths. M3 verifies remote zoxide availability. M5 owns
+ranked loading and navigation. Remote recursive totals belong to M6 and remain
+required for v1. The SFTP backend provides acknowledged staging and publication
+primitives for M4. The browser remains read-only. The
+[M0 dependency handover](m0-dependency-feasibility.md) records earlier experiments.
 
 ## Local operations and future application contracts
 
@@ -394,21 +462,6 @@ sessions contain local locations, the captured relative-path base and layout.
 Full navigation history persistence
 remains outside the implemented contract. Future preference/bookmark/history
 writes must remain lazy and atomic.
-
-M3 uses registry russh with ring and RSA/SHA-2, and russh-sftp with raw strings
-for byte-exact remote paths. One authenticated transport can serve both panes.
-SFTP requests use short-lived channels. Channel admission
-gives browsing priority and adapts to the server's session limit. Connection
-recovery revalidates trust for the destination and each jump host before panes
-refresh. The embedded client needs no system SSH or SFTP executable.
-
-Remote metadata reports the fields the server supplies, including numeric
-ownership, link targets and canonical paths where available. M3 discovers and
-verifies the remote zoxide executable. M5 owns ranked loading and navigation.
-Remote recursive totals remain open. The SFTP backend proves acknowledged
-staging and publication primitives for M4. The browser remains read-only.
-The [M0 dependency handover](m0-dependency-feasibility.md) records the earlier
-feasibility experiments.
 
 Mutations use owned staging and three layers: exact identity where guaranteed,
 fresh best-effort revalidation at every boundary, and explicit residual race
@@ -721,3 +774,20 @@ covered or clipped fields do not request a cursor. Supported terminals use a
 bar for insertion and a block for overwrite, restoring the user's shape on exit.
 Incident acknowledgement still requires manual typing and its existing explicit
 approval; paste cannot acknowledge an incident.
+
+## Coverage aggregation
+
+The [coverage merger](../scripts/merge_llvm_coverage.py) reads matching LCOV and
+LLVM JSON 3.1.0 exports from each native run. It reproduces LLVM's function
+grouping by the first region in the main-view file, validates instantiation
+names, lines and counts against JSON, and checks line records against segments.
+It identifies branches by function, source range, definition and expansion
+locations because native branch IDs are local to each export. The validator
+checks expansion records and counters against the owning function and supports
+both unified and separate branch-instantiation exports.
+
+The combined LCOV summaries count emitted unique records. The JSON diagnostics
+retain each platform's native summaries, whose function grouping may yield
+different line or branch counts. Conflicting checksums, incomplete exports,
+ambiguous identities and unsupported formats fail verification. That includes
+MC/DC and folded-branch exports whose records cannot reproduce native summaries.
