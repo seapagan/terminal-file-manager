@@ -3,6 +3,7 @@
 mod compatibility;
 
 use std::{
+    ffi::OsStr,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -33,19 +34,8 @@ impl Repository {
     }
 
     fn command(&self, directory: &Path) -> Command {
-        let mut command = Command::new("git");
-        command.current_dir(directory).env_clear();
-        for key in ["PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "TMP", "TEMP"] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
-            }
-        }
+        let mut command = self.isolated_command("git", directory);
         command
-            .env("HOME", self.temp.path())
-            .env("USERPROFILE", self.temp.path())
-            .env("XDG_CONFIG_HOME", self.temp.path())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", self.temp.path().join("absent-config"))
             .args([
                 "-c",
                 "commit.gpgsign=false",
@@ -56,6 +46,24 @@ impl Repository {
                 "-c",
             ])
             .arg(format!("core.excludesFile={}", self.global.display()));
+        command
+    }
+
+    fn isolated_command(&self, program: impl AsRef<OsStr>, directory: &Path) -> Command {
+        let mut command = Command::new(program);
+        command.current_dir(directory).env_clear();
+        for key in ["PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "TMP", "TEMP"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        command
+            .env("HOME", self.temp.path())
+            .env("USERPROFILE", self.temp.path())
+            .env("APPDATA", self.temp.path())
+            .env("XDG_CONFIG_HOME", self.temp.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.temp.path().join("absent-config"));
         command
     }
 

@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub(super) struct Files {
     contents: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+    dangling_marker: Option<Vec<u8>>,
     gate: Mutex<Option<oneshot::Receiver<()>>>,
     opened: mpsc::UnboundedSender<Vec<u8>>,
 }
@@ -47,6 +48,7 @@ impl Files {
         (
             Arc::new(Self {
                 contents: Mutex::new(root.into()),
+                dangling_marker: None,
                 gate: Mutex::new(Some(gate)),
                 opened,
             }),
@@ -89,6 +91,19 @@ impl Files {
                 ..Default::default()
             },
         }))
+    }
+
+    pub(super) fn lstat(&self, id: u32, path: &[u8]) -> Option<Result<Attrs, StatusCode>> {
+        if self.dangling_marker.as_deref() == Some(path) {
+            return Some(Ok(Attrs {
+                id,
+                attrs: FileAttributes {
+                    permissions: Some(0o120777),
+                    ..Default::default()
+                },
+            }));
+        }
+        self.stat(id, path)
     }
 
     pub(super) async fn open(&self, path: SftpString) -> Result<SftpHandle, StatusCode> {
@@ -336,6 +351,19 @@ async fn a_superseded_rule_read_releases_the_lane_and_the_ssh_session_remains_us
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dangling_nested_checkout_marker_prevents_ancestor_classification() {
+    let (release, gate) = oneshot::channel();
+    release.send(()).unwrap();
+    let (mut files, mut reads) = Files::new(gate);
+    Arc::get_mut(&mut files).unwrap().dangling_marker = Some(under_home(b"nest/.git"));
+    let (peer, session, mut pool, _events) = setup(files, Subsystem::default()).await;
+    pool.submit(request(&under_home(b"nest"), false, &[b"global.tmp"]));
+    assert_eq!(excluded(&mut pool), None);
+    assert!(reads.try_recv().is_err(), "ancestor rules were read");
+    close_fixture(peer, session, pool).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn checkout_config_prefers_its_byte_exact_excludes_path_over_home_config() {
     let (release, gate) = oneshot::channel();
     release.send(()).unwrap();
@@ -355,6 +383,39 @@ async fn checkout_config_prefers_its_byte_exact_excludes_path_over_home_config()
     let (peer, session, mut pool, _events) = setup(files, Subsystem::default()).await;
     pool.submit(request(HOME, false, &[b"home.cache", b"checkout.cache"]));
     assert_eq!(excluded(&mut pool), Some(names(&[b"checkout.cache"])));
+    close_fixture(peer, session, pool).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_config_distinguishes_an_invalid_source_from_an_empty_override() {
+    let (release, gate) = oneshot::channel();
+    release.send(()).unwrap();
+    let (files, _reads) = Files::new(gate);
+    let (peer, session, mut pool, _events) = setup(files.clone(), Subsystem::default()).await;
+    for (home, checkout, expected) in [
+        (
+            "[core]\nexcludesFile = \"unfinished",
+            "excludesFile = ~/global-ignore",
+            None,
+        ),
+        (
+            "[core]\nexcludesFile = ~/global-ignore",
+            "excludesFile =",
+            Some(HashSet::new()),
+        ),
+    ] {
+        {
+            let mut contents = files.contents.lock().unwrap();
+            contents.insert(under_home(b".gitconfig"), home.as_bytes().to_vec());
+            contents.insert(
+                b"/common/config".to_vec(),
+                format!("[core]\n{checkout}\n").into_bytes(),
+            );
+            contents.insert(under_home(b"global-ignore"), b"untracked.cache\n".to_vec());
+        }
+        pool.submit(request(HOME, true, &[b"untracked.cache"]));
+        assert_eq!(excluded(&mut pool), expected, "{checkout}");
+    }
     close_fixture(peer, session, pool).await;
 }
 

@@ -22,7 +22,7 @@ type Source = Option<Arc<Patterns>>;
 pub(in crate::ssh) struct Cache {
     sources: HashMap<(Vec<u8>, bool), Source>,
     directories: HashMap<SftpString, Arc<CachedRules>>,
-    globals: HashMap<Vec<u8>, Vec<u8>>,
+    globals: HashMap<Vec<u8>, Option<Vec<u8>>>,
 }
 
 struct CachedRules {
@@ -164,11 +164,11 @@ impl Reader for Remote<'_> {
         git: &Self::Path,
     ) -> io::Result<Vec<Self::Path>> {
         if let Some(global) = self.cache.globals.get(root) {
-            return Ok(vec![global.clone()]);
+            return Ok(global.clone().into_iter().collect());
         }
         let global = checkout::global(self.sftp, root, git).await?;
         self.cache.globals.insert(root.clone(), global.clone());
-        Ok(vec![global])
+        Ok(global.into_iter().collect())
     }
 
     async fn source(&mut self, path: Self::Path, follow: bool) -> io::Result<Source> {

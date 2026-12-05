@@ -95,7 +95,7 @@ impl sftp::Handler for Directory {
         }
         self.ignore
             .as_ref()
-            .and_then(|files| files.stat(id, path.as_bytes()))
+            .and_then(|files| files.lstat(id, path.as_bytes()))
             .unwrap_or(Err(StatusCode::NoSuchFile))
             .map_err(Into::into)
     }

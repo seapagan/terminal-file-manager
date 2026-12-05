@@ -1,6 +1,8 @@
-use super::{Admin, Checkout, Reader, Rules, config, discover, load_checkout};
+mod config;
+
+use super::{Admin, Checkout, Reader, Rules, discover, load_checkout};
 use std::{
-    env, fs,
+    fs,
     future::Future,
     io,
     path::{Path, PathBuf},
@@ -39,7 +41,10 @@ pub(in crate::fs) fn load(
     directory: &Path,
     context: &IgnoreContext,
 ) -> (Option<Rules>, Vec<String>) {
-    match ready(native_rules(&mut Native(context), &directory.to_owned())) {
+    // Classify relative to Git's physical checkout while the browser keeps its lexical path.
+    let rules = fs::canonicalize(directory)
+        .and_then(|physical| ready(native_rules(&mut Native(context), &physical)));
+    match rules {
         Ok(rules) => (Some(rules), Vec::new()),
         Err(error) => (None, vec![format!("Git ignore status unknown: {error}")]),
     }
@@ -128,7 +133,8 @@ impl Reader for Native<'_> {
         let discovered = self
             .0
             .discover_global
-            .then(|| global_excludes(root, git))
+            .then(|| config::global_excludes(root, git))
+            .transpose()?
             .flatten();
         Ok(discovered
             .into_iter()
@@ -166,38 +172,6 @@ fn native_path(bytes: &[u8]) -> io::Result<&Path> {
     std::str::from_utf8(bytes)
         .map(Path::new)
         .map_err(io::Error::other)
-}
-
-fn global_excludes(root: &Path, git: &Path) -> Option<PathBuf> {
-    let home = env::home_dir();
-    let xdg =
-        env_path("XDG_CONFIG_HOME").or_else(|| home.as_ref().map(|path| path.join(".config")));
-    let configs = [
-        Some(git.join("config")),
-        env_path("GIT_CONFIG_GLOBAL"),
-        home.as_ref().map(|home| home.join(".gitconfig")),
-        xdg.as_ref().map(|xdg| xdg.join("git/config")),
-        env_path("GIT_CONFIG_SYSTEM").or_else(|| Some(PathBuf::from("/etc/gitconfig"))),
-    ];
-    configs
-        .into_iter()
-        .flatten()
-        .find_map(|source| {
-            let contents = fs::read(source).ok()?;
-            let value = config::excludes_file(&contents)?;
-            let path = native_path(&value).ok()?;
-            match (path.strip_prefix("~"), &home) {
-                (Ok(relative), Some(home)) => Some(home.join(relative)),
-                _ => Some(root.join(path)),
-            }
-        })
-        .or_else(|| xdg.map(|xdg| xdg.join("git/ignore")))
-}
-
-fn env_path(name: &str) -> Option<PathBuf> {
-    env::var_os(name)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
 }
 
 #[cfg(test)]

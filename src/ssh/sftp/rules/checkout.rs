@@ -21,8 +21,15 @@ pub(super) async fn resolve(sftp: &SftpSession, path: &SftpString) -> io::Result
 }
 
 pub(super) async fn admin(sftp: &SftpSession, path: &[u8]) -> io::Result<Option<Admin>> {
-    let Some(attrs) = metadata(sftp, path, true).await? else {
+    let Some(attrs) = metadata(sftp, path, false).await? else {
         return Ok(None);
+    };
+    let attrs = if attrs.file_type().is_symlink() {
+        metadata(sftp, path, true)
+            .await?
+            .ok_or_else(|| io::Error::other("Remote .git marker has no resolvable target"))?
+    } else {
+        attrs
     };
     match attrs.file_type() {
         FileType::Dir => Ok(Some(Admin::Directory)),
@@ -35,25 +42,39 @@ pub(super) async fn admin(sftp: &SftpSession, path: &[u8]) -> io::Result<Option<
     }
 }
 
-pub(super) async fn global(sftp: &SftpSession, root: &[u8], git: &[u8]) -> io::Result<Vec<u8>> {
+pub(super) async fn global(
+    sftp: &SftpSession,
+    root: &[u8],
+    git: &[u8],
+) -> io::Result<Option<Vec<u8>>> {
     let home = resolve(sftp, &SftpString::from(&b"."[..])).await?;
+    let mut selected = None;
     for file in [
-        join(git, b"config"),
-        join(&home, b".gitconfig"),
-        join(&home, b".config/git/config"),
         b"/etc/gitconfig".to_vec(),
+        join(&home, b".config/git/config"),
+        join(&home, b".gitconfig"),
+        join(git, b"config"),
     ] {
         let Some(content) = optional_read(sftp, &file, true).await? else {
             continue;
         };
-        if let Some(path) = excludes_file(&content) {
-            return Ok(match path.strip_prefix(b"~/") {
-                Some(relative) => join(&home, relative),
-                None => join(root, &path),
-            });
+        if let Some(path) = excludes_file(&content).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("{}: {error}", String::from_utf8_lossy(&file)),
+            )
+        })? {
+            selected = Some(path);
         }
     }
-    Ok(join(&home, b".config/git/ignore"))
+    Ok(match selected.as_deref() {
+        Some([]) => None,
+        Some(path) => Some(match path.strip_prefix(b"~/") {
+            Some(relative) => join(&home, relative),
+            None => join(root, path),
+        }),
+        None => Some(join(&home, b".config/git/ignore")),
+    })
 }
 
 pub(super) async fn optional_read(
