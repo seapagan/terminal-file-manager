@@ -10,6 +10,7 @@ pub struct Geometry {
     pub workflow: Option<super::workflow::Layout>,
     pub(crate) area: Rect,
     pub path_controls: Vec<super::PathControl>,
+    pub(crate) ssh: Option<super::ssh::Layout>,
     pub path_picker: Option<super::PathLayout>,
     pub context_help: Option<super::ContextLayout>,
     pub context_control: Option<Rect>,
@@ -136,6 +137,15 @@ fn finish_geometry(app: &App, area: Rect, geometry: &mut Geometry) {
         .and_then(|layout| layout.shell.help)
         .or(geometry.context_control);
     scroll_limits(app, geometry, bounds);
+    geometry.ssh = app
+        .ssh_dialog
+        .as_ref()
+        .map(|dialog| super::ssh::layout(dialog, bounds));
+    geometry.context_control = geometry
+        .ssh
+        .as_ref()
+        .and_then(super::ssh::Layout::help)
+        .or(geometry.context_control);
     geometry.notification_history = super::notifications::history(app, bounds);
     geometry.status_segments = super::status::controls(app, geometry.status);
     geometry.status_controls = geometry
@@ -171,6 +181,7 @@ fn initial_geometry(app: &App, area: Rect, height: u16) -> Geometry {
         workflow: None,
         area,
         path_controls: Vec::new(),
+        ssh: None,
         path_picker: super::path_picker::layout(app, bounds),
         notification_history: None,
         status_controls: Vec::new(),

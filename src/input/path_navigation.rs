@@ -1,16 +1,16 @@
 //! Path input reuses pane-local navigation and captures picker events.
 use super::Controller;
 use crate::{
-    app::Request,
-    navigation::{PathPicker, path_segments},
+    app::{NavigationTarget, Request},
+    navigation::PathPicker,
     ui::Geometry,
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 
 pub(super) fn open(c: &mut Controller, g: &Geometry) {
     let pane = c.app.active;
-    let path = c.app.panes[pane].path.clone();
-    let selected = path_segments(&path).len().saturating_sub(1);
+    let path = NavigationTarget::directory(&c.app.panes[pane]);
+    let selected = path.segments().len().saturating_sub(1);
     c.last_click = None;
     c.dragging_divider = false;
     c.app.path_pointer = None;
@@ -49,7 +49,7 @@ pub(super) fn handle(c: &mut Controller, event: &Event, g: &Geometry) -> Option<
 }
 
 fn stale_or_blocked(c: &Controller, state: &PathPicker) -> bool {
-    c.app.panes[state.pane].path != state.path
+    !state.path.matches_directory(&c.app.panes[state.pane])
         || c.app.operations.dialog.is_some()
         || !c.app.operations.conflicts.is_empty()
 }
@@ -73,7 +73,7 @@ fn key_input(c: &mut Controller, key: crossterm::event::KeyEvent, g: &Geometry) 
 fn picker_key(c: &mut Controller, key: crossterm::event::KeyEvent, g: &Geometry) -> Vec<Request> {
     if key.code == KeyCode::Enter && key.kind == KeyEventKind::Press {
         let state = c.app.path_picker.as_ref().unwrap();
-        if state.selected == path_segments(&state.path).len().saturating_sub(1) {
+        if state.selected == state.path.segments().len().saturating_sub(1) {
             return navigate(c, state.pane, state.path.clone());
         }
         if let Some(layout) = &g.path_picker {
@@ -83,7 +83,7 @@ fn picker_key(c: &mut Controller, key: crossterm::event::KeyEvent, g: &Geometry)
                 .iter()
                 .any(|(_, index)| *index == state.selected)
             {
-                let target = path_segments(&state.path)[state.selected].path.clone();
+                let target = state.path.segments()[state.selected].path.clone();
                 return navigate(c, state.pane, target);
             }
         }
@@ -97,7 +97,7 @@ fn picker_key(c: &mut Controller, key: crossterm::event::KeyEvent, g: &Geometry)
 
 fn select(c: &mut Controller, code: KeyCode) -> bool {
     let state = c.app.path_picker.as_mut().unwrap();
-    let count = path_segments(&state.path).len();
+    let count = state.path.segments().len();
     match code {
         KeyCode::Left | KeyCode::Up | KeyCode::BackTab => {
             state.selected = state.selected.saturating_sub(1)
@@ -174,7 +174,8 @@ pub(super) fn header(
     }
     let control = g.path_controls.iter().find(|control| {
         control.area.contains((event.column, event.row).into())
-            && c.app.panes[control.pane].path == control.source
+            && control.source.matches_directory(&c.app.panes[control.pane])
+            && control.context == c.app.panes[control.pane].context
     })?;
     c.last_click = None;
     if let Some(target) = &control.target {
@@ -186,16 +187,10 @@ pub(super) fn header(
     Some(Vec::new())
 }
 
-fn navigate(c: &mut Controller, pane: usize, path: std::path::PathBuf) -> Vec<Request> {
+fn navigate(c: &mut Controller, pane: usize, target: NavigationTarget) -> Vec<Request> {
     c.app.path_picker = None;
     c.app.path_pointer = None;
     c.app.active = pane;
     c.app.sidebar = c.app.panes[pane].sidebar;
-    if path == c.app.panes[pane].path && c.app.panes[pane].pending_navigation().is_none() {
-        return Vec::new();
-    }
-    if Some(path.as_path()) == c.app.panes[pane].path.parent() {
-        return c.app.parent().into_iter().collect();
-    }
-    vec![c.app.request_listing(pane, path)]
+    c.app.navigate_to(pane, target).into_iter().collect()
 }

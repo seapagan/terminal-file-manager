@@ -1,0 +1,311 @@
+//! Host trust for explicit endpoints. SSH negotiation remains in russh.
+mod remember;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use russh::keys::{
+    PublicKey,
+    ssh_key::known_hosts::{Entry, HostPatterns, Marker},
+};
+
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub(super) enum Verdict {
+    Known,
+    Unknown,
+    Changed,
+    Revoked,
+    CertificateAuthority,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub(crate) struct Files {
+    user: Option<PathBuf>,
+    hash: bool,
+    paths: Vec<PathBuf>,
+}
+
+impl Files {
+    pub(crate) fn for_home(home: &Path) -> Self {
+        let (user, global) = file_defaults(home, system_directory().as_deref());
+        Self::new(user, global, false)
+    }
+
+    pub(crate) fn new(user: Vec<PathBuf>, global: Vec<PathBuf>, hash: bool) -> Self {
+        Self {
+            hash,
+            user: user.first().cloned(),
+            paths: user.into_iter().chain(global).collect(),
+        }
+    }
+
+    pub(crate) async fn trusts(&self, identity: &str, key: &PublicKey) -> bool {
+        let (files, identity, key) = (self.clone(), identity.to_owned(), key.clone());
+        tokio::task::spawn_blocking(move || {
+            files
+                .load(&identity)
+                .is_ok_and(|records| records.verify(&key) == Verdict::Known)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    pub(super) fn load(&self, identity: &str) -> io::Result<Records> {
+        let mut result = Records::default();
+        for path in &self.paths {
+            if let Err(error) = result.read(path, identity) {
+                return Err(io::Error::other(format!(
+                    "Could not verify SSH host using {}: {error}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(result)
+    }
+}
+
+pub(super) fn system_directory() -> Option<PathBuf> {
+    #[cfg(unix)]
+    return Some(PathBuf::from("/etc/ssh"));
+    #[cfg(windows)]
+    std::env::var_os("ProgramData").map(|root| PathBuf::from(root).join("ssh"))
+}
+
+pub(super) fn file_defaults(home: &Path, system: Option<&Path>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let ssh = home.join(".ssh");
+    let user = ["known_hosts", "known_hosts2"]
+        .map(|name| ssh.join(name))
+        .into();
+    let global = system.map_or_else(Vec::new, |root| {
+        ["ssh_known_hosts", "ssh_known_hosts2"]
+            .map(|name| root.join(name))
+            .into()
+    });
+    (user, global)
+}
+
+pub(crate) fn identity(host: &str, port: u16) -> String {
+    let host = host.to_ascii_lowercase();
+    if port == 22 {
+        host
+    } else {
+        format!("[{host}]:{port}")
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Records {
+    keys: Vec<PublicKey>,
+    revoked: Vec<PublicKey>,
+    ca: bool,
+}
+
+impl Records {
+    pub(super) fn keys(&self) -> &[PublicKey] {
+        &self.keys
+    }
+
+    pub(super) fn verify(&self, key: &PublicKey) -> Verdict {
+        if self
+            .revoked
+            .iter()
+            .any(|recorded| recorded.key_data() == key.key_data())
+        {
+            return Verdict::Revoked;
+        }
+        if self
+            .keys
+            .iter()
+            .any(|recorded| recorded.key_data() == key.key_data())
+        {
+            Verdict::Known
+        } else if !self.keys.is_empty() {
+            Verdict::Changed
+        } else if self.ca {
+            Verdict::CertificateAuthority
+        } else {
+            Verdict::Unknown
+        }
+    }
+
+    fn read(&mut self, path: &Path, identity: &str) -> io::Result<()> {
+        let data = match fs::read_to_string(path) {
+            Ok(data) => data,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        for (index, line) in data.lines().enumerate() {
+            if let Some(entry) = entry_for(line, identity)
+                .map_err(|error| io::Error::other(format!("line {}: {error}", index + 1)))?
+            {
+                self.insert(entry);
+            }
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, entry: Entry) {
+        match entry.marker() {
+            Some(Marker::Revoked) => self.revoked.push(entry.into()),
+            Some(Marker::CertAuthority) => self.ca = true,
+            None => self.keys.push(entry.into()),
+        }
+    }
+}
+
+fn entry_for(line: &str, identity: &str) -> Result<Option<Entry>, String> {
+    let mut words = line.split_ascii_whitespace();
+    let Some(mut hosts) = words.next().filter(|word| !word.starts_with('#')) else {
+        return Ok(None);
+    };
+    if hosts.starts_with('@') {
+        hosts = words.next().ok_or("missing host pattern")?;
+    }
+    let patterns: HostPatterns = hosts
+        .parse()
+        .map_err(|error| format!("invalid host pattern: {error}"))?;
+    if !matches(&patterns, identity) {
+        return Ok(None);
+    }
+    // Normalize the field separators for ssh-key's OpenSSH parser.
+    line.split_ascii_whitespace()
+        .take(if line.trim_start().starts_with('@') {
+            4
+        } else {
+            3
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+        .parse()
+        .map(Some)
+        .map_err(|error| format!("invalid host key entry: {error}"))
+}
+
+fn matches(patterns: &HostPatterns, identity: &str) -> bool {
+    match patterns {
+        HostPatterns::HashedName { salt, hash } => {
+            // HMAC-SHA1 is the OpenSSH known_hosts format, independent of SSH signatures.
+            let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, salt);
+            ring::hmac::verify(&key, identity.as_bytes(), hash).is_ok()
+        }
+        HostPatterns::Patterns(patterns) => {
+            let mut positive = false;
+            for pattern in patterns {
+                if let Some(negative) = pattern.strip_prefix('!') {
+                    if wildcard(negative.as_bytes(), identity.as_bytes()) {
+                        return false;
+                    }
+                } else {
+                    positive |= wildcard(pattern.as_bytes(), identity.as_bytes());
+                }
+            }
+            positive
+        }
+    }
+}
+
+// In OpenSSH's host patterns only '*' and '?' are special.
+pub(super) fn wildcard(mut pattern: &[u8], mut host: &[u8]) -> bool {
+    let mut retry = None;
+    while let Some((&next, rest)) = host.split_first() {
+        match pattern.split_first() {
+            Some((b'*', tail)) => {
+                retry = Some((tail, host));
+                pattern = tail;
+            }
+            Some((&literal, tail)) if literal == b'?' || literal.eq_ignore_ascii_case(&next) => {
+                pattern = tail;
+                host = rest;
+            }
+            _ => {
+                let Some((tail, remaining)) = retry else {
+                    return false;
+                };
+                let Some((_, rest)) = remaining.split_first() else {
+                    return false;
+                };
+                retry = Some((tail, rest));
+                pattern = tail;
+                host = rest;
+            }
+        }
+    }
+    pattern.iter().all(|byte| *byte == b'*')
+}
+
+pub(super) fn refusal(verdict: Verdict, identity: &str) -> io::Error {
+    let reason = match verdict {
+        Verdict::Changed => {
+            "SSH host key changed. Verify the replacement with the server administrator"
+        }
+        Verdict::Revoked => "SSH host key is revoked",
+        Verdict::CertificateAuthority => "SSH host certificate trust is unsupported",
+        _ => "SSH host key could not be verified",
+    };
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("{reason} ({identity})"),
+    )
+}
+
+pub(crate) enum Verified {
+    Known(Box<super::Session>),
+    FirstUse(PublicKey),
+}
+
+pub(crate) async fn negotiate(
+    direct: &super::config::Direct,
+    via: Option<&super::Session>,
+) -> io::Result<Verified> {
+    let name = &direct.trust_name;
+    let lookup = name.clone();
+    let files = direct.files.clone();
+    let records = tokio::task::spawn_blocking(move || files.load(&lookup))
+        .await
+        .map_err(io::Error::other)??;
+    let observation = std::sync::Arc::new(std::sync::OnceLock::new());
+    let check = super::PinnedHost::Known(records, observation.clone());
+    match super::Session::negotiate(
+        &direct.endpoint.host,
+        direct.endpoint.port,
+        check,
+        &direct.preferred,
+        via,
+    )
+    .await
+    {
+        Ok(session) => Ok(Verified::Known(Box::new(session))),
+        Err(error) => match observation.get() {
+            Some(super::HostObservation::FirstUse(key)) => Ok(Verified::FirstUse(key.clone())),
+            Some(super::HostObservation::Refused(verdict)) => Err(refusal(*verdict, name)),
+            _ => Err(error),
+        },
+    }
+}
+
+pub(crate) async fn confirmed(
+    direct: &super::config::Direct,
+    key: PublicKey,
+    remember: bool,
+    via: Option<&super::Session>,
+) -> io::Result<super::Session> {
+    let files = direct.files.clone();
+    let expected = key.clone();
+    let name = direct.trust_name.clone();
+    tokio::task::spawn_blocking(move || files.confirm(&name, &expected, remember))
+        .await
+        .map_err(io::Error::other)??;
+    // Reconnect using the exact key displayed to the user.
+    super::Session::negotiate(
+        &direct.endpoint.host,
+        direct.endpoint.port,
+        super::PinnedHost::Pinned(key),
+        &direct.preferred,
+        via,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests;

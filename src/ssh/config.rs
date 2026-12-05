@@ -1,0 +1,333 @@
+//! Resolve SSH connections from OpenSSH client configuration.
+mod algorithms;
+mod draft;
+pub(crate) use draft::Draft;
+mod read;
+mod route;
+pub(crate) use route::Route;
+
+use super::{
+    dialog::{Auth, Method},
+    endpoint::Endpoint,
+    key_picker, trust,
+};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone)]
+pub(crate) struct Direct {
+    pub endpoint: Endpoint,
+    pub jump: bool,
+    pub trust_name: String,
+    pub files: trust::Files,
+    pub require_known: bool,
+    pub identities: Option<Vec<PathBuf>>,
+    pub agent: bool,
+    pub identities_only: bool,
+    pub auth_policy: AuthPolicy,
+    pub preferred: russh::Preferred,
+}
+
+impl Direct {
+    pub(crate) fn description(&self) -> String {
+        if self.jump {
+            format!("Jump host {}", self.endpoint)
+        } else {
+            self.endpoint.to_string()
+        }
+    }
+
+    pub(crate) fn identity_files(&self) -> &[PathBuf] {
+        self.identities.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) fn compatible(&self, other: &Self) -> bool {
+        (
+            &self.endpoint,
+            &self.trust_name,
+            &self.files,
+            self.require_known,
+            &self.identities,
+            self.agent,
+            self.identities_only,
+            &self.auth_policy,
+        ) == (
+            &other.endpoint,
+            &other.trust_name,
+            &other.files,
+            other.require_known,
+            &other.identities,
+            other.agent,
+            other.identities_only,
+            &other.auth_policy,
+        ) && transport(&self.preferred) == transport(&other.preferred)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AuthPolicy(pub Vec<Method>);
+
+impl Default for AuthPolicy {
+    fn default() -> Self {
+        Self(vec![Method::Key, Method::Interactive, Method::Password])
+    }
+}
+
+impl AuthPolicy {
+    pub fn permits(&self, method: Method) -> bool {
+        match method {
+            Method::Automatic => !self.0.is_empty(),
+            Method::Agent => self.0.contains(&Method::Key),
+            method => self.0.contains(&method),
+        }
+    }
+}
+
+fn transport(preferred: &russh::Preferred) -> impl Eq + use<'_> {
+    (
+        &preferred.kex,
+        &preferred.key,
+        &preferred.host_key_certificates,
+        &preferred.cipher,
+        &preferred.mac,
+        &preferred.compression,
+    )
+}
+
+pub(crate) struct Config {
+    home: PathBuf,
+    system: Option<PathBuf>,
+    local_user: String,
+}
+
+impl Config {
+    pub(crate) fn local(home: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        let local_user = nix::unistd::User::from_uid(nix::unistd::getuid())?
+            .ok_or_else(|| invalid("Could not determine the local SSH user"))?
+            .name;
+        #[cfg(windows)]
+        let local_user = std::env::var("USERNAME").map_err(io::Error::other)?;
+        Ok(Self {
+            home: home.into(),
+            system: trust::system_directory(),
+            local_user,
+        })
+    }
+
+    fn read(&self, host: Option<&str>) -> io::Result<read::Reader<'_>> {
+        self.read_with(host, false)
+    }
+
+    fn read_with(&self, host: Option<&str>, draft: bool) -> io::Result<read::Reader<'_>> {
+        self.read_routed(host, draft, false)
+    }
+
+    fn read_routed(
+        &self,
+        host: Option<&str>,
+        draft: bool,
+        routed: bool,
+    ) -> io::Result<read::Reader<'_>> {
+        let mut reader = read::Reader::new(&self.home, host);
+        reader.draft = draft;
+        if routed {
+            reader.options.route("proxyjump", "none")?;
+        }
+        let user = self.home.join(".ssh");
+        reader.file(&user.join("config"), &user)?;
+        if let Some(system) = &self.system {
+            reader.file(&system.join("ssh_config"), system)?;
+        }
+        Ok(reader)
+    }
+
+    pub(crate) fn aliases(&self) -> io::Result<Vec<String>> {
+        Ok(self.read(None)?.aliases.into_iter().collect())
+    }
+
+    fn endpoint(&self, alias: &str, opts: &read::Options) -> io::Result<Endpoint> {
+        self.endpoint_with(alias, opts, None, None)
+    }
+
+    fn endpoint_with(
+        &self,
+        alias: &str,
+        opts: &read::Options,
+        user: Option<&str>,
+        port: Option<&str>,
+    ) -> io::Result<Endpoint> {
+        let host = expand(
+            opts.value("hostname").unwrap_or(alias),
+            |token| match token {
+                '%' => Some("%"),
+                'h' => Some(alias),
+                _ => None,
+            },
+        )?;
+        if host.contains('@') {
+            return Err(invalid("HostName must contain only a host address"));
+        }
+        let host = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        let user = user
+            .or_else(|| opts.value("user"))
+            .unwrap_or(&self.local_user);
+        let port = port.or_else(|| opts.value("port")).unwrap_or("22");
+        Endpoint::parse(&format!("{user}@{host}:{port}"))
+            .ok_or_else(|| invalid("Invalid HostName, User or Port in SSH config"))
+    }
+
+    fn connection(
+        &self,
+        alias: &str,
+        endpoint: Endpoint,
+        opts: read::Options,
+    ) -> io::Result<Direct> {
+        let trust_name = trust_name(&endpoint, opts.value("hostkeyalias"))?;
+        let paths =
+            |key, defaults| self.paths(opts.values(key), defaults, alias, &endpoint, &trust_name);
+        let (user, global) = trust::file_defaults(&self.home, self.system.as_deref());
+        let files = trust::Files::new(
+            paths("userknownhostsfile", user)?,
+            paths("globalknownhostsfile", global)?,
+            opts.value("hashknownhosts") == Some("yes"),
+        );
+        let identities = paths("identityfile", default_identities(&self.home))?;
+        if identities.len() > 16 {
+            return Err(invalid("SSH config exceeds 16 identity files"));
+        }
+        Ok(Direct {
+            endpoint,
+            jump: false,
+            trust_name,
+            identities: Some(identities),
+            agent: opts.value("identityagent") != Some("none"),
+            identities_only: opts.value("identitiesonly") == Some("yes"),
+            auth_policy: opts.auth_policy(),
+            preferred: algorithms::preferences(&opts)?,
+            files,
+            require_known: opts.value("stricthostkeychecking") == Some("yes"),
+        })
+    }
+
+    fn paths(
+        &self,
+        values: Option<&[String]>,
+        defaults: Vec<PathBuf>,
+        alias: &str,
+        endpoint: &Endpoint,
+        trust: &str,
+    ) -> io::Result<Vec<PathBuf>> {
+        let Some(values) = values else {
+            return Ok(defaults);
+        };
+        if values == ["none"] {
+            return Ok(Vec::new());
+        }
+        if values.iter().any(|value| value == "none") {
+            return Err(invalid("SSH file list must contain only 'none' or paths"));
+        }
+        values
+            .iter()
+            .map(|path| self.path(path, alias, endpoint, trust))
+            .collect()
+    }
+
+    fn path(
+        &self,
+        value: &str,
+        alias: &str,
+        endpoint: &Endpoint,
+        trust: &str,
+    ) -> io::Result<PathBuf> {
+        if value.contains("${") || value.starts_with('~') && !value.starts_with("~/") {
+            return Err(invalid("Unsupported SSH filename expansion"));
+        }
+        let port = endpoint.port.to_string();
+        let value = expand(value, |token| {
+            self.filename_token(token, alias, endpoint, trust, &port)
+        })?;
+        let path = key_picker::expand(Path::new(&value), &self.home);
+        if path.as_os_str().is_empty() {
+            return Err(invalid("Empty SSH filename"));
+        }
+        Ok(self.home.join(path))
+    }
+
+    fn filename_token<'a>(
+        &'a self,
+        token: char,
+        alias: &'a str,
+        endpoint: &'a Endpoint,
+        trust: &'a str,
+        port: &'a str,
+    ) -> Option<&'a str> {
+        match token {
+            '%' => Some("%"),
+            'h' => Some(&endpoint.host),
+            'n' => Some(alias),
+            'p' => Some(port),
+            'r' => Some(&endpoint.user),
+            'u' => Some(&self.local_user),
+            'd' => self.home.to_str(),
+            'k' => Some(trust),
+            _ => None,
+        }
+    }
+}
+
+fn trust_name(endpoint: &Endpoint, alias: Option<&str>) -> io::Result<String> {
+    let Some(alias) = alias else {
+        return Ok(trust::identity(&endpoint.host, endpoint.port));
+    };
+    if alias.is_empty()
+        || alias.contains(['*', '?', '!', ',', '|', '#', '%', '@'])
+        || alias
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(invalid("Invalid HostKeyAlias in SSH config"));
+    }
+    Ok(alias.into())
+}
+
+fn expand<'a>(input: &str, token: impl Fn(char) -> Option<&'a str>) -> io::Result<String> {
+    let mut result = String::new();
+    let mut input = input.chars();
+    while let Some(ch) = input.next() {
+        if ch == '%' {
+            result.push_str(
+                input
+                    .next()
+                    .and_then(&token)
+                    .ok_or_else(|| invalid("Unsupported SSH expansion token"))?,
+            );
+        } else {
+            result.push(ch);
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn alias_name(s: &str) -> bool {
+    !s.contains(':') && !s.contains('@') && Endpoint::parse(&format!("user@{s}")).is_some()
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) fn default_identities(home: &Path) -> Vec<PathBuf> {
+    ["id_rsa", "id_ecdsa", "id_ed25519"]
+        .map(|name| home.join(".ssh").join(name))
+        .into()
+}

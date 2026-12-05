@@ -86,6 +86,9 @@ pub(crate) fn cursor(app: &crate::app::App, g: &super::Geometry) -> Option<Curso
 }
 
 fn owner_cursor(app: &crate::app::App, g: &super::Geometry) -> Option<Cursor> {
+    if let Some(layout) = &g.ssh {
+        return super::ssh::cursor(layout);
+    }
     if g.operation_layout.is_some() {
         return super::operations::cursor(g);
     }

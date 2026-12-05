@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+bench=$(cd -- "$(dirname -- "$0")" && pwd)
+repo=$(cd -- "$bench/../.." && pwd)
+fixtures=$repo/tests/fixtures/ssh
+for tool in cargo docker git ssh-keygen /usr/bin/time; do
+    command -v "$tool" >/dev/null || { printf 'Missing %s\n' "$tool" >&2; exit 1; }
+done
+docker info >/dev/null
+
+mkdir -p "$bench/.runs"
+work=$(mktemp -d "$bench/.runs/run.XXXXXXXX")
+fixture=$work/fixture
+container=
+cleanup() {
+    local status=$?
+    if [[ -n $container ]]; then
+        docker stop "$container" >/dev/null || status=1
+    fi
+    rm -f -- "$fixture/host" "$fixture/password" "$fixture/client" || status=1
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf 'Benchmark output: %s\n' "$work"
+git -C "$repo" rev-parse HEAD >"$work/revision"
+git -C "$repo" status --short >"$work/worktree-status"
+
+mkdir -p "$work/source"
+cp -- "$repo/Cargo.toml" "$repo/Cargo.lock" "$work/source/"
+cp -R -- "$repo/src" "$work/source/"
+cp -- "$bench/driver.rs" "$work/source/src/ignore_benchmark.rs"
+printf '\n#[doc(hidden)]\npub mod ignore_benchmark;\n' >>"$work/source/src/lib.rs"
+mkdir -p "$work/source/src/bin"
+printf 'fn main() { terminal_file_manager::ignore_benchmark::run(); }\n' \
+    >"$work/source/src/bin/ignore-bench.rs"
+# Expose the matcher only inside the copied source so the driver can time it.
+sed 's/pub(super) fn matched/pub(crate) fn matched/' \
+    "$work/source/src/fs/rules/patterns.rs" >"$work/patterns.rs"
+mv "$work/patterns.rs" "$work/source/src/fs/rules/patterns.rs"
+export CARGO_TARGET_DIR="$repo/target"
+cargo build --manifest-path "$work/source/Cargo.toml" --release --locked --bin ignore-bench
+binary=$CARGO_TARGET_DIR/release/ignore-bench
+
+bash "$bench/generate.sh" "$work/datasets" >"$work/cases.csv"
+mkdir -m 700 "$fixture"
+(
+    umask 077
+    ssh-keygen -q -t ed25519 -N '' -f "$fixture/host"
+    ssh-keygen -q -t ed25519 -N '' -f "$fixture/client"
+    mv "$fixture/client.pub" "$fixture/authorized_keys"
+    rm -- "$fixture/client"
+    od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$fixture/password"
+)
+cat >"$fixture/layout.sh" <<'LAYOUT'
+#!/bin/sh
+set -eu
+mkdir -p "$1/.config/git"
+cp /bench/256-16-1/global-ignore "$1/.config/git/ignore"
+LAYOUT
+
+base=$(awk -F, '$1 == "debian" {print $2}' "$fixtures/images.csv")
+image=$(docker build --quiet --build-arg "BASE=$base" --build-arg SERVER=debian "$fixtures")
+container=$(docker run --detach --rm --publish 127.0.0.1::2022 \
+    --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
+    --mount "type=bind,src=$work/datasets,dst=/bench,readonly" \
+    "$image" /bin/sh /usr/local/lib/tfm-ssh/openssh.sh)
+port=$(docker port "$container" 2022 | awk -F: '{print $NF}')
+for ((attempt = 0; attempt < 100; attempt++)); do
+    docker logs "$container" >"$work/server.log" 2>&1
+    if grep -q 'Server listening' "$work/server.log"; then
+        break
+    fi
+    sleep 0.1
+done
+grep -q 'Server listening' "$work/server.log"
+
+measure() {
+    /usr/bin/time -f 'peak_kib,%M' "$binary" "$@" 2>&1 | sed "s/^/$count,$rules,$depth,/"
+}
+while IFS=, read -r count rules depth leaf; do
+    root=$work/datasets/${leaf%%/*}
+    for ((rep = 0; rep < 7; rep++)); do
+        measure match "$root" "$work/datasets/$leaf"
+    done
+    measure native "$root" "$work/datasets/$leaf"
+    measure sftp "/bench/$leaf" "$port" "$fixture"
+done <"$work/cases.csv" | tee "$work/results.csv"

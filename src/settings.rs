@@ -38,6 +38,7 @@ pub struct Settings {
     pub clipboard: crate::path_copy::Preferences,
     pub path_hover: Option<String>,
     pub inactive_pane_border: Option<String>,
+    pub ssh_pane_border: Option<String>,
     pub toast_placement: crate::notifications::Placement,
     pub toast_expiry_seconds: u16,
     pub sidebar: bool,
@@ -73,6 +74,7 @@ impl Default for Settings {
             clipboard: Default::default(),
             path_hover: None,
             inactive_pane_border: None,
+            ssh_pane_border: None,
             toast_placement: Default::default(),
             toast_expiry_seconds: 5,
             sidebar: false,
@@ -193,6 +195,7 @@ impl Settings {
         for (name, value) in [
             ("path_hover", &self.path_hover),
             ("inactive_pane_border", &self.inactive_pane_border),
+            ("ssh_pane_border", &self.ssh_pane_border),
         ] {
             if let Some(hex) = value {
                 theme.resolve(hex).map_err(|e| format!("{name}: {e}"))?;
@@ -303,7 +306,7 @@ impl Store {
     }
 }
 
-fn config_text(path: &Path) -> io::Result<Option<String>> {
+pub(crate) fn config_text(path: &Path) -> io::Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),

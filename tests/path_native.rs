@@ -71,7 +71,13 @@ fn symlink_ancestors_navigate_lexically_and_failed_navigation_preserves_history(
     let control = g
         .path_controls
         .iter()
-        .find(|c| c.target.as_deref() == Some(alias.as_path()))
+        .find(|c| {
+            c.target
+                .as_ref()
+                .and_then(terminal_file_manager::app::NavigationTarget::native_path)
+                .map(std::path::PathBuf::as_path)
+                == Some(alias.as_path())
+        })
         .unwrap();
     let request = c
         .handle(
@@ -85,10 +91,10 @@ fn symlink_ancestors_navigate_lexically_and_failed_navigation_preserves_history(
             Default::default(),
         )
         .remove(0);
-    assert_eq!(request.path, alias);
+    assert_eq!(*request.local_path(), alias);
     c.app
         .complete_listing(0, request.generation, Err("denied".into()));
-    assert_eq!(c.app.panes[0].path, path);
+    assert_eq!(*c.app.panes[0].local_path(), path);
     assert!(c.app.history(false).is_none());
 }
 

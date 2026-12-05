@@ -9,7 +9,7 @@ use ratatui::{
     style::{Color, Modifier},
 };
 use terminal_file_manager::{
-    app::App,
+    app::{App, NavigationTarget},
     color::{Role, Theme},
     input::{Bindings, Controller},
     navigation::PathPicker,
@@ -38,7 +38,7 @@ fn path() -> std::path::PathBuf {
 #[test]
 fn header_hit_regions_match_rendered_cells_and_avoid_dividers_after_resize() {
     let mut app = App::new(path());
-    app.panes[1].path = path().ancestors().last().unwrap().join("opposite");
+    app.panes[1].path = Some(path().ancestors().last().unwrap().join("opposite"));
     for dual in [false, true] {
         app.dual = dual;
         for maximized in [false, true] {
@@ -60,7 +60,15 @@ fn header_hit_regions_match_rendered_cells_and_avoid_dividers_after_resize() {
                             .collect::<String>();
                         assert_eq!(rendered.replace(' ', ""), control.text.replace(' ', ""));
                         if let Some(target) = &control.target {
-                            assert!(control.source.ancestors().any(|p| p == target));
+                            assert!(
+                                control
+                                    .source
+                                    .native_path()
+                                    .unwrap()
+                                    .ancestors()
+                                    .any(|p| Some(p)
+                                        == target.native_path().map(std::path::PathBuf::as_path))
+                            );
                         } else {
                             assert_eq!(control.text, "…");
                             assert_eq!(control.area.width, 1);
@@ -153,7 +161,7 @@ fn picker_wraps_complete_path_with_matching_mouse_targets_within_modal_bounds() 
     let mut app = App::new(path());
     app.path_picker = Some(PathPicker {
         pane: 0,
-        path: path(),
+        path: NavigationTarget::Native(path()),
         selected: 0,
         scroll: 0,
     });
@@ -182,12 +190,14 @@ fn picker_wraps_complete_path_with_matching_mouse_targets_within_modal_bounds() 
                     )) {
                         shown.push_str(&control.text);
                     }
-                    assert!(
-                        control
-                            .source
-                            .ancestors()
-                            .any(|p| Some(p) == control.target.as_deref())
-                    );
+                    assert!(control.source.native_path().unwrap().ancestors().any(|p| {
+                        Some(p)
+                            == control
+                                .target
+                                .as_ref()
+                                .and_then(NavigationTarget::native_path)
+                                .map(std::path::PathBuf::as_path)
+                    }));
                 }
                 if scroll >= layout.limit {
                     break;
@@ -217,7 +227,7 @@ fn picker_normal_segments_match_the_header_breadcrumb_foreground() {
         );
         app.path_picker = Some(PathPicker {
             pane: 0,
-            path: path(),
+            path: NavigationTarget::Native(path()),
             selected: 0,
             scroll: 0,
         });
@@ -287,7 +297,7 @@ fn keyboard_selection_reveals_offscreen_segments_and_tiny_picker_cannot_navigate
     let mut app = App::new(path());
     app.path_picker = Some(PathPicker {
         pane: 0,
-        path: path(),
+        path: NavigationTarget::Native(path()),
         selected: 0,
         scroll: 0,
     });

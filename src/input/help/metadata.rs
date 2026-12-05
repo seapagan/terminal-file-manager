@@ -64,6 +64,7 @@ define_commands! {
     (Action::Home, HelpSection::Navigation, "First row (.. when available)"),
     (Action::End, HelpSection::Navigation, "Last entry"),
     (Action::FullPath, HelpSection::Navigation, "Choose a parent directory from the full path"),
+    (Action::ConnectSsh, HelpSection::Navigation, "Connect or disconnect SSH in the active pane"),
     (
         Action::Path,
         HelpSection::Navigation,

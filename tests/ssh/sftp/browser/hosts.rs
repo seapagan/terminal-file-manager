@@ -1,0 +1,243 @@
+use super::*;
+
+#[test]
+fn edits_and_promotes_a_manual_host_without_leaving_duplicate_history() {
+    let home = Home::new(2222);
+    fs::create_dir_all(home.history().parent().unwrap()).unwrap();
+    let original = "user@original:2222";
+    fs::write(home.history(), format!("{original}\n")).unwrap();
+    let edit = format!("\x1b[F{}user@edited:2223\r", "\x7f".repeat(original.len()));
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("user@original:2222", "\x1b[15~"),
+        ("Manage SSH host", &edit),
+        ("user@edited:2223 · Manual", "\x1b"),
+        ("Authentication", "\x1b"),
+        ("local-marker", "q"),
+    ]);
+    assert_eq!(
+        fs::read_to_string(home.history()).unwrap(),
+        "user@edited:2223\n"
+    );
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("user@edited:2223", "\x1bOS"),
+        ("Manage SSH host", "office\r"),
+        ("office · user@edited:2223", "\x1b"),
+        ("Authentication", "\x1b"),
+        ("local-marker", "q"),
+    ]);
+    assert_eq!(fs::read_to_string(home.history()).unwrap(), "tfm\toffice\n");
+    let definitions = home.history().with_file_name("ssh-hosts.toml");
+    assert!(
+        fs::read_to_string(definitions)
+            .unwrap()
+            .contains("user@edited:2223")
+    );
+}
+
+#[test]
+fn duplicates_manual_and_saved_hosts_without_replacing_the_source() {
+    let home = Home::new(2222);
+    fs::create_dir_all(home.history().parent().unwrap()).unwrap();
+    let history = "user@only-manual:2222\n";
+    fs::write(home.history(), history).unwrap();
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("user@only-manual:2222 · Manual", "\x1b[17~"),
+        ("Manage SSH host", "separate\r"),
+        ("separate · user@only-manual:2222", "separate\x1b[17~"),
+        ("Manage SSH host", "\r"),
+        ("separate copy · user@only-manual:2222", "\x1b"),
+        ("Authentication", "\x1b"),
+        ("local-marker", "q"),
+    ]);
+    let definitions = home.history().with_file_name("ssh-hosts.toml");
+    let saved = fs::read_to_string(definitions).unwrap();
+    assert!(saved.contains("name = \"separate\""));
+    assert!(saved.contains("name = \"separate copy\""));
+    assert_eq!(saved.matches("user@only-manual:2222").count(), 2);
+    assert_eq!(fs::read_to_string(home.history()).unwrap(), history);
+}
+
+#[test]
+fn removes_recent_alias_independently_and_copies_it_with_an_omissions_notice() {
+    let home = Home::new(2222);
+    let config = home.root.path().join(".ssh/config");
+    let alias = "Host laboratory\nHostName actual.example\nUser remote\nProxyJump gateway\n";
+    fs::write(&config, alias).unwrap();
+    fs::create_dir_all(home.history().parent().unwrap()).unwrap();
+    fs::write(home.history(), "openssh\tlaboratory\n").unwrap();
+    let output = home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("laboratory · OpenSSH", "\x1b[19~"),
+        ("Remove SSH host", "\x1b[D\r"),
+        ("OpenSSH configuration", "laboratory\x1b[17~"),
+        ("Omitted OpenSSH settings", "\r"),
+        ("laboratory copy · remote@actual.example:22", "\x1b"),
+        ("Authentication", "\x1b"),
+        ("local-marker", "q"),
+    ]);
+    assert!(output.contains("proxyjump"));
+    assert_eq!(fs::read_to_string(&config).unwrap(), alias);
+    assert!(
+        fs::read_to_string(home.history())
+            .unwrap()
+            .trim()
+            .is_empty()
+    );
+    let definitions = home.history().with_file_name("ssh-hosts.toml");
+    assert!(
+        fs::read_to_string(definitions)
+            .unwrap()
+            .contains("remote@actual.example:22")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn openssh_alias_uses_an_included_identity_and_its_own_known_hosts() {
+    let (events, _received) = mpsc::unbounded_channel();
+    let fixture = || Subsystem {
+        events: Some(events.clone()),
+        ..Subsystem::default()
+    };
+    let peer = Peer::start_sequence([Subsystem::default(), fixture(), fixture()]).await;
+    let home = Home::new(peer.port);
+    let ssh = home.root.path().join(".ssh");
+    fs::write(ssh.join("config"), "Include direct.conf\n").unwrap();
+    fs::write(ssh.join("direct.conf"), format!(
+        "Host lab\nHostName 127.0.0.1\nPort {}\nUser {USER}\nIdentityFile ~/.ssh/fixture-identity\nIdentitiesOnly yes\nIdentityAgent none\nHostKeyAlias lab-key\nUserKnownHostsFile ~/.ssh/lab-hosts\nGlobalKnownHostsFile none\nHashKnownHosts no\n",
+        peer.port
+    )).unwrap();
+    let steps = [("local-marker", "\x1bs"), ("Authentication", "lab\r")];
+    let mut first = steps.to_vec();
+    first.extend([("Verify SSH host", "\x1b[D\r"), ("SSH read-only", "q")]);
+    let output = home.run(&first);
+    assert!(output.contains("lab-key"));
+    let remembered = fs::read_to_string(ssh.join("lab-hosts")).unwrap();
+    assert!(remembered.trim().starts_with("lab-key ssh-ed25519 "));
+    assert!(!home.known_hosts().exists());
+    assert_eq!(
+        fs::read_to_string(home.history()).unwrap(),
+        "openssh\tlab\n"
+    );
+    let again = [
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("lab · OpenSSH", "lb\r"),
+        ("Authentication", "\r"),
+        ("SSH read-only", "q"),
+    ];
+    assert!(!home.run(&again).contains("Verify SSH host"));
+    peer.server_finished().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn openssh_transport_preferences_apply_during_host_trust_and_authentication() {
+    let (events, mut received) = mpsc::unbounded_channel();
+    let preferred = russh::Preferred {
+        kex: (&[
+            russh::kex::ECDH_SHA2_NISTP256,
+            russh::kex::EXTENSION_SUPPORT_AS_SERVER,
+            russh::kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+        ][..])
+            .into(),
+        cipher: (&[russh::cipher::AES_128_CTR][..]).into(),
+        mac: (&[russh::mac::HMAC_SHA256][..]).into(),
+        ..russh::Preferred::DEFAULT
+    };
+    let listing = Subsystem {
+        events: Some(events),
+        ..Subsystem::default()
+    };
+    let peer = Peer::start_with_preferences([Subsystem::default(), listing], preferred).await;
+    let home = Home::new(peer.port);
+    // Keep this transport test to the listing channel. A Git ignore lookup can open
+    // another channel just as the terminal driver quits.
+    let config = home.root.path().join("config/tfm");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config.toml"), "ignore = \"off\"\n").unwrap();
+    fs::write(home.root.path().join(".ssh/config"), format!(
+        "Host lab\nHostName 127.0.0.1\nPort {}\nUser {USER}\nIdentityFile ~/.ssh/fixture-identity\nIdentityAgent none\nKexAlgorithms ^ecdh-sha2-nistp256\nCiphers aes128-ctr\nMACs hmac-sha2-256\n",
+        peer.port
+    )).unwrap();
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "lab\r"),
+        ("Verify SSH host", "\x1b[D\x1b[D\r"),
+        ("SSH read-only", "q"),
+    ]);
+    expect_event(&mut received, Event::HandleClosed).await;
+    expect_event(&mut received, Event::SubsystemEnded).await;
+    peer.server_finished().await.unwrap();
+}
+
+#[cfg(unix)]
+pub(crate) async fn restricted_agent_uses_only_the_configured_public_key() {
+    let (peer, [allowed, encrypted]) = restricted_agent_peer().await;
+    let home = super::pooling::listing_home(&peer);
+    let ssh = home.root.path().join(".ssh");
+    for (name, seed) in [("other.pub", 3), ("allowed.pub", 2)] {
+        fs::write(
+            ssh.join(name),
+            fixture_key(seed).public_key().to_openssh().unwrap(),
+        )
+        .unwrap();
+    }
+    crate::encrypted_fixture_key("fixture-key-passphrase")
+        .write_openssh_file(ssh.join("encrypted"), LineEnding::LF)
+        .unwrap();
+    let address = format!(
+        "HostName 127.0.0.1\nPort {}\nUser {USER}\nIdentitiesOnly yes",
+        peer.port
+    );
+    fs::write(ssh.join("config"), format!(
+        "Host excluded\n{address}\nIdentityFile ~/.ssh/other.pub\nHost allowed\n{address}\nIdentityFile ~/.ssh/allowed\nHost encrypted\n{address}\nIdentityFile ~/.ssh/encrypted\n",
+    )).unwrap();
+    let agent = |alias: &str| format!("{alias}\t\x1b[C\x1b[C\x1b[C\r");
+    let excluded = agent("excluded");
+    let enter = [
+        ("local-marker", "\x1bs"),
+        ("Authentication", excluded.as_str()),
+    ];
+    let mut rejected = enter.to_vec();
+    rejected.extend([
+        ("SSH server rejected the credentials", "\x1b"),
+        ("local-marker", "q"),
+    ]);
+    let transcript = home.run(&rejected);
+    assert!(!transcript.contains("SSH read-only"));
+    for (endpoint, mut received) in [("allowed", allowed), ("encrypted", encrypted)] {
+        let endpoint = agent(endpoint);
+        home.run(&[
+            ("local-marker", "\x1bs"),
+            ("Authentication", &endpoint),
+            ("SSH read-only", "\t\x1bs"),
+            ("Authentication", &endpoint),
+            ("SSH read-only", "q"),
+        ]);
+        for _ in 0..2 {
+            expect_event(&mut received, Event::HandleClosed).await;
+            expect_event(&mut received, Event::SubsystemEnded).await;
+        }
+    }
+    peer.server_finished().await.unwrap();
+}
+
+#[cfg(unix)]
+async fn restricted_agent_peer() -> (Peer, [mpsc::UnboundedReceiver<Event>; 2]) {
+    // A background SFTP channel can close after a listing on the same connection.
+    let (allowed, allowed_events) = mpsc::unbounded_channel();
+    let (encrypted, encrypted_events) = mpsc::unbounded_channel();
+    let accepts = |events| Subsystem {
+        events: Some(events),
+        ..Subsystem::default()
+    };
+    let peer =
+        Peer::start_sequence([Subsystem::default(), accepts(allowed), accepts(encrypted)]).await;
+    (peer, [allowed_events, encrypted_events])
+}

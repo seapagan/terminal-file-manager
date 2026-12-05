@@ -4,6 +4,7 @@ use crate::{
     app::{App, IgnoreMode, Pane},
     color::{Role, Theme},
     fs::{Entry, EntryKind},
+    input::Action,
 };
 pub(super) use focus::surfaces as mute_browser_surfaces;
 use ratatui::{
@@ -11,7 +12,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, Borders, Cell, Paragraph, Row, Table},
+    widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table},
 };
 
 pub(super) fn render(
@@ -24,26 +25,9 @@ pub(super) fn render(
 ) {
     let pane = &app.panes[id];
     let area = geometry.panes[id].expect("visible pane");
-    let block = Block::default()
-        .style(theme.style(if id == app.active {
-            Role::ActivePane
-        } else {
-            Role::Normal
-        }))
-        .borders(Borders::ALL)
-        .border_style(theme.style(if id == app.active {
-            Role::Header
-        } else {
-            Role::InactivePaneBorder
-        }));
+    let block = pane_block(app, pane, id == app.active, theme, area.width);
     let inner = block.inner(area);
-    let title = super::path_title::title(
-        &pane.path,
-        id,
-        id == app.active,
-        pane.pending.is_some(),
-        inner.width,
-    );
+    let title = super::path_title::title(pane, id == app.active, inner.width);
     frame.render_widget(block.title(title), area);
     super::path_navigation::render(frame, app, theme, &geometry.path_controls, id);
     let summary = super::summary::lines(
@@ -60,6 +44,60 @@ pub(super) fn render(
     render_summary(frame, summary, inner);
     render_status(frame, pane, inner, theme);
     focus::dim(frame, pane, area, rows_area, theme, preserve);
+}
+
+pub(super) fn border_role(pane: &Pane, active: bool) -> Role {
+    match (active, pane.is_remote()) {
+        (true, true) => Role::SshPaneBorder,
+        (true, false) => Role::Header,
+        (false, _) => Role::InactivePaneBorder,
+    }
+}
+
+fn pane_block(app: &App, pane: &Pane, active: bool, theme: &Theme, width: u16) -> Block<'static> {
+    let border = theme.style(border_role(pane, active));
+    let block = Block::default()
+        .style(theme.style(if active {
+            Role::ActivePane
+        } else {
+            Role::Normal
+        }))
+        .borders(Borders::ALL)
+        .border_style(border);
+    if pane.is_remote() {
+        let key = app.shortcut(Action::ConnectSsh, "Alt+s");
+        block
+            .border_type(BorderType::Double)
+            .title_bottom(Line::styled(
+                ssh_footer(pane.ssh_endpoint(), key, width.saturating_sub(2)),
+                border,
+            ))
+    } else {
+        block
+    }
+}
+
+fn ssh_footer(
+    endpoint: Option<&crate::ssh::endpoint::Endpoint>,
+    shortcut: &str,
+    width: u16,
+) -> String {
+    let Some(endpoint) = endpoint else {
+        return super::modal::truncate(&format!(" SSH · {shortcut} Manage "), width);
+    };
+    let address = endpoint.address();
+    let full = format!(
+        " SSH · {}@{address} · {shortcut} Manage ",
+        clean(&endpoint.user)
+    );
+    if Line::raw(full.as_str()).width() <= usize::from(width) {
+        return full;
+    }
+    let short = format!(" SSH · {address} ");
+    if Line::raw(short.as_str()).width() <= usize::from(width) {
+        return short;
+    }
+    super::modal::truncate(&address, width)
 }
 
 fn render_summary(frame: &mut Frame, lines: Vec<Line<'static>>, inner: Rect) {
@@ -116,7 +154,7 @@ fn render_rows(
         }
         let i = pane.visible[row - usize::from(pane.has_parent())];
         let entry = &pane.entries[i];
-        let cursor = pane.cursor.as_ref() == Some(&entry.path);
+        let cursor = pane.entry_focused(entry);
         let focus = if cursor && active {
             Some(Role::Cursor)
         } else if cursor {
@@ -162,13 +200,15 @@ fn parent_row(pane: &Pane, width: u16, theme: &Theme, active: bool) -> Row<'stat
 fn render_empty(frame: &mut Frame, pane: &Pane, area: Rect) {
     let offset = 1 + u16::from(pane.has_parent());
     frame.render_widget(
-        Paragraph::new(if pane.pending.is_some() {
-            "Loading directory…"
-        } else if !pane.filter.is_empty() {
-            "No matches — FILTER active"
-        } else {
-            "No visible entries"
-        }),
+        Paragraph::new(
+            if pane.pending.is_some() || (pane.is_remote() && pane.listing) {
+                "Loading directory…"
+            } else if !pane.filter.is_empty() {
+                "No matches — FILTER active"
+            } else {
+                "No visible entries"
+            },
+        ),
         Rect::new(
             area.x,
             area.y.saturating_add(offset),
@@ -293,7 +333,7 @@ fn identity_cells(
             theme.name_style(entry)
         },
     );
-    let marked = pane.marks.contains_key(&entry.path);
+    let marked = pane.marked(entry);
     let marker = if marked { "[*]" } else { "   " };
     let name = super::measure::name(
         entry,
@@ -450,50 +490,4 @@ pub(super) fn timestamp(time: Option<std::time::SystemTime>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn type_indicators_keep_file_flags_separate_from_other_entry_kinds() {
-        for executable in [false, true] {
-            for broken in [false, true] {
-                for (kind, expected) in [
-                    (EntryKind::Directory, "d"),
-                    (EntryKind::File, if executable { "*" } else { "-" }),
-                    (EntryKind::Link, if broken { "!" } else { "@" }),
-                    (EntryKind::Junction, "j"),
-                    (EntryKind::ReparsePoint, "r"),
-                    (EntryKind::Socket, "s"),
-                    (EntryKind::Fifo, "p"),
-                    (EntryKind::Device, "D"),
-                    (EntryKind::Unknown, "?"),
-                ] {
-                    assert_eq!(type_indicator(kind, executable, broken), expected);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn timestamps_retain_precision_and_out_of_range_metadata_cannot_panic() {
-        use std::time::{Duration, UNIX_EPOCH};
-        // Windows SystemTime stores FILETIME ticks of 100 ns, before formatting.
-        let fractional = if cfg!(windows) { "100" } else { "123" };
-        assert_eq!(
-            timestamp(Some(UNIX_EPOCH + Duration::new(1, 123))),
-            format!("1970-01-01 00:00:01.000000{fractional}")
-        );
-        assert_eq!(
-            timestamp(Some(UNIX_EPOCH + Duration::new(1, 123_456_700))),
-            "1970-01-01 00:00:01.123456700"
-        );
-        assert_eq!(
-            timestamp(Some(UNIX_EPOCH - Duration::from_secs(1))),
-            "1969-12-31 23:59:59.000000000"
-        );
-        let extreme = UNIX_EPOCH
-            .checked_add(Duration::from_secs(253_402_300_800))
-            .unwrap();
-        assert_eq!(timestamp(Some(extreme)), "outside supported date range");
-    }
-}
+mod tests;

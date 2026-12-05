@@ -59,7 +59,12 @@ fn click(c: &mut Controller, area: Rect, bounds: Rect) {
 
 fn snapshot(c: &Controller) -> (usize, std::path::PathBuf, usize, usize) {
     let state = c.app.path_picker.as_ref().unwrap();
-    (state.pane, state.path.clone(), state.selected, state.scroll)
+    (
+        state.pane,
+        state.path.native_path().unwrap().clone(),
+        state.selected,
+        state.scroll,
+    )
 }
 
 fn draw(c: &Controller, bounds: Rect, theme: &Theme) -> (Buffer, ui::Geometry) {
@@ -267,7 +272,7 @@ fn resizing_help_reveals_the_parent_selection_and_returns_to_ancestor_navigation
         Default::default(),
     );
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].path, original.1.parent().unwrap());
+    assert_eq!(*requests[0].local_path(), original.1.parent().unwrap());
     assert!(c.app.path_picker.is_none());
 }
 

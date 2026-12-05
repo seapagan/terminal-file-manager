@@ -10,10 +10,20 @@ use std::{
 };
 const TIMEOUT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(20);
+const LEAVE_ALTERNATE_SCREEN: &[u8] = b"\x1b[?1049l";
 
 pub fn drive(command: CommandBuilder, steps: &[(&str, &str)], resize: bool) -> String {
+    drive_with_restoration(command, steps, resize, LEAVE_ALTERNATE_SCREEN)
+}
+
+pub fn drive_with_restoration(
+    command: CommandBuilder,
+    steps: &[(&str, &str)],
+    resize: bool,
+    restoration: &'static [u8],
+) -> String {
     let mut transcript = Vec::new();
-    let result = Session::open(command).and_then(|mut session| {
+    let result = Session::open_with_restoration(command, restoration).and_then(|mut session| {
         session.drive(steps, Instant::now() + TIMEOUT, &mut transcript, resize)
     });
     let text = String::from_utf8_lossy(&transcript).into_owned();
@@ -51,10 +61,18 @@ pub struct Session {
     _sender: mpsc::Sender<io::Result<Vec<u8>>>,
     exited: bool,
     cols: u16,
+    restoration: &'static [u8],
 }
 
 impl Session {
     pub fn open(command: CommandBuilder) -> io::Result<Self> {
+        Self::open_with_restoration(command, LEAVE_ALTERNATE_SCREEN)
+    }
+
+    pub fn open_with_restoration(
+        command: CommandBuilder,
+        restoration: &'static [u8],
+    ) -> io::Result<Self> {
         let cols = screen::INITIAL_COLUMNS;
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -81,6 +99,7 @@ impl Session {
             _sender: sender.clone(),
             exited: false,
             cols,
+            restoration,
         };
         session.reader = Some(thread::Builder::new().spawn(move || {
             read_output(reader, sender);
@@ -136,7 +155,7 @@ impl Session {
                 }
             }
         }
-        script.finish(steps, &status.unwrap(), transcript)
+        script.finish(steps, &status.unwrap(), transcript, self.restoration)
     }
     pub fn read_step(
         &mut self,
@@ -232,6 +251,7 @@ impl Script {
         steps: &[(&str, &str)],
         status: &portable_pty::ExitStatus,
         transcript: &[u8],
+        restoration: &[u8],
     ) -> io::Result<()> {
         if let Some((marker, _)) = steps.get(self.step) {
             return Err(io::Error::other(format!(
@@ -241,7 +261,7 @@ impl Script {
         if !status.success() {
             return Err(io::Error::other(format!("child exit status {status}")));
         }
-        if !contains(transcript, b"\x1b[?1049l") {
+        if !contains(transcript, restoration) {
             return Err(io::Error::other("alternate screen was not restored"));
         }
         Ok(())

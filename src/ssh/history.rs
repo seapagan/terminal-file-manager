@@ -1,0 +1,206 @@
+//! Recently used SSH connection references, newest first.
+use super::endpoint::Endpoint;
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+};
+
+const LIMIT: usize = 24;
+const MAX_BYTES: u64 = 128 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Recent {
+    Manual(Endpoint),
+    Managed(String),
+    OpenSsh(String),
+}
+
+impl Recent {
+    fn parse(line: &str) -> Option<Self> {
+        if let Some(name) = line.strip_prefix("tfm\t") {
+            crate::settings::validate_profile_name(name).ok()?;
+            Some(Self::Managed(name.into()))
+        } else if let Some(alias) = line.strip_prefix("openssh\t") {
+            super::config::alias_name(alias).then(|| Self::OpenSsh(alias.to_ascii_lowercase()))
+        } else {
+            Endpoint::parse(line).map(Self::Manual)
+        }
+    }
+
+    fn line(&self) -> String {
+        match self {
+            Self::Manual(endpoint) => endpoint.to_string(),
+            Self::Managed(name) => format!("tfm\t{name}"),
+            Self::OpenSsh(alias) => format!("openssh\t{alias}"),
+        }
+    }
+}
+
+pub(crate) enum Change {
+    Use(Recent),
+    Remove(Recent),
+    Replace {
+        original: Recent,
+        replacement: Recent,
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct History(Vec<Recent>);
+
+impl History {
+    pub(crate) fn entries(&self) -> &[Recent] {
+        &self.0
+    }
+
+    pub(crate) fn record(&mut self, recent: Recent) {
+        self.0.retain(|previous| previous != &recent);
+        self.0.insert(0, recent);
+        self.0.truncate(LIMIT);
+    }
+
+    fn apply(&mut self, change: Change) -> io::Result<()> {
+        match change {
+            Change::Use(recent) => self.record(recent),
+            Change::Remove(recent) => self.0.retain(|previous| previous != &recent),
+            Change::Replace {
+                original,
+                replacement,
+            } => {
+                if original == replacement {
+                    return Ok(());
+                }
+                if self.0.contains(&replacement) {
+                    return Err(io::Error::other("That endpoint is already in SSH history"));
+                }
+                if let Some(previous) = self.0.iter_mut().find(|previous| **previous == original) {
+                    *previous = replacement;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn load(path: &Path) -> io::Result<Self> {
+        crate::settings::regular_or_missing(path)?;
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(error),
+        };
+        let mut text = String::new();
+        file.take(MAX_BYTES + 1).read_to_string(&mut text)?;
+        if text.len() as u64 > MAX_BYTES {
+            return Err(io::Error::other("SSH history exceeds 128 KiB"));
+        }
+        let mut entries = Vec::new();
+        for recent in text.lines().filter_map(Recent::parse) {
+            if !entries.contains(&recent) {
+                entries.push(recent);
+            }
+            if entries.len() == LIMIT {
+                break;
+            }
+        }
+        Ok(Self(entries))
+    }
+
+    pub(crate) fn change(path: &Path, change: Change) -> io::Result<Self> {
+        let lock_path = path.with_extension("lock");
+        let parent = lock_path
+            .parent()
+            .ok_or_else(|| io::Error::other("history has no directory"))?;
+        fs::create_dir_all(parent)?;
+        crate::settings::regular_or_missing(&lock_path)?;
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)?;
+        with_lock(lock, || {
+            let mut history = Self::load(path)?;
+            history.apply(change)?;
+            let text = history
+                .0
+                .iter()
+                .map(Recent::line)
+                .collect::<Vec<_>>()
+                .join("\n");
+            crate::settings::atomic_write(path, &(text + "\n"))?;
+            Ok(history)
+        })
+    }
+}
+
+fn with_lock<T>(lock: fs::File, write: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    lock.try_lock().map_err(io::Error::other)?;
+    let result = write();
+    // A forked child can retain the descriptor until exec.
+    let released = lock.unlock();
+    result.and_then(|result| released.map(|()| result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn history_lock_releases_while_child_retains_descriptor() {
+        use std::process::{Command, Stdio};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("ssh-history.lock");
+        let lock = fs::File::create(&path).unwrap();
+        let inherited = lock.try_clone().unwrap();
+        let contender = fs::File::open(&path).unwrap();
+        let mut child = None;
+        let mut contention = false;
+        let result: io::Result<()> = with_lock(lock, || {
+            // Keep the child's inherited descriptor open until the parent closes stdin.
+            child = Some(
+                Command::new("/bin/cat")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::from(inherited))
+                    .spawn()?,
+            );
+            contention = matches!(contender.try_lock(), Err(fs::TryLockError::WouldBlock));
+            Err(io::Error::other("history write failed"))
+        });
+        let reacquired = contender.try_lock();
+        assert!(child.unwrap().wait().unwrap().success());
+        assert!(contention);
+        assert_eq!(result.unwrap_err().to_string(), "history write failed");
+        reacquired.unwrap();
+    }
+
+    #[test]
+    fn history_merges_normalizes_and_caps_without_credential_text() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("ssh-history");
+        fs::write(&file, "alice:password@host\nalice@HOST\nalice@host:22\n").unwrap();
+        for n in 0..LIMIT + 2 {
+            History::change(
+                &file,
+                Change::Use(Recent::Manual(
+                    Endpoint::parse(&format!("alice@server{n}")).unwrap(),
+                )),
+            )
+            .unwrap();
+        }
+        History::change(
+            &file,
+            Change::Use(Recent::Manual(Endpoint::parse("alice@SERVER4:22").unwrap())),
+        )
+        .unwrap();
+        let history = History::load(&file).unwrap();
+        assert_eq!(history.entries().len(), LIMIT);
+        assert_eq!(history.entries()[0].line(), "alice@server4:22");
+        let text = fs::read_to_string(file).unwrap();
+        assert_eq!(text.matches("alice@server4:22").count(), 1);
+        assert!(!text.contains("password"));
+        assert!(!text.contains("alice@server0:22"));
+    }
+}

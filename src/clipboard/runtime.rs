@@ -28,9 +28,28 @@ impl Runtime {
     }
 
     pub fn start(&mut self, request: CopyRequest, fallback: bool) -> Result<(), String> {
-        self.start_using(request, move |text| super::copy(text.as_bytes(), fallback))
+        self.start_preparing(
+            request.scope.clone(),
+            move || request.prepare(),
+            move |text| super::copy(text.as_bytes(), fallback),
+        )
     }
 
+    pub(crate) fn start_checked(
+        &mut self,
+        request: CopyRequest,
+        fallback: bool,
+        check: impl FnOnce(&[u8]) -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        let scope = request.scope.clone();
+        self.start_preparing(
+            scope,
+            move || request.prepare_checked(crate::fs::inspect_identity, check),
+            move |text| super::copy(text.as_bytes(), fallback),
+        )
+    }
+
+    #[cfg(test)]
     fn start_using(
         &mut self,
         request: CopyRequest,
@@ -39,6 +58,7 @@ impl Runtime {
         self.start_inspecting(request, crate::fs::inspect_identity, copy)
     }
 
+    #[cfg(test)]
     fn start_inspecting(
         &mut self,
         request: CopyRequest,
@@ -46,18 +66,41 @@ impl Runtime {
         copy: impl FnOnce(String) -> Result<Delivery, ClipboardError> + Send + 'static,
     ) -> Result<(), String> {
         let scope = request.scope.clone();
+        self.start_preparing(scope, move || request.prepare_using(inspect), copy)
+    }
+
+    fn start_preparing(
+        &mut self,
+        scope: String,
+        prepare: impl FnOnce() -> Result<String, String> + Send + 'static,
+        copy: impl FnOnce(String) -> Result<Delivery, ClipboardError> + Send + 'static,
+    ) -> Result<(), String> {
         self.spawn(scope, move || {
-            let text = request.prepare_using(inspect)?;
-            copy(text)
+            copy(prepare()?)
                 .map(Work::Copy)
                 .map_err(|error| error.to_string())
         })
     }
 
     pub fn start_base(&mut self, request: BaseRequest) -> Result<(), String> {
-        self.start_base_inspecting(request, crate::fs::inspect_identity)
+        self.spawn("relative-path base".into(), move || {
+            request.prepare().map(Work::Base)
+        })
     }
 
+    pub(crate) fn start_base_checked(
+        &mut self,
+        request: BaseRequest,
+        check: impl FnOnce(&[u8]) -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        self.spawn("relative-path base".into(), move || {
+            request
+                .prepare_checked(crate::fs::inspect_identity, check)
+                .map(Work::Base)
+        })
+    }
+
+    #[cfg(test)]
     fn start_base_inspecting(
         &mut self,
         request: BaseRequest,

@@ -127,7 +127,7 @@ fn browser_starts_at_cwd_and_explicit_path_and_restores_terminal() {
             &[
                 ("browser-sentinel", "\x1b[B\r"),
                 ("The file viewer is not available yet.", "\u{1b}p"),
-                ("Pane 2", "q"),
+                ("┐┌", "q"),
             ],
             true,
         );

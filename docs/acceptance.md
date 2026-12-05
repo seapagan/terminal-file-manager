@@ -1,5 +1,29 @@
 # Acceptance gates
 
+## M3 Stage 8E platform and packaging evidence
+
+The [non-publishing rehearsal](https://github.com/seapagan/terminal-file-manager/actions/runs/47537461050)
+built `tfm` 0.1.0 from `f89619a` with Rust 1.99.0. The hosted jobs ran native
+version checks and offline installation from the actual archives on all eight
+targets. Both Linux GNU builds required at most GLIBC 2.28. Both Linux MUSL
+builds passed static linkage checks. The macOS and Windows jobs verified Mach-O
+and PE architecture. Both Windows targets exercised PowerShell 7 and 5.1.
+The [aggregate inventory check](https://github.com/seapagan/terminal-file-manager/actions/runs/47537461050/job/145730442401)
+verified eight archives and eight SHA256 sidecars.
+
+On the clean source commit, exact Rust 1.95.0 and development Rust 1.99.1 both
+passed strict source packaging. The source package contained 513 files. The
+rehearsal covers these builds and runner environments. M8 still owns final
+shipping artifacts, minimum-OS evidence and release acceptance.
+
+## M3 Stage 8D acceptance
+
+The maintainer accepted Stage 8D at [`f89619a`](https://github.com/seapagan/terminal-file-manager/commit/f89619a8b58f35dae723782d6dfbddc02f6a9296).
+All 23 [PR #21 checks](https://github.com/seapagan/terminal-file-manager/pull/21/checks)
+passed, including native SSH interoperability on Linux, macOS and Windows.
+The full Docker matrix passed 65 scenarios across nine servers. The browser
+offers read-only SSH panes. M4 owns remote mutations and transfers.
+
 ## M3-GATE closed — 12 November 2026
 
 PM3-01 through PM3-07 are accepted and merged. The maintainer has deferred the

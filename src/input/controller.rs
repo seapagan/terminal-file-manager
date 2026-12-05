@@ -6,12 +6,16 @@ use crate::{
     ui::Geometry,
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 
 /// Pure input controller; emitted requests are the only route to background I/O.
 pub struct Controller {
     pub path_base_request: Option<crate::path_copy::BaseRequest>,
     pub path_copy_request: Option<crate::path_copy::CopyRequest>,
+    pub(crate) ssh_profile_change: Option<crate::ssh::dialog::HostChange>,
+    pub(crate) ssh_history_update: Option<crate::ssh::history::Recent>,
+    pub(crate) ssh_session_action: Option<crate::ssh::dialog::SessionAction>,
+    pub(crate) ssh_request: Option<crate::ssh::dialog::Connect>,
     pub app: App,
     pub quit: bool,
     pub save_session: bool,
@@ -20,7 +24,7 @@ pub struct Controller {
     pub(super) pattern_preferences: (crate::app::PatternMode, bool),
     pub(super) bindings: Bindings,
     pub(super) filter_before: Option<(usize, String)>,
-    pub(super) last_click: Option<(usize, PathBuf, Duration)>,
+    pub(super) last_click: Option<(usize, crate::app::NavigationTarget, Duration)>,
     pub(super) dragging_divider: bool,
 }
 
@@ -34,6 +38,10 @@ impl Controller {
         app.profile_names = preferences.profiles.keys().cloned().collect();
         Self {
             pattern_preferences: (preferences.pattern_mode, preferences.pattern_case_sensitive),
+            ssh_profile_change: None,
+            ssh_history_update: None,
+            ssh_session_action: None,
+            ssh_request: None,
             path_copy_request: None,
             path_base_request: None,
             app,
@@ -128,11 +136,11 @@ impl Controller {
         if self.app.help && !super::help::accepts(action) {
             return Vec::new();
         }
-        if super::operations::action(self, action, geometry) {
+        if let Some(reason) = unavailable(&self.app, action) {
+            self.app.status = reason.into();
             return Vec::new();
         }
-        if let Some(reason) = unavailable(action) {
-            self.app.status = reason.into();
+        if super::operations::action(self, action, geometry) {
             return Vec::new();
         }
         if super::policy_menu::action(self, action)
@@ -169,7 +177,7 @@ impl Controller {
             TogglePanes | Maximise | FocusPane | ToggleSidebar | Metadata | Help | FullPath => {
                 self.layout(action, geometry)
             }
-            _ => return false,
+            _ => return super::ssh::action(self, action),
         }
         true
     }
@@ -197,7 +205,7 @@ impl Controller {
             | FullPath | Zoxide | OppositeZoxide | ExitDirectory | Copy | Move | Mkdir
             | CreateFile | Trash | Delete | Rename | Attributes | Jobs | Notifications
             | DismissToast | DismissToasts | CopyQuick | MoveQuick | PathCopy | SortMenu
-            | GroupMenu | HiddenMenu | IgnoreMenu => {}
+            | GroupMenu | HiddenMenu | IgnoreMenu | ConnectSsh => {}
         }
         Vec::new()
     }
@@ -507,13 +515,13 @@ pub(super) fn page_height(geometry: &Geometry, pane: usize) -> usize {
     geometry.listing_rows[pane].max(1)
 }
 
-fn unavailable(action: Action) -> Option<&'static str> {
-    match action {
+fn unavailable(app: &App, action: Action) -> Option<&'static str> {
+    super::remote::blocked(app, action).or(match action {
         Action::Viewer => Some("The file viewer is not available yet."),
         Action::Editor => Some("The file editor is not available yet."),
         Action::Path | Action::Zoxide | Action::OppositeZoxide | Action::ExitDirectory => {
             Some("This navigation command is not available yet.")
         }
         _ => None,
-    }
+    })
 }

@@ -47,6 +47,8 @@ impl Controller {
     fn capture_overlay(&mut self, event: &Event, geometry: &Geometry) -> bool {
         super::compound_check::handle(self, event, geometry)
             || super::notifications::handle(self, event, geometry)
+            || (self.app.ssh_dialog.is_some() && super::help::context_handle(self, event, geometry))
+            || super::ssh::handle(self, event, geometry)
             || super::path_copy::handle(self, event, geometry)
     }
 
