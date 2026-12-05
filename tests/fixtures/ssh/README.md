@@ -26,6 +26,9 @@ reuses BuildKit Cargo caches and builds with `Cargo.lock`.
 The Docker runner creates credentials, the agent and remote files inside
 containers. It publishes no ports and cleans up its private network, containers
 and fixture volume. The log records server versions, image IDs and timings.
+Each server must run all seven contract scenarios. Debian also runs separate
+MFA and ProxyJump scenarios. The launcher fails if a test filter matches fewer
+scenarios than expected and reports fixture-specific assertion availability.
 
 ## Native OpenSSH fixture
 
@@ -37,8 +40,11 @@ shared agent pipe alone. It uses disposable keys for the current account and a
 separate agent on Unix.
 
 The native run uses a second loopback listener with `internal-sftp -P opendir`
-to verify permission-denied handling. The Docker matrix checks filesystem
-permissions and password authentication. Linux checks a non-UTF-8 filename.
+to verify permission-denied handling. It runs six scenarios and verifies that
+the private daemon rejects password authentication while it is disabled.
+Successful password authentication and wrong-password rejection against a
+password-enabled daemon run in Docker with disposable accounts and credentials.
+Linux checks a non-UTF-8 filename.
 macOS and Windows check the exact bytes of a Unicode filename. The Windows
 pane test uses the console API to verify restoration.
 

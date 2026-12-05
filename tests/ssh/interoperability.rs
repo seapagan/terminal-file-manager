@@ -72,19 +72,10 @@ async fn authentication() {
     if enabled("AGENT") {
         credentials.push(Credentials::Agent);
     }
-    let password = if enabled("PASSWORD") {
-        Some(fs::read_to_string(fixture.root.join("fixture/password")).unwrap())
-    } else {
-        None
-    };
-    if let Some(password) = &password {
-        credentials.push(Credentials::Password(password));
-        assert_error(
-            fixture.connect(Credentials::Password("wrong")).await,
-            "password authentication with a wrong password",
-            "rejected",
-        );
-    }
+    let password = enabled("PASSWORD")
+        .then(|| fs::read_to_string(fixture.root.join("fixture/password")).unwrap());
+    verify_password_rejection(&fixture, password.is_some()).await;
+    credentials.extend(password.as_deref().map(Credentials::Password));
     for credentials in credentials {
         fixture
             .connect(credentials)
@@ -103,8 +94,25 @@ async fn authentication() {
     );
 }
 
+async fn verify_password_rejection(fixture: &Fixture, enabled: bool) {
+    let operation = if enabled {
+        "password authentication with a wrong password"
+    } else {
+        "password authentication against the key-only native fixture"
+    };
+    assert_error(
+        fixture.connect(Credentials::Password("wrong")).await,
+        operation,
+        "rejected",
+    );
+}
+
 fn enabled(capability: &str) -> bool {
-    env::var(format!("TFM_SSH_INTEROP_{capability}")).as_deref() != Ok("0")
+    let enabled = env::var(format!("TFM_SSH_INTEROP_{capability}")).as_deref() != Ok("0");
+    if !enabled {
+        println!("Optional interoperability assertions disabled by fixture: {capability}");
+    }
+    enabled
 }
 
 #[tokio::test]

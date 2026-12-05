@@ -29,13 +29,22 @@ function Get-ProcessInfo {
 }
 
 function Invoke-Bounded {
-    param([Diagnostics.ProcessStartInfo] $Info, [int] $Seconds = 15)
+    param([Diagnostics.ProcessStartInfo] $Info, [int] $Seconds = 15, [int] $ExpectedTests)
+    if ($ExpectedTests) { $Info.RedirectStandardOutput = $true }
     $process = [Diagnostics.Process]::Start($Info)
     try {
         $process.StandardInput.Close()
+        if ($ExpectedTests) { $output = $process.StandardOutput.ReadToEndAsync() }
         $watch = [Diagnostics.Stopwatch]::StartNew()
         while (-not $process.WaitForExit(100)) {
             if ($watch.Elapsed.TotalSeconds -ge $Seconds) { throw "Timed out running $($Info.FileName)." }
+        }
+        if ($ExpectedTests) {
+            $text = $output.GetAwaiter().GetResult()
+            Write-Output $text
+            if ([regex]::Matches($text, "(?m)^test result: ok\. $ExpectedTests passed; 0 failed; 0 ignored;").Count -ne 1) {
+                throw "Expected $ExpectedTests successful native OpenSSH scenarios."
+            }
         }
         if ($process.ExitCode -ne 0) { throw "$($Info.FileName) exited with status $($process.ExitCode)." }
     }
@@ -244,8 +253,13 @@ Match LocalPort $restrictedPort
     }
     Wait-OpenSsh -Port $port -Server $daemon
     Wait-OpenSsh -Port $restrictedPort -Server $daemon | Out-Null
-    $info = Get-ProcessInfo -Program $contract -Arguments @('interoperability::', '--ignored', '--test-threads=1', '--show-output', '--skip', 'staging_primitives') -Environment $environment
-    Invoke-Bounded -Info $info -Seconds 90
+    $scenarios = @(
+        'interoperability::authentication', 'interoperability::browsing', 'interoperability::host_identity',
+        'interoperability::listings', 'interoperability::recovery', 'interoperability::primitives::read_primitives'
+    )
+    $arguments = @('--ignored', '--test-threads=1', '--show-output', '--exact') + $scenarios
+    $info = Get-ProcessInfo -Program $contract -Arguments $arguments -Environment $environment
+    Invoke-Bounded -Info $info -Seconds 90 -ExpectedTests $scenarios.Count
     $result = 0
 }
 catch {

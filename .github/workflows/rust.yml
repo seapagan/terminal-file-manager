@@ -65,6 +65,20 @@ jobs:
           cargo make build
           cargo make package
 
+      - name: Verify SSH launchers with native PowerShell
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force
+          cargo make ssh-fixture-psscriptanalyzer
+      - name: Verify Windows PowerShell 5.1 compatibility
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: cargo make windows-legacy-powershell-test
+      - name: Report legacy PowerShell applicability
+        if: runner.os != 'Windows'
+        run: echo 'Windows PowerShell 5.1 compatibility runs on the native Windows host.'
+
       - name: Run native Rust tests with coverage
         env:
           COVERAGE_PLATFORM: ${{ matrix.coverage }}

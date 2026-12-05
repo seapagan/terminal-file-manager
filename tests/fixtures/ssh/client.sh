@@ -53,6 +53,18 @@ wait_for_ssh() {
     return 1
 }
 
+run_counted_contract() {
+    local expected=$1 seconds=$2 result
+    shift 2
+    result=$(mktemp "$root/contract.XXXXXXXX")
+    timeout -k 5s "$seconds" /opt/tfm-ssh/contract "$@" | tee "$result"
+    if [[ $(grep -c "^test result: ok\. $expected passed; 0 failed; 0 ignored;" "$result") != 1 ]]; then
+        printf 'SSH fixture expected %s successful scenarios for %s\n' "$expected" "$*" >&2
+        return 1
+    fi
+    rm -- "$result"
+}
+
 run_contract() {
     local missing=0
     if [[ "$1" == asyncssh ]]; then
@@ -64,13 +76,15 @@ run_contract() {
     TFM_SSH_INTEROP_PASSPHRASE=$(cat "$root/passphrase")
     export TFM_SSH_INTEROP_PASSPHRASE
     wait_for_ssh 2022
-    timeout -k 5s 90s /opt/tfm-ssh/contract interoperability:: --ignored --test-threads=1 --show-output
+    run_counted_contract 7 90s --ignored --test-threads=1 --show-output --exact \
+        interoperability::{authentication,browsing,host_identity,listings,recovery} \
+        interoperability::primitives::{read_primitives,staging_primitives}
     if [[ "$1" == debian ]]; then
         wait_for_ssh 2023
         wait_for_ssh 2024
         TFM_SSH_INTEROP_PORT=2023 \
-            timeout -k 5s 30s /opt/tfm-ssh/contract --ignored --exact openssh_mfa
-        timeout -k 5s 45s /opt/tfm-ssh/contract --ignored --exact openssh_proxyjump
+            run_counted_contract 1 30s --ignored --exact openssh_mfa
+        run_counted_contract 1 45s --ignored --exact openssh_proxyjump
     fi
 }
 
