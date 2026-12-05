@@ -19,11 +19,19 @@ pub(in crate::ssh::capabilities) async fn measure(
     session: &Session,
     cancelled: &mut Option<oneshot::Receiver<()>>,
 ) -> Evidence {
-    let deadline = Instant::now() + PROBE_TIMEOUT;
+    measure_until(session, cancelled, Instant::now() + PROBE_TIMEOUT).await
+}
+
+async fn measure_until(
+    session: &Session,
+    cancelled: &mut Option<oneshot::Receiver<()>>,
+    deadline: Instant,
+) -> Evidence {
     loop {
         let Some(measurement) = admission(session, cancelled, deadline).await else {
             return Evidence::Inconclusive;
         };
+        measurement.mark_measurement(deadline);
         let (evidence, channels) = reserve(session, cancelled, deadline, &measurement).await;
         if !release(channels).await {
             return Evidence::Inconclusive;

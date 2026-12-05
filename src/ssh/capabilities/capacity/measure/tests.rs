@@ -36,8 +36,9 @@ impl server::Handler for OneSlot {
             self.opened.send(channel.id()).unwrap();
             if let Some(delay) = self.delay.take() {
                 tokio::spawn(async move {
-                    delay.await.unwrap();
-                    reply.accept().await;
+                    if delay.await.is_ok() {
+                        reply.accept().await;
+                    }
                 });
             } else {
                 reply.accept().await;
@@ -77,6 +78,75 @@ async fn polls_pending<T>(future: impl Future<Output = T>) {
 #[tokio::test]
 async fn a_browse_waits_for_the_interrupted_measurements_late_open_to_close() {
     timeout(PROBE_TIMEOUT, verify_handoff()).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unanswered_measurement_gives_browsing_a_recovery_path() {
+    for late in [false, true] {
+        timeout(PROBE_TIMEOUT, verify_unanswered_measurement(late))
+            .await
+            .unwrap();
+    }
+}
+
+async fn verify_unanswered_measurement(late: bool) {
+    let (confirm, delay) = oneshot::channel();
+    let (opened, mut opens) = mpsc::unbounded_channel();
+    let (closed, mut closes) = mpsc::unbounded_channel();
+    let (client, peer) = start(OneSlot {
+        opened,
+        closed,
+        delay: Some(delay),
+        active: None,
+        eof: None,
+    })
+    .await;
+    let measured_channel = unanswered_listing(&client, &mut opens).await;
+    if late {
+        confirm.send(()).unwrap();
+        assert_eq!(closes.recv().await, Some(measured_channel));
+        let slot = client.capacity.acquire(Work::Browse).await;
+        let (channel, _slot) = client
+            .opens
+            .open(&client.handle, Priority::Foreground, Some(slot))
+            .await
+            .unwrap();
+        let admitted = opens.recv().await;
+        assert_ne!(admitted, Some(measured_channel));
+        close_channel(channel).await.unwrap();
+        assert_eq!(closes.recv().await, admitted);
+    } else {
+        assert!(!confirm.is_closed());
+    }
+    client.disconnect().await.unwrap();
+    peer.await.unwrap();
+}
+
+async fn unanswered_listing(
+    client: &Session,
+    opens: &mut mpsc::UnboundedReceiver<ChannelId>,
+) -> ChannelId {
+    let mut cancelled = None;
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let measurement = measure_until(client, &mut cancelled, deadline);
+    tokio::pin!(measurement);
+    let measured_channel = tokio::select! {
+        id = opens.recv() => id.unwrap(),
+        _ = &mut measurement => panic!("measurement finished before the server saw its OPEN"),
+    };
+    let (evidence, listing) = tokio::join!(&mut measurement, client.list_sftp(None));
+    assert_eq!(evidence, Evidence::Inconclusive);
+    let error = listing
+        .err()
+        .expect("foreground reservation remains uncertain");
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(error.to_string().contains("disconnect and reconnect"));
+    assert!(
+        opens.try_recv().is_err(),
+        "a listing bypassed the held slot"
+    );
+    assert!(!client.is_closed());
+    measured_channel
 }
 
 async fn verify_handoff() {

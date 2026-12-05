@@ -29,6 +29,7 @@ use super::{
 };
 
 const SFTP_STREAM_BUFFER: usize = 64 * 1024;
+const MEASUREMENT_PENDING: &str = "SSH server has not confirmed a channel opened to measure session capacity. Retry after confirmation, or disconnect and reconnect using Alt+s";
 
 enum Target<'a> {
     List(&'a [u8]),
@@ -131,6 +132,9 @@ impl Session {
             () = cancellation(cancelled) => return Err(interrupted()),
             () = self.capacity.wait_for_unconfirmed_release(kind) => {
                 return Err(timed_out(UNCONFIRMED_RELEASE));
+            }
+            () = self.capacity.wait_for_overdue_measurement() => {
+                return Err(timed_out(MEASUREMENT_PENDING));
             }
             opened = timeout(CONNECT_TIMEOUT, self.open_sftp(kind)) => {
                 opened.map_err(|_| timed_out("Opening the SSH channel for SFTP timed out"))??

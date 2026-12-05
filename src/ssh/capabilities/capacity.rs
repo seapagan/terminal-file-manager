@@ -5,7 +5,10 @@ mod tests;
 
 use std::sync::Arc;
 
-use tokio::sync::{OnceCell, watch};
+use tokio::{
+    sync::{OnceCell, watch},
+    time::{Instant, sleep_until},
+};
 
 pub(super) use measure::measure;
 
@@ -36,6 +39,7 @@ struct State {
     limit: usize,
     active: [usize; 5],
     unconfirmed_release: bool,
+    measure_deadline: Option<Instant>,
 }
 
 impl Default for Capacity {
@@ -45,6 +49,7 @@ impl Default for Capacity {
                 limit: 1,
                 active: [0; 5],
                 unconfirmed_release: false,
+                measure_deadline: None,
             })
             .0,
             evidence: Arc::default(),
@@ -146,6 +151,23 @@ impl Capacity {
             .wait_for(|state| state.unconfirmed_release)
             .await;
     }
+
+    pub(in crate::ssh) async fn wait_for_overdue_measurement(&self) {
+        let mut changes = self.state.subscribe();
+        loop {
+            let deadline = changes
+                .wait_for(|state| state.measure_deadline.is_some())
+                .await
+                .expect("capacity state is owned")
+                .measure_deadline
+                .expect("measurement deadline");
+            tokio::select! {
+                biased;
+                _ = changes.changed() => {}
+                () = sleep_until(deadline) => return,
+            }
+        }
+    }
 }
 
 pub(in crate::ssh) struct Slot {
@@ -154,6 +176,12 @@ pub(in crate::ssh) struct Slot {
 }
 
 impl Slot {
+    fn mark_measurement(&self, deadline: Instant) {
+        self.capacity
+            .state
+            .send_modify(|state| state.measure_deadline = Some(deadline));
+    }
+
     pub(in crate::ssh) fn is_sole(&self) -> bool {
         self.capacity.state.borrow().limit == 1
     }
@@ -177,6 +205,9 @@ impl Drop for Slot {
             state.active[self.work as usize] -= 1;
             if matches!(self.work, Work::Browse | Work::Ignore) {
                 state.unconfirmed_release = false;
+            }
+            if self.work == Work::Measure {
+                state.measure_deadline = None;
             }
         });
     }
