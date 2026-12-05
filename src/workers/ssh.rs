@@ -396,15 +396,15 @@ pub(super) async fn execute_sftp(
     } = kind
     {
         let Some(session) = session else {
-            return super::Value::SftpIgnored(None);
+            return super::Value::Failed("SSH session is unavailable".into());
         };
         return match session
             .sftp_ignore(path, entries, *refresh, cancelled)
             .await
         {
-            Ok(excluded) => super::Value::SftpIgnored(Some(excluded)),
+            Ok(excluded) => super::Value::SftpIgnored(excluded),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => super::Value::Cancelled,
-            Err(_) => super::Value::SftpIgnored(None),
+            Err(error) => super::Value::Failed(error.to_string()),
         };
     }
     let activate = matches!(kind, RequestKind::SftpActivate(_));

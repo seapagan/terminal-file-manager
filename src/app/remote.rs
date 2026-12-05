@@ -195,7 +195,7 @@ impl App {
         pane: usize,
         path: SftpString,
     ) -> Option<Request> {
-        self.request_remote(pane, path, None, None)
+        self.request_remote(pane, RequestKind::SftpListing(path), None, None)
     }
 
     pub(crate) fn request_remote_activation(
@@ -204,11 +204,12 @@ impl App {
         path: SftpString,
         kind: EntryKind,
     ) -> Option<Request> {
-        let mut request = self.request_remote_entry(pane, path.clone())?;
-        if kind != EntryKind::Directory {
-            request.kind = RequestKind::SftpActivate(path);
-        }
-        Some(request)
+        let request = if kind == EntryKind::Directory {
+            RequestKind::SftpListing(path)
+        } else {
+            RequestKind::SftpActivate(path)
+        };
+        self.request_remote(pane, request, None, None)
     }
 
     pub(super) fn remote_parent(&mut self) -> Option<Request> {
@@ -227,7 +228,7 @@ impl App {
             cursor: Some(remote.path.clone()),
             scroll: saved.map_or(0, |visit| visit.scroll),
         };
-        self.request_remote(pane, target, Some(restore), None)
+        self.request_remote(pane, RequestKind::SftpListing(target), Some(restore), None)
     }
 
     pub(super) fn remote_history(&mut self, forward: bool) -> Option<Request> {
@@ -239,7 +240,12 @@ impl App {
             remote.back.last()
         }?
         .clone();
-        self.request_remote(pane, visit.path.clone(), Some(visit), Some(forward))
+        self.request_remote(
+            pane,
+            RequestKind::SftpListing(visit.path.clone()),
+            Some(visit),
+            Some(forward),
+        )
     }
 
     pub(super) fn remote_refresh(&mut self, pane: usize) -> Option<Request> {
@@ -257,7 +263,7 @@ impl App {
     fn request_remote(
         &mut self,
         pane: usize,
-        path: SftpString,
+        kind: RequestKind,
         restore: Option<Visit>,
         forward: Option<bool>,
     ) -> Option<Request> {
@@ -267,11 +273,14 @@ impl App {
         }
         let state = &mut self.panes[pane];
         let remote = state.remote.as_mut().expect("remote pane");
+        if matches!(&kind, RequestKind::SftpListing(_)) {
+            remote.ignore_load = ignore::Load::Pending;
+        }
         state.generation += 1;
         state.listing = true;
         state.refresh_pending = false;
         remote.pending = Some(Navigation {
-            target: path.clone(),
+            target: kind.sftp_path().expect("remote listing target").clone(),
             restore,
             forward,
         });
@@ -279,7 +288,7 @@ impl App {
             pane,
             generation: state.generation,
             path: None,
-            kind: RequestKind::SftpListing(path),
+            kind,
         })
     }
 
@@ -317,7 +326,6 @@ impl App {
         let path = request.kind.sftp_path()?;
         let remote = state.remote.as_mut()?;
         let navigation = remote.pending.take_if(|pending| &pending.target == path)?;
-        remote.ignore_load = ignore::Load::Pending;
         state.listing = false;
         Some((path, navigation))
     }
@@ -390,8 +398,10 @@ impl Pane {
         let previous = self.cursor_index().unwrap_or(0);
         let remote = self.remote.as_mut().expect("remote pane");
         remote.link = Link::Online;
+        remote.ignore_load = ignore::Load::Pending;
         let navigating = remote.path != navigation.target;
         if navigating {
+            self.warnings.clear();
             self.context += 1;
             self.remote_marks.clear();
             self.range = None;

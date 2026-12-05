@@ -155,16 +155,19 @@ fn request(path: &[u8], refresh: bool, names: &[&[u8]]) -> Request {
 }
 
 fn excluded(pool: &mut Pool) -> Option<HashSet<Vec<u8>>> {
+    classification(pool).ok()
+}
+
+fn classification(pool: &mut Pool) -> Result<HashSet<Vec<u8>>, String> {
     let completion = pool.next(LIMIT).expect("Git ignore worker completion");
-    let Value::SftpIgnored(ignored) = completion.value else {
-        panic!("expected remote Git ignore classification")
-    };
-    ignored.map(|names| {
-        names
+    match completion.value {
+        Value::SftpIgnored(names) => Ok(names
             .into_iter()
             .map(|name| name.as_bytes().to_vec())
-            .collect()
-    })
+            .collect()),
+        Value::Failed(error) => Err(error),
+        _ => panic!("expected remote Git ignore classification"),
+    }
 }
 
 fn names(entries: &[&[u8]]) -> HashSet<Vec<u8>> {
@@ -338,7 +341,7 @@ async fn a_superseded_rule_read_releases_the_lane_and_the_ssh_session_remains_us
     release.send(()).unwrap();
     let result = pool.next(LIMIT).unwrap();
     assert_eq!(result.request.generation, 2);
-    assert!(matches!(result.value, Value::SftpIgnored(None)));
+    assert!(matches!(result.value, Value::Failed(error) if error.contains("Permission denied")));
     pool.submit(Request {
         kind: RequestKind::SftpListing(HOME.into()),
         ..newest
@@ -358,7 +361,11 @@ async fn a_dangling_nested_checkout_marker_prevents_ancestor_classification() {
     Arc::get_mut(&mut files).unwrap().dangling_marker = Some(under_home(b"nest/.git"));
     let (peer, session, mut pool, _events) = setup(files, Subsystem::default()).await;
     pool.submit(request(&under_home(b"nest"), false, &[b"global.tmp"]));
-    assert_eq!(excluded(&mut pool), None);
+    let error = classification(&mut pool).unwrap_err();
+    assert!(
+        error.contains("Remote .git marker has no resolvable target"),
+        "{error}"
+    );
     assert!(reads.try_recv().is_err(), "ancestor rules were read");
     close_fixture(peer, session, pool).await;
 }

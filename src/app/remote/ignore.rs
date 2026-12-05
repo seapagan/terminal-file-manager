@@ -1,5 +1,5 @@
 use super::{App, EntryKind, HashSet, Pane, Request, RequestKind, SftpString};
-use crate::app::IgnoreMode;
+use crate::{app::IgnoreMode, notifications::Severity};
 use std::sync::Arc;
 
 pub(super) enum Load {
@@ -61,11 +61,20 @@ impl App {
     pub(crate) fn complete_sftp_ignore(
         &mut self,
         request: &Request,
-        excluded: Option<HashSet<SftpString>>,
+        result: Result<HashSet<SftpString>, String>,
     ) -> bool {
         let Some(pane) = self.finish_sftp_ignore(request) else {
             return false;
         };
+        let warning = result
+            .as_ref()
+            .err()
+            .map(|error| format!("Git ignore status unknown: {}", crate::ui::clean(error)));
+        let notice_changed = pane.warnings.first() != warning.as_ref();
+        if notice_changed {
+            pane.warnings = warning.iter().cloned().collect();
+        }
+        let excluded = result.ok();
         let row = pane.cursor_index().unwrap_or(0);
         let mut changed = false;
         for entry in &mut pane.entries {
@@ -80,7 +89,14 @@ impl App {
         if changed && pane.ignore == IgnoreMode::Hide {
             pane.refilter_at(row);
         }
-        changed && pane.ignore != IgnoreMode::Off
+        if let Some(warning) = warning.filter(|_| notice_changed) {
+            self.notifications.notify(
+                format!("Pane {}: {warning}", request.pane + 1),
+                self.now,
+                Severity::Warning,
+            );
+        }
+        changed || notice_changed
     }
 
     fn finish_sftp_ignore(&mut self, request: &Request) -> Option<&mut Pane> {
@@ -88,14 +104,18 @@ impl App {
         let RequestKind::SftpIgnore { path, entries, .. } = &request.kind else {
             return None;
         };
-        if pane.generation != request.generation || pane.remote_path() != Some(path.as_bytes()) {
+        if pane.ignore == IgnoreMode::Off || pane.remote_path() != Some(path.as_bytes()) {
             return None;
         }
         let remote = pane.remote.as_mut()?;
+        if remote.link != super::Link::Online {
+            return None;
+        }
         let Load::Fetching(expected) = &remote.ignore_load else {
             return None;
         };
-        // Toggling Off and back on can issue another lookup in the same listing generation.
+        // The fetch token is tied to these rows. A file activation can change the listing
+        // generation without replacing them, while refresh or Off retires the token.
         if !Arc::ptr_eq(entries, expected) {
             return None;
         }
@@ -142,7 +162,7 @@ mod tests {
         let initial = ctrl.app.request_sftp_ignore(1).unwrap();
         assert!(ctrl.app.complete_sftp_ignore(
             &initial,
-            Some(HashSet::from([SftpString::from(raw.as_slice())]))
+            Ok(HashSet::from([SftpString::from(raw.as_slice())]))
         ));
         assert_eq!(ctrl.app.panes[1].ignore, IgnoreMode::Dim);
         assert_eq!(ctrl.app.panes[1].visible.len(), 2);
@@ -150,7 +170,11 @@ mod tests {
         assert_eq!(ctrl.app.panes[1].ignore, IgnoreMode::Hide);
         assert_eq!(ctrl.app.panes[1].visible.len(), 1);
         let refresh = ctrl.app.request_refresh(1).unwrap();
-        assert!(!ctrl.app.complete_sftp_ignore(&initial, None));
+        assert!(
+            !ctrl
+                .app
+                .complete_sftp_ignore(&initial, Err("obsolete".into()))
+        );
         assert!(ctrl.app.complete_sftp(&refresh, Ok(vec![row(raw)])));
         let latest = ctrl.app.request_sftp_ignore(1).unwrap();
         assert!(matches!(
@@ -159,12 +183,66 @@ mod tests {
         ));
         assert!(ctrl.app.complete_sftp_ignore(
             &latest,
-            Some(HashSet::from([SftpString::from(raw.as_slice())]))
+            Ok(HashSet::from([SftpString::from(raw.as_slice())]))
         ));
         assert!(ctrl.app.panes[1].visible.is_empty());
         cycle_ignore(&mut ctrl);
         assert_eq!(ctrl.app.panes[1].ignore, IgnoreMode::Off);
         assert_eq!(ctrl.app.panes[1].visible.len(), 1);
+    }
+
+    #[test]
+    fn only_the_current_remote_ignore_failure_warns_without_hiding_unknown_entries() {
+        let mut app = App::new("fixture".into());
+        let repo = SftpString::from(b"/repo".as_slice());
+        app.install_remote_rows(1, repo, vec![row(b"file")]);
+        app.panes[1].ignore = IgnoreMode::Hide;
+        let obsolete = app.request_sftp_ignore(1).unwrap();
+        let refresh = app.request_refresh(1).unwrap();
+        assert!(!app.complete_failure(&obsolete, "obsolete while refreshing".into()));
+        assert!(app.complete_sftp(&refresh, Ok(vec![row(b"file")])));
+        let latest = app.request_sftp_ignore(1).unwrap();
+
+        assert!(!app.complete_failure(&obsolete, "obsolete".into()));
+        assert!(app.notifications.history.is_empty());
+        let inaccessible = "Permission denied reading .gitignore";
+        assert!(app.complete_failure(&latest, inaccessible.into()));
+        assert_eq!(app.panes[1].entries[0].ignored, None);
+        assert_eq!(app.panes[1].visible.len(), 1);
+        assert!(app.request_sftp_ignore(1).is_none());
+        let notice = &app.notifications.history[0];
+        assert_eq!(notice.severity, crate::notifications::Severity::Warning);
+        assert!(notice.text.contains(inaccessible), "{}", notice.text);
+        assert!(!app.complete_failure(&latest, inaccessible.into()));
+
+        let refresh = app.request_refresh(1).unwrap();
+        assert!(app.complete_sftp(&refresh, Ok(vec![row(b"file")])));
+        let repeated = app.request_sftp_ignore(1).unwrap();
+        assert!(!app.complete_failure(&repeated, inaccessible.into()));
+        assert_eq!(app.notifications.history.len(), 1);
+        assert_eq!(app.notifications.history[0].occurrences, 1);
+    }
+
+    #[test]
+    fn non_navigating_activation_preserves_completed_and_inflight_classification() {
+        for complete_first in [true, false] {
+            let mut app = App::new("fixture".into());
+            app.install_remote_rows(1, b"/repo".as_slice().into(), vec![row(b"file")]);
+            let ignore = app.request_sftp_ignore(1).unwrap();
+            let excluded = Ok(HashSet::from([SftpString::from(b"file".as_slice())]));
+            if complete_first {
+                assert!(app.complete_sftp_ignore(&ignore, excluded.clone()));
+            }
+            let activation = app
+                .request_remote_activation(1, b"/repo/file".as_slice().into(), EntryKind::File)
+                .unwrap();
+            assert!(app.complete_sftp_file(&activation));
+            if !complete_first {
+                assert!(app.complete_sftp_ignore(&ignore, excluded));
+            }
+            assert_eq!(app.panes[1].entries[0].ignored, Some(true));
+            assert!(app.request_sftp_ignore(1).is_none(), "{complete_first}");
+        }
     }
 
     #[test]
@@ -195,7 +273,7 @@ mod tests {
             RequestKind::SftpIgnore { refresh: true, .. }
         ));
 
-        let excluded = Some(HashSet::from([SftpString::from(b"file".as_slice())]));
+        let excluded = Ok(HashSet::from([SftpString::from(b"file".as_slice())]));
         assert!(!app.complete_sftp_ignore(&resumed, excluded.clone()));
         assert!(app.complete_sftp_ignore(&replacement, excluded));
         assert!(app.panes[0].visible.is_empty());

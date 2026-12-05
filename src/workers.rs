@@ -29,7 +29,7 @@ pub enum Value {
     SftpListing(Result<Vec<Entry>, String>),
     SftpFile,
     SftpMetadata(Result<crate::ssh::SftpMetadata, String>),
-    SftpIgnored(Option<std::collections::HashSet<russh_sftp::protocol::SftpString>>),
+    SftpIgnored(std::collections::HashSet<russh_sftp::protocol::SftpString>),
     Cancelled,
     ParentIdentity(Option<Identity>),
     Metadata(Box<Entry>, Option<PathBuf>),
