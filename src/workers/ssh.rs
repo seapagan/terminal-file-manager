@@ -276,6 +276,8 @@ impl Pool {
     fn cancel_sftp_reads(&mut self, pane: usize) {
         self.cancel(pane, crate::app::RequestKind::Listing);
         self.cancel(pane, crate::app::RequestKind::Metadata);
+        // SFTP entry inspection shares the parent-identity lane.
+        self.cancel(pane, crate::app::RequestKind::ParentIdentity);
     }
 }
 
