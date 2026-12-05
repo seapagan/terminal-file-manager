@@ -14,9 +14,7 @@ SCHEMA = {
 }
 
 
-def _summarize(cases: Path, results: Path) -> None:
-    with cases.open(newline="") as stream:
-        expected = [tuple(row[:3]) for row in csv.reader(stream)]
+def _read_samples(results: Path) -> dict[tuple[str, ...], list[list[str]]]:
     samples: dict[tuple[str, ...], list[list[str]]] = defaultdict(list)
     with results.open(newline="") as stream:
         for row in csv.reader(stream):
@@ -24,6 +22,13 @@ def _summarize(cases: Path, results: Path) -> None:
             if kind != "peak_kib":
                 key = (*row[:3], kind)
                 samples[key].append(row)
+    return samples
+
+
+def _summarize(cases: Path, results: Path) -> None:
+    with cases.open(newline="") as stream:
+        expected = [tuple(row[:3]) for row in csv.reader(stream)]
+    samples = _read_samples(results)
     writer = csv.writer(sys.stdout)
     writer.writerow(("entries", "rules", "depth", "run", "metric", "samples", "median"))
     for case in expected:
