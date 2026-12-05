@@ -197,8 +197,9 @@ impl Pool {
     pub(crate) fn sftp_directory_check(
         &self,
         pane: usize,
-    ) -> impl FnOnce(&[u8]) -> Result<(), String> + Send + use<> {
-        let session = self.sftp[pane].clone();
+    ) -> impl FnOnce(&[u8]) -> Result<(), crate::path_copy::PreparationError> + Send + use<> {
+        let session = self.sftp[pane].as_ref().map(Arc::downgrade);
+        let mut changed = self.sftp_validations[pane].subscribe();
         let handle = self
             .runtime
             .as_ref()
@@ -206,13 +207,30 @@ impl Pool {
             .handle()
             .clone();
         move |path| {
+            use crate::path_copy::PreparationError;
+            if changed.has_changed().unwrap_or(true) {
+                return Err(PreparationError::Cancelled);
+            }
             let session = session
+                .and_then(|session| session.upgrade())
                 .filter(|session| !session.is_closed())
                 .ok_or("SSH is disconnected. Use Alt+s to reconnect.")?;
             handle
-                .block_on(session.list_sftp(Some(path)))
+                .block_on(validate_directory(&session, path, &mut changed))
                 .map(|_| ())
-                .map_err(|error| error.to_string())
+                .map_err(|error| {
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        PreparationError::Cancelled
+                    } else {
+                        error.to_string().into()
+                    }
+                })
+        }
+    }
+
+    pub(crate) fn cancel_sftp_validations(&self) {
+        for validation in &self.sftp_validations {
+            validation.send_replace(());
         }
     }
 
@@ -274,11 +292,31 @@ impl Pool {
     }
 
     fn cancel_sftp_reads(&mut self, pane: usize) {
+        self.sftp_validations[pane].send_replace(());
         self.cancel(pane, crate::app::RequestKind::Listing);
         self.cancel(pane, crate::app::RequestKind::Metadata);
         // SFTP entry inspection shares the parent-identity lane.
         self.cancel(pane, crate::app::RequestKind::ParentIdentity);
     }
+}
+
+async fn validate_directory(
+    session: &Session,
+    path: &[u8],
+    changed: &mut tokio::sync::watch::Receiver<()>,
+) -> io::Result<()> {
+    let (cancel, cancelled) = oneshot::channel();
+    let listing = session.browse_sftp(path, false, cancelled);
+    tokio::pin!(listing);
+    let result = tokio::select! {
+        biased;
+        _ = changed.changed() => {
+            drop(cancel);
+            listing.await
+        }
+        result = &mut listing => result,
+    };
+    result.map(|_| ())
 }
 
 async fn finish_retiring(retiring: &mut tokio::task::JoinSet<io::Result<()>>) -> io::Result<()> {

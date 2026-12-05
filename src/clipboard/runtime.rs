@@ -1,6 +1,6 @@
 //! At most one clipboard command runs outside the UI event loop.
 use super::{ClipboardError, Delivery};
-use crate::path_copy::{BaseRequest, CopyRequest, ValidatedBase};
+use crate::path_copy::{BaseRequest, CopyRequest, PreparationError, ValidatedBase};
 use std::{
     io::Write,
     sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
@@ -15,11 +15,13 @@ pub struct Runtime {
 enum Work {
     Copy(Delivery),
     Base(ValidatedBase),
+    Cancelled,
 }
 
 pub enum Completion {
     Message(String),
     Base(ValidatedBase),
+    Cancelled,
 }
 
 impl Runtime {
@@ -30,7 +32,7 @@ impl Runtime {
     pub fn start(&mut self, request: CopyRequest, fallback: bool) -> Result<(), String> {
         self.start_preparing(
             request.scope.clone(),
-            move || request.prepare(),
+            move || request.prepare().map_err(Into::into),
             move |text| super::copy(text.as_bytes(), fallback),
         )
     }
@@ -39,7 +41,7 @@ impl Runtime {
         &mut self,
         request: CopyRequest,
         fallback: bool,
-        check: impl FnOnce(&[u8]) -> Result<(), String> + Send + 'static,
+        check: impl FnOnce(&[u8]) -> Result<(), PreparationError> + Send + 'static,
     ) -> Result<(), String> {
         let scope = request.scope.clone();
         self.start_preparing(
@@ -66,19 +68,25 @@ impl Runtime {
         copy: impl FnOnce(String) -> Result<Delivery, ClipboardError> + Send + 'static,
     ) -> Result<(), String> {
         let scope = request.scope.clone();
-        self.start_preparing(scope, move || request.prepare_using(inspect), copy)
+        self.start_preparing(
+            scope,
+            move || request.prepare_using(inspect).map_err(Into::into),
+            copy,
+        )
     }
 
     fn start_preparing(
         &mut self,
         scope: String,
-        prepare: impl FnOnce() -> Result<String, String> + Send + 'static,
+        prepare: impl FnOnce() -> Result<String, PreparationError> + Send + 'static,
         copy: impl FnOnce(String) -> Result<Delivery, ClipboardError> + Send + 'static,
     ) -> Result<(), String> {
         self.spawn(scope, move || {
-            copy(prepare()?)
-                .map(Work::Copy)
-                .map_err(|error| error.to_string())
+            complete_preparation(prepare(), |text| {
+                copy(text)
+                    .map(Work::Copy)
+                    .map_err(|error| error.to_string())
+            })
         })
     }
 
@@ -91,12 +99,13 @@ impl Runtime {
     pub(crate) fn start_base_checked(
         &mut self,
         request: BaseRequest,
-        check: impl FnOnce(&[u8]) -> Result<(), String> + Send + 'static,
+        check: impl FnOnce(&[u8]) -> Result<(), PreparationError> + Send + 'static,
     ) -> Result<(), String> {
         self.spawn("relative-path base".into(), move || {
-            request
-                .prepare_checked(crate::fs::inspect_identity, check)
-                .map(Work::Base)
+            complete_preparation(
+                request.prepare_checked(crate::fs::inspect_identity, check),
+                |base| Ok(Work::Base(base)),
+            )
         })
     }
 
@@ -165,6 +174,17 @@ impl Runtime {
     }
 }
 
+fn complete_preparation<T>(
+    result: Result<T, PreparationError>,
+    ready: impl FnOnce(T) -> Result<Work, String>,
+) -> Result<Work, String> {
+    match result {
+        Ok(value) => ready(value),
+        Err(PreparationError::Cancelled) => Ok(Work::Cancelled),
+        Err(PreparationError::Message(error)) => Err(error),
+    }
+}
+
 fn complete(
     result: Result<Work, String>,
     scope: &str,
@@ -173,6 +193,7 @@ fn complete(
     result.and_then(|work| match work {
         Work::Copy(delivery) => finish(delivery, scope, terminal).map(Completion::Message),
         Work::Base(request) => Ok(Completion::Base(request)),
+        Work::Cancelled => Ok(Completion::Cancelled),
     })
 }
 

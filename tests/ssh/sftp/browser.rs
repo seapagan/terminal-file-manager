@@ -1,4 +1,6 @@
 //! Exercise the instrumented application against the owned loopback SSH fixture.
+#[path = "browser/clipboard.rs"]
+mod clipboard;
 #[path = "browser/hosts.rs"]
 pub(crate) mod hosts;
 #[path = "browser/interactive.rs"]

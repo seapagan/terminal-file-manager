@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 const PANE_COUNT: usize = 2;
 const LANE_COUNT: usize = 4 * PANE_COUNT;
@@ -114,6 +114,7 @@ pub struct Pool {
     context: IgnoreContext,
     metrics: Arc<Metrics>,
     sftp: [Option<Arc<ssh::Connection>>; PANE_COUNT],
+    sftp_validations: [watch::Sender<()>; PANE_COUNT],
     retire: Option<ssh::Retire>,
     retirements: ssh::Retirements,
     retiring_ssh: tokio::task::JoinSet<io::Result<()>>,
@@ -150,6 +151,7 @@ impl Pool {
             context,
             metrics: Arc::default(),
             sftp: Default::default(),
+            sftp_validations: std::array::from_fn(|_| watch::channel(()).0),
             retire: Some(retire),
             retirements,
             retiring_ssh: tokio::task::JoinSet::new(),

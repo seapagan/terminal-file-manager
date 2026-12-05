@@ -5,6 +5,33 @@ use russh_sftp::protocol::SftpString;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
+pub(crate) enum PreparationError {
+    Message(String),
+    Cancelled,
+}
+
+impl PreparationError {
+    pub(crate) fn message(self) -> String {
+        match self {
+            Self::Message(message) => message,
+            Self::Cancelled => "SSH path validation cancelled".into(),
+        }
+    }
+}
+
+impl From<String> for PreparationError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for PreparationError {
+    fn from(message: &str) -> Self {
+        Self::Message(message.into())
+    }
+}
+
+#[derive(Debug)]
 pub struct CopyRequest {
     pub scope: String,
     work: Work,
@@ -115,13 +142,14 @@ impl CopyRequest {
         inspect: impl FnMut(&Path) -> Entry,
     ) -> Result<String, String> {
         self.prepare_checked(inspect, missing_sftp)
+            .map_err(PreparationError::message)
     }
 
     pub(crate) fn prepare_checked(
         self,
         mut inspect: impl FnMut(&Path) -> Entry,
-        check: impl FnOnce(&[u8]) -> Result<(), String>,
-    ) -> Result<String, String> {
+        check: impl FnOnce(&[u8]) -> Result<(), PreparationError>,
+    ) -> Result<String, PreparationError> {
         match self.work {
             Work::Native(work) => {
                 work.validate(&mut inspect)?;
@@ -132,12 +160,13 @@ impl CopyRequest {
                         work.base.as_deref(),
                     )
                 }))
+                .map_err(Into::into)
             }
             Work::Sftp { values, format, .. } => {
                 if let paths::RemoteFormat::Relative(base) = &format {
                     validate_sftp_base(base, check)?;
                 }
-                batch(values.iter().map(|path| format.text(path.as_bytes())))
+                batch(values.iter().map(|path| format.text(path.as_bytes()))).map_err(Into::into)
             }
         }
     }
@@ -188,21 +217,26 @@ impl Native {
     }
 }
 
-fn missing_sftp(_: &[u8]) -> Result<(), String> {
+fn missing_sftp(_: &[u8]) -> Result<(), PreparationError> {
     Err("SSH session is unavailable".into())
 }
 
 fn validate_sftp_base(
     path: &SftpString,
-    check: impl FnOnce(&[u8]) -> Result<(), String>,
-) -> Result<(), String> {
+    check: impl FnOnce(&[u8]) -> Result<(), PreparationError>,
+) -> Result<(), PreparationError> {
     if !path.as_bytes().starts_with(b"/") {
         return Err("The SSH server did not provide an absolute path".into());
     }
     check(path.as_bytes()).map_err(|error| {
-        let shown = crate::ui::clean(&String::from_utf8_lossy(path.as_bytes()));
-        let error = crate::ui::clean(&error);
-        format!("Cannot read SSH relative-path base '{shown}': {error}. Choose an accessible directory with Set base or Other base")
+        match error {
+            PreparationError::Message(error) => {
+                let shown = crate::ui::clean(&String::from_utf8_lossy(path.as_bytes()));
+                let error = crate::ui::clean(&error);
+                format!("Cannot read SSH relative-path base '{shown}': {error}. Choose an accessible directory with Set base or Other base").into()
+            }
+            PreparationError::Cancelled => PreparationError::Cancelled,
+        }
     })
 }
 
@@ -235,13 +269,14 @@ impl BaseRequest {
         inspect: impl FnMut(&Path) -> Entry,
     ) -> Result<ValidatedBase, String> {
         self.prepare_checked(inspect, missing_sftp)
+            .map_err(PreparationError::message)
     }
 
     pub(crate) fn prepare_checked(
         self,
         mut inspect: impl FnMut(&Path) -> Entry,
-        check: impl FnOnce(&[u8]) -> Result<(), String>,
-    ) -> Result<ValidatedBase, String> {
+        check: impl FnOnce(&[u8]) -> Result<(), PreparationError>,
+    ) -> Result<ValidatedBase, PreparationError> {
         match &self.path {
             NavigationTarget::Sftp(path) => validate_sftp_base(path, check)?,
             NavigationTarget::Native(_) => {

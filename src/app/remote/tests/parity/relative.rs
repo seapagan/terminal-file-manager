@@ -122,7 +122,8 @@ fn ssh_relative_copy_validates_the_base_and_suggests_url_for_raw_output() {
                     }
                 },
             )
-            .unwrap_err();
+            .unwrap_err()
+            .message();
         assert!(error.contains(if denied {
             "Permission denied"
         } else {

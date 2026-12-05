@@ -52,6 +52,7 @@ fn wait(runtime: &mut Runtime, terminal: &mut dyn Write) -> Result<String, Strin
             return result.map(|done| match done {
                 Completion::Message(message) => message,
                 Completion::Base(_) => panic!("unexpected base result"),
+                Completion::Cancelled => panic!("unexpected cancellation"),
             });
         }
         assert!(Instant::now() < deadline, "worker result");

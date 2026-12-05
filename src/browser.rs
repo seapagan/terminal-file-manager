@@ -158,6 +158,7 @@ fn drive(
             dirty = true;
         }
     }
+    pool.cancel_sftp_validations();
     clipboard::shutdown(controller, &mut clipboard)
 }
 

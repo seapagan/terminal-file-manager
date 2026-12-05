@@ -3,6 +3,7 @@ mod base;
 mod directory;
 mod request;
 use directory::Directory;
+pub(crate) use request::PreparationError;
 pub use request::{BaseRequest, CopyRequest, ValidatedBase};
 mod focus;
 mod paths;

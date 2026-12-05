@@ -11,7 +11,8 @@ pub(super) fn collect(c: &mut Controller, runtime: &mut Runtime) -> bool {
     };
     let message = result.and_then(|done| apply(c, done));
     match message {
-        Ok(message) => c.app.status = message.into(),
+        Ok(Some(message)) => c.app.status = message.into(),
+        Ok(None) => return false,
         Err(error) => c.app.notify(Severity::Error, error),
     }
     true
@@ -27,15 +28,18 @@ pub(super) fn shutdown(c: &mut Controller, runtime: &mut Runtime) -> std::io::Re
     result
         .and_then(|done| apply(c, done))
         .map(|message| {
-            c.app.status = message.into();
+            if let Some(message) = message {
+                c.app.status = message.into();
+            }
         })
         .map_err(std::io::Error::other)
 }
 
-fn apply(c: &mut Controller, done: Completion) -> Result<String, String> {
+fn apply(c: &mut Controller, done: Completion) -> Result<Option<String>, String> {
     match done {
-        Completion::Message(message) => Ok(message),
-        Completion::Base(request) => request.apply(&mut c.app),
+        Completion::Message(message) => Ok(Some(message)),
+        Completion::Base(request) => request.apply(&mut c.app).map(Some),
+        Completion::Cancelled => Ok(None),
     }
 }
 
