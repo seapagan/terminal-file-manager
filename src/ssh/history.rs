@@ -44,6 +44,10 @@ pub(crate) enum Change {
         original: Recent,
         replacement: Recent,
     },
+    RenameManaged {
+        original: String,
+        replacement: String,
+    },
 }
 
 #[derive(Default)]
@@ -68,19 +72,33 @@ impl History {
                 original,
                 replacement,
             } => {
-                let index = self.0.iter().position(|previous| *previous == original).ok_or_else(
-                    || io::Error::other("SSH history entry changed or was removed. Reopen SSH hosts to refresh.")
-                )?;
-                if original == replacement {
-                    return Ok(());
+                if !self.replace(original, replacement)? {
+                    return Err(io::Error::other(
+                        "SSH history entry changed or was removed. Reopen SSH hosts to refresh.",
+                    ));
                 }
-                if self.0.contains(&replacement) {
-                    return Err(io::Error::other("That endpoint is already in SSH history"));
-                }
-                self.0[index] = replacement;
+            }
+            Change::RenameManaged {
+                original,
+                replacement,
+            } => {
+                self.replace(Recent::Managed(original), Recent::Managed(replacement))?;
             }
         }
         Ok(())
+    }
+
+    fn replace(&mut self, original: Recent, replacement: Recent) -> io::Result<bool> {
+        let Some(index) = self.0.iter().position(|previous| *previous == original) else {
+            return Ok(false);
+        };
+        if original != replacement {
+            if self.0.contains(&replacement) {
+                return Err(io::Error::other("That endpoint is already in SSH history"));
+            }
+            self.0[index] = replacement;
+        }
+        Ok(true)
     }
 
     pub(crate) fn load(path: &Path) -> io::Result<Self> {
@@ -146,6 +164,30 @@ fn with_lock<T>(lock: fs::File, write: impl FnOnce() -> io::Result<T>) -> io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renaming_a_saved_host_updates_only_an_existing_recent_reference() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("ssh-history");
+        let original = Recent::Managed("office".into());
+        let unrelated = Recent::Managed("home".into());
+        let updated = Recent::Managed("office-new".into());
+        let rename = || Change::RenameManaged {
+            original: "office".into(),
+            replacement: "office-new".into(),
+        };
+
+        History::change(&path, Change::Use(unrelated.clone())).unwrap();
+        assert_eq!(
+            History::change(&path, rename()).unwrap().entries(),
+            std::slice::from_ref(&unrelated)
+        );
+        History::change(&path, Change::Use(original)).unwrap();
+        assert_eq!(
+            History::change(&path, rename()).unwrap().entries(),
+            [updated, unrelated]
+        );
+    }
 
     #[test]
     fn stale_history_edits_preserve_the_current_file() {

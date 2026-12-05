@@ -449,7 +449,10 @@ impl Dialog {
                     original: original.clone(),
                     replacement: profile,
                 },
-                Some(replace(Recent::Managed(original.name.clone()), replacement)),
+                Some(history::Change::RenameManaged {
+                    original: original.name.clone(),
+                    replacement: name.into(),
+                }),
             ),
             EditSource::Promote(endpoint) => (
                 Change::Add(profile),
