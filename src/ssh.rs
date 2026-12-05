@@ -66,6 +66,7 @@ pub struct Session {
     forward: tokio::sync::Mutex<Option<handshake::Forward>>,
     capacity: capabilities::Capacity,
     jumps: Vec<Session>,
+    direct_endpoint: Option<endpoint::Endpoint>,
     host_key: PublicKey,
     authentication: Option<Authentication>,
     ignore: Box<tokio::sync::Mutex<sftp::rules::Cache>>,
@@ -110,6 +111,11 @@ impl Session {
         )
         .await?;
         session.login(user, credentials).await?;
+        session.direct_endpoint = Some(endpoint::Endpoint {
+            user: user.into(),
+            host: host.into(),
+            port,
+        });
         Ok(session)
     }
 
@@ -147,6 +153,7 @@ impl Session {
             forward: Default::default(),
             capacity: Default::default(),
             jumps: Vec::new(),
+            direct_endpoint: None,
             host_key,
             authentication: None,
             ignore: Default::default(),
@@ -214,6 +221,10 @@ impl Session {
                 .clone()
                 .expect("authenticated SSH session"),
         }
+    }
+
+    pub(crate) fn direct_endpoint(&self) -> Option<endpoint::Endpoint> {
+        self.direct_endpoint.clone()
     }
 
     /// Send SSH disconnect and wait for the local SSH transport to close.

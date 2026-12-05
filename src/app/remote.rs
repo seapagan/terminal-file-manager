@@ -4,7 +4,7 @@ use crate::{
     fs::{Entry, EntryKind},
     navigation::remote_parent,
 };
-use russh_sftp::{client::fs::ReadDir, protocol::SftpString};
+use russh_sftp::{client::fs::DirEntry, protocol::SftpString};
 use std::collections::HashSet;
 
 mod ignore;
@@ -41,8 +41,16 @@ struct Navigation {
 
 impl App {
     /// Install the initial listing in the selected pane.
-    pub(crate) fn install_sftp(&mut self, id: usize, path: SftpString, entries: ReadDir) {
+    pub(crate) fn install_sftp(
+        &mut self,
+        id: usize,
+        path: SftpString,
+        entries: impl Iterator<Item = DirEntry>,
+        endpoint: crate::ssh::endpoint::Endpoint,
+        identity: crate::ssh::FilesystemIdentity,
+    ) {
         self.install_remote_rows(id, path, remote_entries(entries));
+        self.identify_sftp(id, endpoint, identity);
     }
 
     fn install_remote_rows(&mut self, id: usize, path: SftpString, entries: Vec<Entry>) {
@@ -445,7 +453,7 @@ impl Pane {
     }
 }
 
-pub(crate) fn remote_entries(entries: ReadDir) -> Vec<Entry> {
+pub(crate) fn remote_entries(entries: impl Iterator<Item = DirEntry>) -> Vec<Entry> {
     entries
         .enumerate()
         .map(|(order, entry)| Entry::from_sftp(entry, order))

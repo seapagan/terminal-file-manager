@@ -185,13 +185,14 @@ fn complete(
                 .pane;
             let identity = connected.session.filesystem_identity();
             pool.install_connection(pane, connected.session);
-            controller
-                .app
-                .install_sftp(pane, connected.path, connected.rows);
+            controller.app.install_sftp(
+                pane,
+                connected.path,
+                connected.rows,
+                connected.endpoint.clone(),
+                identity,
+            );
             pool.discover_ssh(pane);
-            controller
-                .app
-                .identify_sftp(pane, connected.endpoint.clone(), identity);
             controller.app.ssh_history.record(connected.recent.clone());
             controller.ssh_history_update = Some(connected.recent);
             controller.app.ssh_dialog = None;

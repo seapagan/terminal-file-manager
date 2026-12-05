@@ -280,6 +280,7 @@ async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {
         opens: Default::default(),
         capacity: Default::default(),
         jumps: Vec::new(),
+        direct_endpoint: None,
         host_key,
         authentication: Some(crate::ssh::Authentication::Password),
         ignore: Default::default(),

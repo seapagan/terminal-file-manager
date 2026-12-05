@@ -82,6 +82,50 @@ fn shortened_ssh_header_and_picker_send_exact_ancestor_bytes() {
 }
 
 #[test]
+fn ssh_header_preserves_the_unicode_leaf_and_connection_state_within_its_border() {
+    let mut app = App::new("/local".into());
+    app.install_remote_rows(
+        1,
+        "/long-parent/another-parent/界e\u{301}".into(),
+        Vec::new(),
+    );
+    app.active = 1;
+    for (state, suffix) in [
+        (Link::Online, ""),
+        (Link::Reconnecting, " [reconnecting]"),
+        (Link::Disconnected, " [disconnected]"),
+        (Link::Stale, " [stale]"),
+    ] {
+        app.ssh_unavailable(1, state);
+        let header = remote_header(&app, 40);
+        assert!(header.starts_with("> SSH read-only "), "{header:?}");
+        assert!(
+            header
+                .trim_end_matches('═')
+                .ends_with(&format!("…/界 e\u{301}{suffix}")),
+            "{header:?}"
+        );
+    }
+    app.ssh_unavailable(1, Link::Reconnecting);
+    assert_eq!(remote_header(&app, 15), "[reconnecting");
+}
+
+fn remote_header(app: &App, width: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
+    let theme = Theme::new(colored_text::ColorLevel::NoColor);
+    let mut pane = Rect::default();
+    terminal
+        .draw(|frame| pane = ui::render(frame, app, &theme).panes[1].unwrap())
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(pane.x, pane.y)].symbol(), "╔");
+    assert_eq!(buffer[(pane.right() - 1, pane.y)].symbol(), "╗");
+    (pane.x + 1..pane.right() - 1)
+        .map(|column| buffer[(column, pane.y)].symbol())
+        .collect()
+}
+
+#[test]
 fn header_parent_keeps_cursor_and_old_hits_expire_on_same_path_replacement() {
     let mut app = remote_app();
     let path: SftpString = b"/name-\xff".as_slice().into();
