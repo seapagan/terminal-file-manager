@@ -156,7 +156,7 @@ async fn skips_discovery_on_a_single_session_transport_and_keeps_browsing() {
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
         ("SSH read-only", "\x1bs"),
-        ("Remote exec: unavailable", "\r\x1bl"),
+        ("SSH session slots: 1 (reduced)", "\r\x1bl"),
         ("Go to directory", "\x1b[H\r"),
         ("root-marker", "q"),
     ]);
@@ -174,7 +174,7 @@ async fn a_stalled_probe_leaves_two_pooled_listing_slots_on_a_limited_transport(
     let (events, mut received) = mpsc::unbounded_channel();
     let (release, blocked) = oneshot::channel();
     server.events = Some(events);
-    server.max_sessions = Some(4);
+    server.max_sessions = Some(3);
     server.list_gates = [None, None, Some(blocked)].into();
     let peer = Peer::start_with(server).await;
     let home = browser::pooling::listing_home(&peer);

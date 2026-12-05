@@ -1,13 +1,15 @@
 //! Keep an open confirmation owned after its caller times out or cancels.
 use std::{io, sync::Arc};
+mod handoff;
+pub(super) use handoff::UNCONFIRMED_RELEASE;
 
 use russh::{Channel, client};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 
-use super::sftp::close_channel;
+use super::{capabilities::Slot, sftp::close_channel};
 
 pub(super) type SessionChannel = Channel<client::Msg>;
-pub(super) type OpenedSession = (SessionChannel, Option<OwnedSemaphorePermit>);
+pub(super) type OpenedSession = (SessionChannel, Option<Arc<Slot>>);
 
 const FOREGROUND_OPENS: u32 = 4;
 
@@ -38,7 +40,7 @@ impl Openers {
         &self,
         handle: &Arc<client::Handle<H>>,
         priority: Priority,
-        slot: Option<OwnedSemaphorePermit>,
+        slot: Option<Arc<Slot>>,
     ) -> io::Result<OpenedSession>
     where
         H: client::Handler + Send + Sync + 'static,
@@ -52,6 +54,9 @@ impl Openers {
         let handle = handle.clone();
         let mut stop = self.stop.subscribe();
         tokio::spawn(async move {
+            if reply.is_closed() {
+                return;
+            }
             let opened = tokio::select! {
                 biased;
                 _ = stop.wait_for(|stopped| *stopped) => None,

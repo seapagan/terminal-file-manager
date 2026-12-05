@@ -1,0 +1,217 @@
+use super::*;
+use crate::ssh::PinnedHost;
+use russh::{
+    Channel, ChannelId, ChannelOpenFailure, client,
+    keys::{PrivateKey, ssh_key::private::Ed25519Keypair},
+    server,
+};
+use std::{future::Future, sync::Arc};
+use tokio::{io::duplex, sync::mpsc, time::timeout};
+
+struct OneSlot {
+    opened: mpsc::UnboundedSender<ChannelId>,
+    closed: mpsc::UnboundedSender<ChannelId>,
+    delay: Option<oneshot::Receiver<()>>,
+    active: Option<ChannelId>,
+    eof: Option<oneshot::Sender<ChannelId>>,
+}
+
+impl server::Handler for OneSlot {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, _: &str, _: &str) -> Result<server::Auth, Self::Error> {
+        Ok(server::Auth::Accept)
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<server::Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        if self.active.is_some() {
+            reply.reject(ChannelOpenFailure::ResourceShortage).await;
+        } else {
+            self.active = Some(channel.id());
+            self.opened.send(channel.id()).unwrap();
+            if let Some(delay) = self.delay.take() {
+                tokio::spawn(async move {
+                    delay.await.unwrap();
+                    reply.accept().await;
+                });
+            } else {
+                reply.accept().await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn channel_eof(
+        &mut self,
+        id: ChannelId,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        self.eof.take().unwrap().send(id).unwrap();
+        Ok(())
+    }
+
+    async fn channel_close(
+        &mut self,
+        id: ChannelId,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        assert_eq!(self.active.take(), Some(id));
+        self.closed.send(id).unwrap();
+        Ok(())
+    }
+}
+
+async fn polls_pending<T>(future: impl Future<Output = T>) {
+    tokio::select! {
+        biased;
+        _ = future => panic!("operation unexpectedly finished"),
+        () = std::future::ready(()) => {}
+    }
+}
+
+#[tokio::test]
+async fn a_browse_waits_for_the_interrupted_measurements_late_open_to_close() {
+    timeout(PROBE_TIMEOUT, verify_handoff()).await.unwrap();
+}
+
+async fn verify_handoff() {
+    let (confirm, delay) = oneshot::channel();
+    let (opened, mut opens) = mpsc::unbounded_channel();
+    let (closed, mut closes) = mpsc::unbounded_channel();
+    let (client, peer) = start(OneSlot {
+        opened,
+        closed,
+        delay: Some(delay),
+        active: None,
+        eof: None,
+    })
+    .await;
+    {
+        let mut cancelled = None;
+        let measurement = measure(&client, &mut cancelled);
+        tokio::pin!(measurement);
+        let measuring_channel = tokio::select! {
+            id = opens.recv() => id.unwrap(),
+            _ = &mut measurement => panic!("open is still unanswered"),
+        };
+        let (admit, mut admitted) = oneshot::channel();
+        let listing = async {
+            let slot = client.capacity.acquire(Work::Browse).await;
+            admit.send(()).unwrap();
+            client
+                .opens
+                .open(&client.handle, Priority::Foreground, Some(slot))
+                .await
+        };
+        tokio::pin!(listing);
+        polls_pending(&mut listing).await;
+        polls_pending(&mut measurement).await;
+        polls_pending(&mut listing).await;
+        if admitted.try_recv().is_ok() {
+            let error = (&mut listing)
+                .await
+                .err()
+                .expect("peer's sole slot is held");
+            panic!("browsing was admitted before the delayed OPEN was closed: {error}");
+        }
+        confirm.send(()).unwrap();
+        let (channel, _slot) = (&mut listing).await.unwrap();
+        assert_eq!(closes.recv().await.unwrap(), measuring_channel);
+        let browse_channel = opens.recv().await.unwrap();
+        close_channel(channel).await.unwrap();
+        assert_eq!(closes.recv().await.unwrap(), browse_channel);
+    }
+    client.disconnect().await.unwrap();
+    peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stalled_yield_reports_busy_without_releasing_the_slot_or_transport() {
+    timeout(PROBE_TIMEOUT, verify_stalled_yield())
+        .await
+        .unwrap();
+}
+
+async fn verify_stalled_yield() {
+    let (opened, mut opens) = mpsc::unbounded_channel();
+    let (closed, _closes) = mpsc::unbounded_channel();
+    let (observe, eof) = oneshot::channel();
+    let (client, peer) = start(OneSlot {
+        opened,
+        closed,
+        delay: None,
+        active: None,
+        eof: Some(observe),
+    })
+    .await;
+    let slot = client.capacity.acquire(Work::Ignore).await;
+    let (channel, slot) = client
+        .opens
+        .open(&client.handle, Priority::Foreground, Some(slot))
+        .await
+        .unwrap();
+    let server_channel = opens.recv().await.unwrap();
+    let handoff =
+        client
+            .opens
+            .finish_release(channel, slot.unwrap(), false, std::time::Duration::ZERO);
+    let error = handoff.await.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(eof.await.unwrap(), server_channel);
+    let error = client
+        .list_sftp(None)
+        .await
+        .err()
+        .expect("unconfirmed release");
+    assert_eq!(error.to_string(), crate::ssh::channels::UNCONFIRMED_RELEASE);
+    assert!(
+        opens.try_recv().is_err(),
+        "foreground sent an OPEN before release"
+    );
+    assert!(!client.is_closed());
+    peer.handle().close(server_channel).await.unwrap();
+    drop(client.capacity.acquire(Work::Browse).await);
+    client.disconnect().await.unwrap();
+    peer.await.unwrap();
+}
+
+async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {
+    let (client_stream, server_stream) = duplex(65536);
+    let key = PrivateKey::from(Ed25519Keypair::from_seed(&[11; 32]));
+    let host_key = key.public_key().clone();
+    let config = Arc::new(server::Config {
+        keys: vec![key],
+        ..Default::default()
+    });
+    let peer = tokio::spawn(server::run_stream(config, server_stream, handler));
+    let pin = PinnedHost::Pinned(host_key.clone());
+    let mut handle = client::connect_stream(
+        pin.config(russh::Preferred::DEFAULT).unwrap().into(),
+        client_stream,
+        pin,
+    )
+    .await
+    .unwrap();
+    assert!(
+        handle
+            .authenticate_password("fixture", "fixture")
+            .await
+            .unwrap()
+            .success()
+    );
+    let transport = Session {
+        handle: Arc::new(handle),
+        opens: Default::default(),
+        capacity: Default::default(),
+        jumps: Vec::new(),
+        host_key,
+        authentication: Some(crate::ssh::Authentication::Password),
+        ignore: Default::default(),
+    };
+    (transport, peer.await.unwrap().unwrap())
+}

@@ -1,7 +1,10 @@
 use std::io;
 
 use russh_sftp::{client::RawSftpSession, extensions, protocol::Version};
-use tokio::{sync::oneshot, time::timeout};
+use tokio::{
+    sync::oneshot,
+    time::{Instant, timeout_at},
+};
 
 use super::PROBE_TIMEOUT;
 use crate::ssh::{
@@ -51,20 +54,21 @@ pub(super) async fn probe(
     channel: SessionChannel,
     cancelled: &mut Option<oneshot::Receiver<()>>,
 ) -> io::Result<Protocol> {
+    let deadline = Instant::now() + PROBE_TIMEOUT;
     use_sftp_stream(channel, cancelled, PROBE_TIMEOUT, async |stream| {
         let sftp = RawSftpSession::new(stream);
         sftp.set_timeout(PROBE_TIMEOUT.as_secs());
-        let result = inspect(&sftp).await;
+        let result = inspect(&sftp, deadline).await;
         let _ = sftp.close_session();
         result
     })
     .await
 }
 
-async fn inspect(sftp: &RawSftpSession) -> io::Result<Protocol> {
-    let version = sftp
-        .init()
+async fn inspect(sftp: &RawSftpSession, deadline: Instant) -> io::Result<Protocol> {
+    let version = timeout_at(deadline, sftp.init())
         .await
+        .map_err(|_| crate::ssh::timed_out("SFTP capability negotiation timed out"))?
         .map_err(|error| sftp_error("SFTP capability negotiation", error))?;
     let has_limits = version
         .extensions
@@ -72,7 +76,7 @@ async fn inspect(sftp: &RawSftpSession) -> io::Result<Protocol> {
         .is_some_and(|v| v == "1");
     let mut protocol = Protocol::from(version);
     // Keep the announcement even if optional requests are refused or stall.
-    let _ = timeout(PROBE_TIMEOUT, async {
+    let _ = timeout_at(deadline, async {
         if let Ok(attributes) = sftp.stat(".").await {
             protocol.metadata = Some(Metadata {
                 size: attributes.attrs.size.is_some(),

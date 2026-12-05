@@ -140,20 +140,28 @@ async fn late_open(cancelled: bool) {
         mut closed,
         confirm,
     } = fixture;
-    let foreground = Arc::new(tokio::sync::Semaphore::new(1));
+    let foreground = super::super::capabilities::Capacity::default();
     let priority = if cancelled {
         Priority::Foreground
     } else {
         Priority::Discovery
     };
-    let slot = cancelled.then(|| foreground.clone().try_acquire_owned().unwrap());
+    let slot = if cancelled {
+        Some(foreground.acquire(Work::Browse).await)
+    } else {
+        None
+    };
     let late = abandon_open(&opens, &ssh, &mut opened, priority, slot, !cancelled).await;
     if cancelled {
-        assert_eq!(foreground.available_permits(), 0);
+        tokio::select! {
+            biased;
+            _ = foreground.acquire(Work::Browse) => panic!("late open released its slot"),
+            () = std::future::ready(()) => {}
+        }
     }
     confirm.send(()).unwrap();
     assert_eq!(closed.recv().await, Some(late));
-    let _released = foreground.acquire().await.unwrap();
+    let _released = foreground.acquire(Work::Browse).await;
     let (next, _) = opens.open(&ssh, Priority::Foreground, None).await.unwrap();
     let next_id = opened.recv().await.unwrap();
     close_channel(next).await.unwrap();
@@ -267,7 +275,7 @@ async fn abandon_open(
     ssh: &Arc<client::Handle<Client>>,
     opened: &mut mpsc::UnboundedReceiver<ChannelId>,
     priority: Priority,
-    slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    slot: Option<Arc<super::super::capabilities::Slot>>,
     expires: bool,
 ) -> ChannelId {
     let opening = opens.open(ssh, priority, slot);

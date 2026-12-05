@@ -21,7 +21,9 @@ pub(super) struct Files {
 }
 
 impl Files {
-    fn new(gate: oneshot::Receiver<()>) -> (Arc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
+    pub(super) fn new(
+        gate: oneshot::Receiver<()>,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (opened, reads) = mpsc::unbounded_channel();
         let root = [
             (under_home(b".git"), b"gitdir: /worktree".to_vec()),
@@ -156,6 +158,7 @@ fn names(entries: &[&[u8]]) -> HashSet<Vec<u8>> {
 
 async fn setup(
     files: Arc<Files>,
+    fixture: Subsystem,
 ) -> (
     Peer,
     Arc<terminal_file_manager::ssh::Session>,
@@ -166,7 +169,7 @@ async fn setup(
     let peer = Peer::start_with(Subsystem {
         events: Some(events),
         ignore: Some(files),
-        ..Subsystem::default()
+        ..fixture
     })
     .await;
     let session = Arc::new(
@@ -196,7 +199,7 @@ const ENTRIES: &[&[u8]] = &[
 async fn inherited_and_nested_rules_use_raw_names_and_cache_until_refresh() {
     let (release, gate) = oneshot::channel();
     let (files, mut reads) = Files::new(gate);
-    let (peer, session, mut pool, _events) = setup(files.clone()).await;
+    let (peer, session, mut pool, _events) = setup(files.clone(), Subsystem::default()).await;
     let dir = under_home(b"nest");
     let get = request(&dir, false, ENTRIES);
     pool.submit(get.clone());
@@ -265,7 +268,7 @@ async fn close_fixture(peer: Peer, session: Arc<terminal_file_manager::ssh::Sess
     peer.server_finished().await.unwrap();
 }
 
-async fn wait_for_rule_open(reads: &mut mpsc::UnboundedReceiver<Vec<u8>>) {
+pub(super) async fn wait_for_rule_open(reads: &mut mpsc::UnboundedReceiver<Vec<u8>>) {
     timeout(LIMIT, async {
         while reads.recv().await.unwrap() != under_home(b".gitignore") {}
     })
@@ -274,10 +277,39 @@ async fn wait_for_rule_open(reads: &mut mpsc::UnboundedReceiver<Vec<u8>>) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_slot_resumes_ignore_after_prioritising_a_listing() {
+    let (release, gate) = oneshot::channel();
+    let (files, mut reads) = Files::new(gate);
+    let (observed, eof) = oneshot::channel();
+    let fixture = Subsystem {
+        max_sessions: Some(1),
+        handoff: Some(observed),
+        ..Subsystem::default()
+    };
+    let (peer, session, mut pool, _events) = setup(files, fixture).await;
+    let ignore = request(HOME, false, &[b"global.tmp"]);
+    pool.submit(ignore.clone());
+    wait_for_rule_open(&mut reads).await;
+    pool.submit(Request {
+        kind: RequestKind::SftpListing(HOME.into()),
+        ..ignore
+    });
+    let (channel, server) = timeout(LIMIT, eof).await.unwrap().unwrap();
+    release.send(()).unwrap();
+    server.close(channel).await.unwrap();
+    assert!(matches!(
+        pool.next(LIMIT).unwrap().value,
+        Value::SftpListing(Ok(_))
+    ));
+    assert_eq!(excluded(&mut pool), Some(names(&[b"global.tmp"])));
+    close_fixture(peer, session, pool).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_superseded_rule_read_releases_the_lane_and_the_ssh_session_remains_usable() {
     let (release, gate) = oneshot::channel();
     let (files, mut reads) = Files::new(gate);
-    let (peer, session, mut pool, _events) = setup(files).await;
+    let (peer, session, mut pool, _events) = setup(files, Subsystem::default()).await;
     pool.submit(request(HOME, false, ENTRIES));
     wait_for_rule_open(&mut reads).await;
     let newest = Request {
@@ -320,7 +352,7 @@ async fn checkout_config_prefers_its_byte_exact_excludes_path_over_home_config()
         );
         contents.insert(under_home(b"global-ignore"), b"home.cache\n".to_vec());
     }
-    let (peer, session, mut pool, _events) = setup(files).await;
+    let (peer, session, mut pool, _events) = setup(files, Subsystem::default()).await;
     pool.submit(request(HOME, false, &[b"home.cache", b"checkout.cache"]));
     assert_eq!(excluded(&mut pool), Some(names(&[b"checkout.cache"])));
     close_fixture(peer, session, pool).await;
@@ -350,7 +382,7 @@ async fn relative_excludes_from_global_configs_use_the_checkout_root() {
                 ),
             ]);
         }
-        let (peer, session, mut pool, _events) = setup(files).await;
+        let (peer, session, mut pool, _events) = setup(files, Subsystem::default()).await;
         pool.submit(request(
             &under_home(b"repo/sub"),
             false,

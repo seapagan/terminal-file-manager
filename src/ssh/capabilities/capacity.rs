@@ -1,98 +1,183 @@
-//! Prove that optional work leaves enough session slots for both panes.
+//! Admission for session channels on one authenticated transport.
+mod measure;
+#[cfg(test)]
+mod tests;
+
 use std::sync::Arc;
 
-use tokio::{
-    sync::{RwLock, Semaphore, oneshot},
-    time::{Instant, timeout_at},
-};
+use tokio::sync::{OnceCell, watch};
 
-use super::{PROBE_TIMEOUT, Session};
-use crate::ssh::{
-    channels::{Priority, SessionChannel},
-    sftp::{cancellation, close_channel},
-};
+pub(super) use measure::measure;
 
-// Two panes can list concurrently while the shared ignore cache loads rules.
-const FOREGROUND_SLOTS: usize = 3;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Evidence {
+    #[default]
+    Pending,
+    Usable(usize),
+    Inconclusive,
+}
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::ssh) enum Work {
+    Browse,
+    Ignore,
+    Probe,
+    Measure,
+    Waiting,
+}
+
+#[derive(Clone)]
 pub(in crate::ssh) struct Capacity {
-    pub(in crate::ssh) policy: RwLock<bool>,
-    pub(in crate::ssh) foreground: Arc<Semaphore>,
+    state: watch::Sender<State>,
+    pub(super) evidence: Arc<OnceCell<Evidence>>,
+}
+
+struct State {
+    limit: usize,
+    active: [usize; 5],
+    unconfirmed_release: bool,
 }
 
 impl Default for Capacity {
     fn default() -> Self {
         Self {
-            policy: RwLock::new(false),
-            foreground: Arc::new(Semaphore::new(FOREGROUND_SLOTS)),
+            state: watch::channel(State {
+                limit: 1,
+                active: [0; 5],
+                unconfirmed_release: false,
+            })
+            .0,
+            evidence: Arc::default(),
         }
     }
 }
 
-pub(super) async fn open_probe(
-    session: &Session,
-    cancelled: &mut Option<oneshot::Receiver<()>>,
-) -> Option<SessionChannel> {
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-    let mut policy = tokio::select! {
-        biased;
-        () = cancellation(cancelled) => return None,
-        guard = timeout_at(deadline, session.capacity.policy.write()) => guard.ok()?,
-    };
-    let mut spares = [None, None, None];
-    let probe = reserve(session, cancelled, deadline, &mut spares).await;
-    let [first, second, third] = spares;
-    let (first, second, third) = tokio::join!(release(first), release(second), release(third));
-    // Russh removes locally closed channels before delivering their peer CLOSE.
-    // An ordered ping confirms the server processed the unused-channel closes.
-    let processed = timeout_at(deadline, session.handle.send_ping())
-        .await
-        .is_ok_and(|result| result.is_ok());
-    let channel = probe?;
-    if first && second && third && processed {
-        *policy = true;
-        Some(channel)
-    } else {
-        drop(policy);
-        let _ = close_channel(channel).await;
-        None
+impl State {
+    fn count(&self, work: Work) -> usize {
+        self.active[work as usize]
     }
-}
 
-async fn reserve(
-    session: &Session,
-    cancelled: &mut Option<oneshot::Receiver<()>>,
-    deadline: Instant,
-    spares: &mut [Option<SessionChannel>; FOREGROUND_SLOTS],
-) -> Option<SessionChannel> {
-    let opens = async {
-        for spare in spares {
-            *spare = Some(
-                session
-                    .opens
-                    .open(&session.handle, Priority::Discovery, None)
-                    .await
-                    .ok()?
-                    .0,
-            );
+    fn admits(&self, work: Work) -> bool {
+        use Work::{Browse, Ignore, Measure, Probe, Waiting};
+        let browsing = self.count(Browse);
+        let background = self.count(Ignore) + self.count(Probe);
+        if self.count(Measure) != 0 || browsing + background >= self.limit {
+            return false;
         }
-        session
-            .opens
-            .open(&session.handle, Priority::Discovery, None)
-            .await
-            .ok()
-            .map(|(channel, _)| channel)
-    };
-    tokio::select! {
-        biased;
-        () = cancellation(cancelled) => None,
-        result = timeout_at(deadline, opens) => result.ok().flatten(),
+        match work {
+            Browse => browsing < 2,
+            Ignore | Probe => self.admits_background(work, background),
+            Measure => browsing + background + self.count(Waiting) == 0,
+            Waiting => true,
+        }
+    }
+
+    fn admits_background(&self, work: Work, background: usize) -> bool {
+        use Work::{Ignore, Probe, Waiting};
+        let reserved = self.limit.saturating_sub(1).clamp(1, 2);
+        self.count(Waiting) == 0
+            && background < (self.limit - reserved).max(1)
+            && self.count(work) == 0
+            && (work == Ignore || self.limit > 1 && work == Probe)
     }
 }
 
-async fn release(channel: Option<SessionChannel>) -> bool {
-    match channel {
-        Some(channel) => close_channel(channel).await.is_ok(),
-        None => false,
+impl Capacity {
+    pub(in crate::ssh) async fn acquire(&self, work: Work) -> Arc<Slot> {
+        let mut changes = self.state.subscribe();
+        let _waiting = (work == Work::Browse).then(|| self.enter(Work::Waiting));
+        loop {
+            if self.state.send_if_modified(|state| {
+                if !state.admits(work) {
+                    return false;
+                }
+                state.active[work as usize] += 1;
+                true
+            }) {
+                return Arc::new(Slot {
+                    capacity: self.clone(),
+                    work,
+                });
+            }
+            let _ = changes.changed().await;
+        }
+    }
+
+    fn enter(&self, work: Work) -> Slot {
+        self.state
+            .send_modify(|state| state.active[work as usize] += 1);
+        Slot {
+            capacity: self.clone(),
+            work,
+        }
+    }
+
+    pub(in crate::ssh) async fn yield_to_browsing(&self, work: Work) {
+        if work == Work::Browse {
+            return std::future::pending().await;
+        }
+        let _ = self
+            .state
+            .subscribe()
+            .wait_for(|state| {
+                state.count(Work::Waiting) > 0
+                    && (work == Work::Measure || work == Work::Ignore && state.limit == 1)
+            })
+            .await;
+    }
+
+    pub(super) fn measured(&self, evidence: Evidence) {
+        if let Evidence::Usable(limit) = evidence {
+            self.state.send_modify(|state| state.limit = limit);
+        }
+    }
+
+    pub(super) fn can_probe(&self) -> bool {
+        self.state.borrow().limit > 1
+    }
+
+    pub(in crate::ssh) async fn wait_for_unconfirmed_release(&self, work: Work) {
+        if work != Work::Browse {
+            return std::future::pending().await;
+        }
+        let _ = self
+            .state
+            .subscribe()
+            .wait_for(|state| state.unconfirmed_release)
+            .await;
+    }
+}
+
+pub(in crate::ssh) struct Slot {
+    capacity: Capacity,
+    work: Work,
+}
+
+impl Slot {
+    pub(in crate::ssh) fn is_sole_ignore(&self) -> bool {
+        self.work == Work::Ignore && self.capacity.state.borrow().limit == 1
+    }
+
+    pub(in crate::ssh) fn mark_unconfirmed_release(&self) {
+        self.capacity
+            .state
+            .send_modify(|state| state.unconfirmed_release = true);
+    }
+
+    pub(in crate::ssh) fn retain_uncertain_slot(&self) {
+        self.capacity.state.send_modify(|state| {
+            state.limit = state.limit.saturating_sub(1).max(1);
+        });
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.capacity.state.send_modify(|state| {
+            state.active[self.work as usize] -= 1;
+            if self.work == Work::Ignore {
+                state.unconfirmed_release = false;
+            }
+        });
     }
 }

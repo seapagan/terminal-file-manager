@@ -159,6 +159,45 @@ async fn remote_git_ignore_display_uses_the_existing_cycle_control() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_git_ignore_to_off_releases_the_only_slot_before_navigation() {
+    let (release, gate) = oneshot::channel();
+    let (files, mut reads) = super::ignore::Files::new(gate);
+    let (observe, eof) = oneshot::channel();
+    let (events, _received) = mpsc::unbounded_channel();
+    let peer = Peer::start_with(Subsystem {
+        events: Some(events),
+        ignore: Some(files),
+        max_sessions: Some(1),
+        handoff: Some(observe),
+        handoff_skip: 1,
+        ..Subsystem::default()
+    })
+    .await;
+    let home = pooling::listing_home(&peer);
+    fs::write(
+        home.root.path().join("config/tfm/config.toml"),
+        "ignore = \"hide\"\n",
+    )
+    .unwrap();
+    let mut browser = crate::proxy::Browser::new(home.command(), b"\x1b[?1049l");
+    browser.until(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", &home.password()),
+        ("SSH read-only", ""),
+    ]);
+    super::ignore::wait_for_rule_open(&mut reads).await;
+    browser.send(b"i");
+    let (channel, server) = tokio::time::timeout(LIMIT, eof).await.unwrap().unwrap();
+    browser.send(b"\x1bl");
+    browser.until(&[("Go to directory", "\x1b[H\r")]);
+    release.send(()).unwrap();
+    server.close(channel).await.unwrap();
+    browser.finish(&[("root-marker", "q")]);
+    assert_eq!(peer.attempts.load(std::sync::atomic::Ordering::Relaxed), 1);
+    peer.server_finished().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stored_ssh_hosts_use_literal_endpoints_and_prompt_for_secrets() {
     let (events, _received) = mpsc::unbounded_channel();
     let peer = Peer::start_with(Subsystem {

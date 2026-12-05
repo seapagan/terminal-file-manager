@@ -1,11 +1,15 @@
-use crate::ssh::capabilities::{Capabilities, Exec, Protocol, Zoxide};
+use crate::ssh::capabilities::{Capabilities, Evidence, Exec, Protocol, Zoxide};
 
 use super::{Field, Role, Row, prose};
 
 pub(super) fn rows(facts: &Capabilities, width: u16) -> Vec<Row<Field>> {
-    let mut rows = section("SFTP capabilities", width);
+    let mut rows = capacity_row(facts.capacity, width);
+    rows.extend(section("SFTP capabilities", width));
     match facts.sftp {
         None => rows.extend(prose("Checking advertised support…", Role::Muted, width)),
+        Some(Err(())) if facts.capacity == Evidence::Usable(1) => {
+            rows.extend(prose("Capability details unverified", Role::Muted, width))
+        }
         Some(Err(())) => rows.extend(prose(
             "Capability details unavailable",
             Role::Disabled,
@@ -14,7 +18,11 @@ pub(super) fn rows(facts: &Capabilities, width: u16) -> Vec<Row<Field>> {
         Some(Ok(protocol)) => rows.extend(sftp_rows(protocol, width)),
     }
     rows.extend(section("Remote tools", width));
-    let (label, status, role) = tool_status(facts.exec.as_ref());
+    let (label, status, role) = if facts.capacity == Evidence::Usable(1) {
+        ("Remote exec", "unverified (one session slot)", Role::Muted)
+    } else {
+        tool_status(facts.exec.as_ref())
+    };
     rows.extend(detail(label, status, role, 13, width));
     rows.extend(detail(
         "Trash",
@@ -24,6 +32,19 @@ pub(super) fn rows(facts: &Capabilities, width: u16) -> Vec<Row<Field>> {
         width,
     ));
     rows
+}
+
+fn capacity_row(evidence: Evidence, width: u16) -> Vec<Row<Field>> {
+    let (text, role) = match evidence {
+        Evidence::Pending => return Vec::new(),
+        Evidence::Usable(4) => ("SSH session slots: 4".into(), Role::Value),
+        Evidence::Usable(slots) => (format!("SSH session slots: {slots} (reduced)"), Role::Label),
+        Evidence::Inconclusive => (
+            "SSH session capacity check inconclusive".into(),
+            Role::Muted,
+        ),
+    };
+    prose(&text, role, width)
 }
 
 pub(super) fn section(title: &str, width: u16) -> Vec<Row<Field>> {

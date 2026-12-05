@@ -11,7 +11,7 @@ use crate::{
     navigation::remote_parent,
 };
 
-use super::{CONNECT_TIMEOUT, Session, timeout};
+use super::{CONNECT_TIMEOUT, Session, Work};
 
 const CACHE_LIMIT: usize = 96;
 const MAX_DEPTH: usize = 64;
@@ -39,6 +39,7 @@ impl Session {
         cancelled: oneshot::Receiver<()>,
     ) -> io::Result<std::collections::HashSet<SftpString>> {
         let mut cancelled = Some(cancelled);
+        self.channel_capacity(&mut cancelled).await?;
         let rules = self.sftp_rules(path, refresh, &mut cancelled).await?;
         let mut cancelled = cancelled.expect("SFTP cancellation receiver");
         let mut ignored = std::collections::HashSet::new();
@@ -74,13 +75,22 @@ impl Session {
         if cache.sources.len() >= CACHE_LIMIT || cache.directories.len() >= CACHE_LIMIT {
             *cache = Cache::default();
         }
-        let rules = self
-            .with_sftp(cancelled, async |sftp| {
-                timeout(CONNECT_TIMEOUT, cache.load(sftp, path))
-                    .await
-                    .map_err(|_| super::timed_out("SFTP ignore rules timed out"))?
-            })
-            .await?;
+        let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+        let rules = loop {
+            let result = self
+                .with_sftp(Work::Ignore, cancelled, async |sftp| {
+                    tokio::time::timeout_at(deadline, cache.load(sftp, path))
+                        .await
+                        .map_err(|_| super::timed_out("SFTP ignore rules timed out"))?
+                })
+                .await;
+            match result {
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock
+                        && tokio::time::Instant::now() < deadline => {}
+                result => break result?,
+            }
+        };
         cache.directories.insert(path.clone(), rules.clone());
         Ok(rules)
     }

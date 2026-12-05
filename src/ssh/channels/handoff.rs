@@ -1,0 +1,77 @@
+//! Keep the only session slot owned until the SFTP subsystem releases it.
+use std::{io, sync::Arc, time::Duration};
+
+use russh::ChannelMsg;
+use tokio::sync::oneshot;
+
+use super::{Openers, SessionChannel, Slot};
+use crate::ssh::{timed_out, timeout};
+
+pub(in crate::ssh) const UNCONFIRMED_RELEASE: &str = "SSH server has not released its only session slot after Git-ignore work. Retry when the remote SFTP subsystem finishes";
+
+impl Openers {
+    pub(in crate::ssh) async fn finish_release(
+        &self,
+        channel: SessionChannel,
+        slot: Arc<Slot>,
+        eof_sent: bool,
+        budget: Duration,
+    ) -> io::Result<()> {
+        let (report, result) = oneshot::channel();
+        let mut stop = self.stop.subscribe();
+        tokio::spawn(async move {
+            let release = peer_release(channel, eof_sent);
+            let stopped = stop.wait_for(|stopped| *stopped);
+            tokio::pin!(release, stopped);
+            let result = tokio::select! {
+                biased;
+                _ = &mut stopped => Ok(Err(transport_closed())),
+                status = timeout(budget, &mut release) => status,
+            };
+            match result {
+                Ok(result) => {
+                    drop(slot);
+                    let _ = report.send(result);
+                }
+                Err(_) => {
+                    slot.mark_unconfirmed_release();
+                    let _ = report.send(Err(timed_out(UNCONFIRMED_RELEASE)));
+                    // Keep draining one channel without owning the Session.
+                    tokio::select! {
+                        _ = &mut stopped => {}
+                        _ = &mut release => {}
+                    }
+                }
+            }
+        });
+        result.await.map_err(|_| transport_closed())?
+    }
+}
+
+async fn peer_release(channel: SessionChannel, eof_sent: bool) -> io::Result<()> {
+    let (mut reader, writer) = channel.split();
+    let closed = async {
+        while let Some(message) = reader.wait().await {
+            if matches!(message, ChannelMsg::Close) {
+                // Russh queues the reciprocal CLOSE when it receives this.
+                return Ok(());
+            }
+        }
+        Err(transport_closed())
+    };
+    tokio::pin!(closed);
+    tokio::select! {
+        result = &mut closed => result,
+        sent = writer.eof(), if !eof_sent => {
+            sent.map_err(|_| transport_closed())?;
+            closed.await
+        }
+    }
+}
+
+fn transport_closed() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::BrokenPipe,
+        "SSH transport closed during SFTP channel release",
+    )
+}

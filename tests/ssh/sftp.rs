@@ -33,6 +33,7 @@ const HOME: &[u8] = b"/home/user-\xff";
 const HANDLE: &[u8] = b"\xff-dir";
 
 type RefusedChannel = (Channel<server::Msg>, server::Handle);
+type Handoff = (ChannelId, server::Handle);
 
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
@@ -47,6 +48,8 @@ enum Event {
 pub(super) struct Subsystem {
     channels: std::collections::HashMap<ChannelId, Channel<server::Msg>>,
     max_sessions: Option<usize>,
+    handoff: Option<oneshot::Sender<Handoff>>,
+    handoff_skip: usize,
     opened_sessions: std::collections::HashSet<ChannelId>,
     ignore: Option<std::sync::Arc<ignore::Files>>,
     refused_channel: Option<oneshot::Sender<RefusedChannel>>,
@@ -119,6 +122,22 @@ impl Subsystem {
             } else {
                 session.close(id)?;
             }
+        }
+        Ok(())
+    }
+
+    pub fn observe_eof(
+        &mut self,
+        id: ChannelId,
+        session: &mut server::Session,
+    ) -> Result<(), russh::Error> {
+        if self.handoff_skip == 0
+            && let Some(handoff) = self.handoff.take()
+        {
+            assert!(handoff.send((id, session.handle())).is_ok());
+        } else if self.max_sessions == Some(1) {
+            self.handoff_skip = self.handoff_skip.saturating_sub(1);
+            session.close(id)?;
         }
         Ok(())
     }

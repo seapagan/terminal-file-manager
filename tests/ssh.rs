@@ -135,6 +135,14 @@ impl server::Handler for Server {
         self.sftp.start(channel, name, session).await
     }
 
+    async fn channel_eof(
+        &mut self,
+        channel: russh::ChannelId,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        self.sftp.observe_eof(channel, session)
+    }
+
     async fn channel_close(
         &mut self,
         channel: russh::ChannelId,

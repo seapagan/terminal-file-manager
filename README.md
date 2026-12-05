@@ -50,6 +50,13 @@ host, compare the SHA256 fingerprint with one from your administrator or another
 trusted source. Choose **Trust once** or **Trust and remember**. TFM refuses
 changed or revoked keys.
 
+**SSH session capacity.** For full concurrency, allow at least four session
+channels per SSH connection (`MaxSessions 4` or higher on OpenSSH). TFM
+starts browsing before checking channel capacity. With fewer slots, TFM
+queues work and gives browsing priority. One slot still supports both panes
+over the same connection, with listings taking turns. Optional checks can
+remain unverified when there is too little room to run them safely.
+
 **Automatic** is the default. TFM uses the methods the server offers and the
 OpenSSH alias allows. For public-key authentication, it tries eligible agent
 identities before private-key files. For a literal endpoint, it looks for
@@ -103,9 +110,9 @@ Use Alt+s in an SSH pane to disconnect, connect to another host or check
 remote capabilities. TFM checks SFTP support and runs a fixed, read-only SSH
 probe after the first listing loads. It looks for executables in the remote
 `PATH`, then `$HOME/.local/bin` and the Cargo bin directory
-(`${CARGO_HOME:-$HOME/.cargo}/bin`). If a server has too few SSH session slots,
-TFM keeps them available for browsing and reports the skipped checks as
-unavailable. Browsing works on SFTP-only servers. Advertised extensions and
+(`${CARGO_HOME:-$HOME/.cargo}/bin`). The dialogue distinguishes reduced SSH
+session capacity from an inconclusive check. Browsing works on SFTP-only
+servers. Advertised extensions and
 detected tools do not grant permission to modify remote files.
 Disconnecting returns that pane to its previous local directory.
 Both panes can share one SSH connection and browse independently when they

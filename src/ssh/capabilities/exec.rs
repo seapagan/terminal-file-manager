@@ -78,42 +78,49 @@ pub(crate) enum Zoxide {
 pub(super) async fn probe(
     mut channel: Channel<client::Msg>,
     cancelled: &mut Option<oneshot::Receiver<()>>,
-) -> Exec {
+) -> (Exec, bool) {
     let result = tokio::select! {
         biased;
-        () = cancellation(cancelled) => Exec::Unavailable,
-        result = timeout(PROBE_TIMEOUT, collect(&mut channel)) => result.unwrap_or(Exec::Unavailable),
+        () = cancellation(cancelled) => (Exec::Unavailable, false),
+        result = timeout(PROBE_TIMEOUT, collect(&mut channel)) => result.unwrap_or((Exec::Unavailable, false)),
     };
     let _ = close_channel(channel).await;
     result
 }
 
-async fn collect(channel: &mut Channel<client::Msg>) -> Exec {
+async fn collect(channel: &mut Channel<client::Msg>) -> (Exec, bool) {
     if channel.exec(true, COMMAND).await.is_err() {
-        return Exec::Unavailable;
+        return (Exec::Unavailable, false);
     }
     response(channel).await
 }
 
-async fn response(channel: &mut Channel<client::Msg>) -> Exec {
+async fn response(channel: &mut Channel<client::Msg>) -> (Exec, bool) {
     let mut output = Vec::new();
     let mut remaining = OUTPUT_LIMIT;
     let mut status = None;
     while let Some(message) = channel.wait().await {
         match message {
-            ChannelMsg::Failure => return Exec::Restricted,
+            ChannelMsg::Failure => return (Exec::Restricted, true),
             ChannelMsg::Data { data } if consume(&mut remaining, &data) => output.extend(&data),
             ChannelMsg::ExtendedData { data, .. } if consume(&mut remaining, &data) => {}
-            ChannelMsg::Data { .. } | ChannelMsg::ExtendedData { .. } => return Exec::Unavailable,
+            ChannelMsg::Data { .. } | ChannelMsg::ExtendedData { .. } => {
+                return (Exec::Unavailable, false);
+            }
             ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
-            ChannelMsg::Close => break,
+            ChannelMsg::Close => {
+                return (
+                    status
+                        .filter(|&code| code == 0)
+                        .and_then(|_| parse(&output))
+                        .map_or(Exec::Unavailable, Exec::Checked),
+                    true,
+                );
+            }
             _ => {}
         }
     }
-    status
-        .filter(|&code| code == 0)
-        .and_then(|_| parse(&output))
-        .map_or(Exec::Unavailable, Exec::Checked)
+    (Exec::Unavailable, false)
 }
 
 fn consume(remaining: &mut usize, data: &[u8]) -> bool {
