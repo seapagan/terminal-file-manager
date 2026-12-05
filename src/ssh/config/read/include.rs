@@ -1,4 +1,4 @@
-use super::{Reader, invalid};
+use super::{Reader, Source, invalid};
 use crate::ssh::key_picker;
 use std::{
     ffi::OsStr,
@@ -10,42 +10,46 @@ impl Reader<'_> {
     pub(super) fn include(
         &mut self,
         patterns: Vec<String>,
-        base: &Path,
+        source: Source<'_>,
         conditional: bool,
     ) -> io::Result<()> {
         self.conditional_depth += usize::from(conditional);
-        let result = self.include_files(patterns, base);
+        let result = self.include_files(patterns, source);
         self.conditional_depth -= usize::from(conditional);
         result
     }
 
-    fn include_files(&mut self, patterns: Vec<String>, base: &Path) -> io::Result<()> {
+    fn include_files(&mut self, patterns: Vec<String>, source: Source<'_>) -> io::Result<()> {
         for pattern in patterns {
-            let path = match self.include_path(&pattern, base) {
+            let path = match self.include_path(&pattern, source) {
                 Err(_) if self.host.is_none() && self.conditional_depth != 0 => continue,
                 result => result?,
             };
             if let Some(path) = path {
                 for file in expand_glob(&path)? {
-                    self.file(&file, base)?;
+                    self.file(&file, source)?;
                 }
             }
         }
         Ok(())
     }
 
-    fn include_path(&self, pattern: &str, base: &Path) -> io::Result<Option<PathBuf>> {
+    fn include_path(&self, pattern: &str, source: Source<'_>) -> io::Result<Option<PathBuf>> {
         if pattern.is_empty() || pattern.contains("${") {
             return Err(invalid("Unsupported SSH Include path expansion"));
         }
         let Some(value) = self.expand_include(pattern)? else {
             return Ok(None);
         };
-        if value.starts_with('~') && (!value.starts_with("~/") || base != self.home.join(".ssh")) {
+        if value.starts_with('~')
+            && (!value.starts_with("~/") || matches!(source, Source::System(_)))
+        {
             return Err(invalid("Unsupported SSH Include path expansion"));
         }
         Ok(Some(
-            base.join(key_picker::expand(Path::new(&value), self.home)),
+            source
+                .base()
+                .join(key_picker::expand(Path::new(&value), self.home)),
         ))
     }
 

@@ -1,5 +1,5 @@
 use super::{alias_name, invalid};
-use crate::ssh::{dialog::Auth, trust};
+use crate::ssh::{dialog::Auth, files, trust};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -7,6 +7,22 @@ use std::{
 };
 
 mod include;
+#[cfg(unix)]
+mod permissions;
+
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+    User(&'a Path),
+    System(&'a Path),
+}
+
+impl<'a> Source<'a> {
+    fn base(self) -> &'a Path {
+        match self {
+            Self::User(base) | Self::System(base) => base,
+        }
+    }
+}
 
 pub(super) struct Reader<'a> {
     host: Option<String>,
@@ -51,10 +67,14 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub fn file(&mut self, path: &Path, base: &Path) -> io::Result<()> {
-        let Some(data) = crate::settings::config_text(path).map_err(|e| at(path, e))? else {
+    pub fn file(&mut self, path: &Path, source: Source<'_>) -> io::Result<()> {
+        let Some(file) = files::regular(path).map_err(|e| at(path, e))? else {
             return Ok(());
         };
+        #[cfg(unix)]
+        permissions::check(&file, source).map_err(|e| at(path, e))?;
+        let data =
+            files::text(file, 1_048_576, "SSH config exceeds 1 MiB").map_err(|e| at(path, e))?;
         let physical = path.canonicalize()?;
         if self.count >= 64 || self.stack.contains(&physical) {
             return Err(at(path, invalid("SSH Include cycle or file limit")));
@@ -66,14 +86,14 @@ impl<'a> Reader<'a> {
             conditional: false,
         };
         for (line, text) in data.lines().enumerate() {
-            self.line(text, base, &mut section)
+            self.line(text, source, &mut section)
                 .map_err(|error| at(path, format_args!("line {}: {error}", line + 1)))?;
         }
         self.stack.pop();
         Ok(())
     }
 
-    fn line(&mut self, text: &str, base: &Path, section: &mut Section) -> io::Result<()> {
+    fn line(&mut self, text: &str, source: Source<'_>, section: &mut Section) -> io::Result<()> {
         let Some((keyword, tail)) = directive(text) else {
             return Ok(());
         };
@@ -90,7 +110,7 @@ impl<'a> Reader<'a> {
                 section.active = self.match_section(&words)?;
                 section.conditional = !section.active;
             }
-            _ if section.active => self.setting(keyword, words, base, section.conditional)?,
+            _ if section.active => self.setting(keyword, words, source, section.conditional)?,
             _ => {}
         }
         Ok(())
@@ -122,11 +142,11 @@ impl<'a> Reader<'a> {
         &mut self,
         keyword: String,
         words: Vec<String>,
-        base: &Path,
+        source: Source<'_>,
         conditional: bool,
     ) -> io::Result<()> {
         if keyword == "include" {
-            return self.include(words, base, conditional);
+            return self.include(words, source, conditional);
         }
         if self.host.is_none() {
             if self.conditional_depth == 0

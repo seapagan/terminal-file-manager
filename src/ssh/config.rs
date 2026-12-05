@@ -138,9 +138,9 @@ impl Config {
             reader.options.suppress_nested_routing();
         }
         let user = self.home.join(".ssh");
-        reader.file(&user.join("config"), &user)?;
+        reader.file(&user.join("config"), read::Source::User(&user))?;
         if let Some(system) = &self.system {
-            reader.file(&system.join("ssh_config"), system)?;
+            reader.file(&system.join("ssh_config"), read::Source::System(system))?;
         }
         Ok(reader)
     }

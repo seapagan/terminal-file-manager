@@ -1,10 +1,21 @@
 use super::*;
 use std::fs;
 
+fn write_config(path: impl AsRef<std::path::Path>, text: impl AsRef<[u8]>) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    std::io::Write::write_all(&mut options.open(path)?, text.as_ref())
+}
+
 fn fixture(body: &str) -> (tempfile::TempDir, Config) {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir(root.path().join(".ssh")).unwrap();
-    fs::write(root.path().join(".ssh/config"), body).unwrap();
+    write_config(root.path().join(".ssh/config"), body).unwrap();
     let config = Config {
         home: root.path().into(),
         system: None,
@@ -20,12 +31,12 @@ fn includes_aliases_and_preserves_first_values_in_glob_order() {
     );
     let dirs = root.path().join(".ssh/conf.d");
     fs::create_dir(&dirs).unwrap();
-    fs::write(
+    write_config(
         dirs.join("20.conf"),
         "Host lab\n User second\n IdentityFile second\n",
     )
     .unwrap();
-    fs::write(
+    write_config(
         dirs.join("10.conf"),
         "Host LAB\n User first\n IdentityFile \"first key\" # comment\n",
     )
@@ -60,7 +71,7 @@ fn include_globs_require_a_literal_leading_dot_in_every_component() {
         ("visible/20.conf", "leaf", "visible"),
         (".hidden/.enabled.conf", "explicit", "hidden"),
     ] {
-        fs::write(
+        write_config(
             base.join(path),
             format!("Host {host}\n HostName {destination}\n"),
         )
@@ -140,7 +151,7 @@ fn a_selected_multi_hop_route_suppresses_its_later_hops_nested_routing() {
 #[test]
 fn discovery_excludes_aliases_from_unreachable_conditional_includes() {
     let (root, config) = fixture("Host trigger\n Include conditional\nHost !excluded excluded\n");
-    fs::write(
+    write_config(
         root.path().join(".ssh/conditional"),
         "Host hidden\nHostName other.example\nHost trigger\nHostName included.example\n",
     )
@@ -162,12 +173,12 @@ fn discovery_excludes_aliases_from_unreachable_conditional_includes() {
 fn include_tokens_use_values_at_the_directive() {
     let (root, config) =
         fixture("Host lab\n Include %d/.ssh/%u-%p-%%.conf\n Port 2222\n Include %n-%p.conf\n");
-    fs::write(
+    write_config(
         root.path().join(".ssh/local-22-%.conf"),
         "HostName included.example\n",
     )
     .unwrap();
-    fs::write(
+    write_config(
         root.path().join(".ssh/lab-2222.conf"),
         "StrictHostKeyChecking yes\n",
     )
@@ -365,4 +376,50 @@ fn bracketed_ipv6_hops_reject_suffixes_except_valid_ports() {
             "{hop}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_group_or_other_writable_config_and_include_targets() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let (root, config) = fixture("Include linked\n");
+    let ssh = root.path().join(".ssh");
+    let target = root.path().join("trusted.conf");
+    write_config(&target, "Host isolated\n HostName example.net\n").unwrap();
+    symlink(&target, ssh.join("linked")).unwrap();
+    assert_eq!(config.aliases().unwrap(), ["isolated"]);
+
+    for (path, mode) in [(ssh.join("config"), 0o664), (target, 0o646)] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        let error = config
+            .resolve_route("isolated", &Auth::Agent)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("write permissions"), "{error}");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_system_config_owned_by_an_unprivileged_user() {
+    if nix::unistd::getuid().is_root() {
+        // The owner predicate separately covers the root-run case.
+        return;
+    }
+    let (root, mut config) = fixture("Host isolated\n");
+    let system = root.path().join("system");
+    fs::create_dir(&system).unwrap();
+    write_config(
+        system.join("ssh_config"),
+        "Host isolated\n HostName example.net\n",
+    )
+    .unwrap();
+    config.system = Some(system);
+    let error = config
+        .resolve_route("isolated", &Auth::Agent)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("owner"), "{error}");
 }

@@ -37,6 +37,16 @@ impl Home {
         for path in ["other", ".ssh"] {
             fs::create_dir(root.path().join(path)).unwrap();
         }
+        #[cfg(unix)]
+        for name in ["config", "direct.conf"] {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(root.path().join(".ssh").join(name))
+                .unwrap();
+        }
         fs::write(root.path().join("local-marker"), "").unwrap();
         fs::write(root.path().join("other/other-local"), "").unwrap();
         fixture_key(2)
