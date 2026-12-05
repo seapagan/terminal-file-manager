@@ -18,6 +18,8 @@ use terminal_file_manager::ssh::{SftpCommit, SftpMutation};
 const MAX_READ_LEN: u32 = 5;
 const STAGE: &[u8] = b"/staging/raw-\xff";
 const FILE: &[u8] = b"\xff-file-handle";
+const HANDLE_ONLY_PACKET: u64 = 128;
+const HANDLE_FILLING_WRITE: &[u8] = &[b'h'; 103];
 const FINAL: &[u8] = b"/staging/output";
 const LINK: &[u8] = b"/staging/link-\xff";
 
@@ -31,6 +33,7 @@ enum Failure {
     Changed,
     SmallReadLimit,
     WriteLimits { packet: u64, payload: u64 },
+    NoWritePayload,
     NoLimits,
     OverlongRead,
 }
@@ -95,7 +98,7 @@ impl sftp::Handler for Fixture {
         }
         Ok(Handle {
             id,
-            handle: FILE.into(),
+            handle: self.file_handle().into(),
         })
     }
 
@@ -106,7 +109,7 @@ impl sftp::Handler for Fixture {
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, Self::Error> {
-        assert_eq!(handle.as_bytes(), FILE);
+        assert_eq!(handle.as_bytes(), self.file_handle());
         if matches!(self.failure, Some(Failure::Write)) {
             return Err(StatusCode::PermissionDenied.into());
         }
@@ -129,7 +132,7 @@ impl sftp::Handler for Fixture {
     }
 
     async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
-        assert_eq!(handle.as_bytes(), FILE);
+        assert_eq!(handle.as_bytes(), self.file_handle());
         if matches!(self.failure, Some(Failure::Close)) {
             return Err(StatusCode::Failure.into());
         }
@@ -217,6 +220,14 @@ impl sftp::Handler for Fixture {
 }
 
 impl Fixture {
+    fn file_handle(&self) -> &'static [u8] {
+        if matches!(self.failure, Some(Failure::NoWritePayload)) {
+            HANDLE_FILLING_WRITE
+        } else {
+            FILE
+        }
+    }
+
     fn publish(&self, id: u32, data: Vec<u8>) -> Result<Packet, sftp::StatusReply> {
         let link: HardlinkExtension = de::from_bytes(&mut data.into()).unwrap();
         assert_eq!(link.oldpath.as_bytes(), STAGE);
@@ -258,6 +269,7 @@ impl Fixture {
 fn limits(id: u32, failure: Option<&Failure>) -> Packet {
     let (packet_len, write_len) = match failure {
         Some(Failure::WriteLimits { packet, payload }) => (*packet, *payload),
+        Some(Failure::NoWritePayload) => (HANDLE_ONLY_PACKET, 100),
         _ => (262_144, 32_768),
     };
     let limits = LimitsExtension {
