@@ -8,6 +8,11 @@ async fn fixture() -> (Peer, Proxy, Home, mpsc::UnboundedReceiver<Event>) {
         ..Subsystem::default()
     };
     let peer = Peer::start_sequence([sftp(), sftp()]).await;
+    let (proxy, home) = proxied_home(&peer).await;
+    (peer, proxy, home, received)
+}
+
+async fn proxied_home(peer: &Peer) -> (Proxy, Home) {
     let proxy = Proxy::start("127.0.0.1".into(), peer.port).await;
     let home = Home::new(proxy.port);
     write_hashed_host(
@@ -15,7 +20,7 @@ async fn fixture() -> (Peer, Proxy, Home, mpsc::UnboundedReceiver<Event>) {
         &format!("[127.0.0.1]:{}", proxy.port),
         &peer.host_key,
     );
-    (peer, proxy, home, received)
+    (proxy, home)
 }
 
 fn key(home: &Home) -> String {
@@ -222,8 +227,25 @@ async fn disconnecting_the_last_pane_retires_its_pending_recovery() {
 }
 
 #[cfg(unix)]
-pub(crate) async fn agent_reauthenticates_after_transport_loss() {
-    let (peer, proxy, home, _events) = fixture().await;
+pub(crate) async fn agent_reauthenticates_after_transport_loss(
+    agent: &mut russh::keys::agent::client::AgentClient<tokio::net::UnixStream>,
+) {
+    let (events, _received) = mpsc::unbounded_channel();
+    let peer = Peer::start_with_keys(
+        [(); 4].map(|()| Subsystem {
+            events: Some(events.clone()),
+            ..Subsystem::default()
+        }),
+        russh::Preferred::DEFAULT,
+        None,
+        crate::PeerKeys {
+            host: 1,
+            clients: vec![3, 2],
+            forward: None,
+        },
+    )
+    .await;
+    let (proxy, home) = proxied_home(&peer).await;
     let mut browser = Browser::new(home.command(), b"\x1b[?1049l");
     let form = format!("{}\r", home.endpoint);
     browser.until(&[
@@ -231,8 +253,26 @@ pub(crate) async fn agent_reauthenticates_after_transport_loss() {
         ("Authentication", &form),
         ("SSH read-only", ""),
     ]);
+    // Move the accepted first key behind a different key the server also accepts.
+    let original = fixture_key(3);
+    agent.remove_identity(original.public_key()).await.unwrap();
+    agent.add_identity(&original, &[]).await.unwrap();
     proxy.change(Route::Relay);
-    browser.finish(&[("SSH connection restored", "q")]);
+    browser.until(&[("SSH connection restored", "")]);
     assert_eq!(proxy.attempts(), 2);
+
+    agent.remove_identity(original.public_key()).await.unwrap();
+    proxy.change(Route::Relay);
+    browser.until(&[("SSH reconnect authentication failed", "")]);
+    assert_eq!(proxy.attempts(), 3);
+
+    agent.add_identity(&original, &[]).await.unwrap();
+    browser.send(b"\x1bs");
+    browser.finish(&[
+        ("SSH connection", "\t\r"),
+        ("Reconnect to SSH", "\r"),
+        ("SSH connection restored", "q"),
+    ]);
+    assert_eq!(proxy.attempts(), 4);
     peer.server_finished().await.unwrap();
 }

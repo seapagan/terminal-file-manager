@@ -10,7 +10,7 @@ use russh::{
 };
 
 use crate::ssh::{
-    Credentials, Factor, Session,
+    Factor, Session,
     config::{Direct, default_identities},
     dialog::{Auth, Exchange, secret_text},
     key_load_error, read_private_key,
@@ -28,7 +28,7 @@ pub(super) async fn automatic_keys(
         .identities
         .as_deref()
         .map_or_else(|| Cow::Owned(default_identities(home)), Cow::Borrowed);
-    configured_keys(session, host, &paths, exchange, true).await
+    configured_keys(session, host, &paths, exchange, true, None).await
 }
 
 pub(super) async fn configured_keys(
@@ -37,16 +37,17 @@ pub(super) async fn configured_keys(
     paths: &[PathBuf],
     exchange: Option<&Exchange>,
     prefer_agent: bool,
+    expected: Option<Fingerprint>,
 ) -> io::Result<(Factor, Auth)> {
     if !host.agent {
-        return file_factors(session, host, paths, exchange, None).await;
+        return file_factors(session, host, paths, exchange, expected, None).await;
     }
     if prefer_agent || host.identities_only {
-        return agent_then_files(session, host, paths, exchange).await;
+        return agent_then_files(session, host, paths, exchange, expected).await;
     }
-    match file_factors(session, host, paths, exchange, None).await {
+    match file_factors(session, host, paths, exchange, expected, None).await {
         Err(error) if !stop_search(session, &error) => session
-            .first_factor(&host.endpoint.user, Credentials::Agent)
+            .agent_factor(&host.endpoint.user, None, expected)
             .await
             .map(|factor| (factor, Auth::Agent)),
         result => result,
@@ -58,17 +59,16 @@ async fn agent_then_files(
     host: &Direct,
     paths: &[PathBuf],
     exchange: Option<&Exchange>,
+    expected: Option<Fingerprint>,
 ) -> io::Result<(Factor, Auth)> {
-    let user = &host.endpoint.user;
-    let factor = if host.identities_only {
-        session.agent_factor(user, Some(paths), None).await
-    } else {
-        session.first_factor(user, Credentials::Agent).await
-    };
+    let allowed = host.identities_only.then_some(paths);
+    let factor = session
+        .agent_factor(&host.endpoint.user, allowed, expected)
+        .await;
     match factor {
         Ok(factor) => Ok((factor, Auth::Agent)),
         Err(error) if stop_search(session, &error) => Err(error),
-        Err(error) => file_factors(session, host, paths, exchange, Some(error)).await,
+        Err(error) => file_factors(session, host, paths, exchange, expected, Some(error)).await,
     }
 }
 
@@ -77,10 +77,11 @@ async fn file_factors(
     host: &Direct,
     paths: &[PathBuf],
     exchange: Option<&Exchange>,
+    expected: Option<Fingerprint>,
     mut last: Option<io::Error>,
 ) -> io::Result<(Factor, Auth)> {
     for path in paths {
-        match file_factor(session, host, path, exchange, None).await {
+        match file_factor(session, host, path, exchange, expected).await {
             Ok(result) => return Ok(result),
             Err(error) if stop_search(session, &error) => return Err(error),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

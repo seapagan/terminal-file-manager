@@ -93,7 +93,15 @@ impl Pending {
                 .await
                 .map(|()| None)
         } else {
-            login(session, host, home, auth, exchange).await
+            login(
+                session,
+                host,
+                home,
+                auth,
+                exchange,
+                expected.map(Session::authentication),
+            )
+            .await
         };
         let effective =
             effective.map_err(|e| at(host, login_error(session, e, expected.is_some())))?;

@@ -22,7 +22,7 @@ async fn gateway<const N: usize>(
         challenge_key_required,
         PeerKeys {
             host: number,
-            client: number,
+            clients: vec![number],
             forward,
         },
     )

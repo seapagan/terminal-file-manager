@@ -28,7 +28,7 @@ mod interactive;
 
 struct Server {
     attempts: Arc<AtomicUsize>,
-    client_key: PublicKey,
+    client_keys: Vec<PublicKey>,
     sftp: sftp::Subsystem,
     challenge: Option<interactive::Login>,
     forward: Option<u16>,
@@ -64,7 +64,12 @@ impl server::Handler for Server {
         user: &str,
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        if user != USER || key.public_key.key_data() != self.client_key.key_data() {
+        if user != USER
+            || !self
+                .client_keys
+                .iter()
+                .any(|allowed| key.public_key.key_data() == allowed.key_data())
+        {
             return Ok(Auth::reject());
         }
         Ok(self
@@ -165,8 +170,17 @@ struct Peer {
 
 struct PeerKeys {
     host: u8,
-    client: u8,
+    clients: Vec<u8>,
     forward: Option<u16>,
+}
+
+impl PeerKeys {
+    fn public_client_keys(&self) -> Vec<PublicKey> {
+        self.clients
+            .iter()
+            .map(|&seed| fixture_key(seed).public_key().clone())
+            .collect()
+    }
 }
 
 impl Peer {
@@ -200,7 +214,7 @@ impl Peer {
             challenge_key_required,
             PeerKeys {
                 host: 1,
-                client: 2,
+                clients: vec![2],
                 forward: None,
             },
         )
@@ -214,6 +228,7 @@ impl Peer {
         keys: PeerKeys,
     ) -> Self {
         let key = fixture_key(keys.host);
+        let client_keys = keys.public_client_keys();
         let host_key = key.public_key().clone();
         let config = Arc::new(server::Config {
             keys: vec![key],
@@ -232,7 +247,7 @@ impl Peer {
                 let (socket, _) = listener.accept().await.unwrap();
                 let handler = Server {
                     attempts: counter.clone(),
-                    client_key: fixture_key(keys.client).public_key().clone(),
+                    client_keys: client_keys.clone(),
                     sftp,
                     challenge: challenge_key_required.map(interactive::Login::new),
                     forward: keys.forward,
@@ -437,7 +452,8 @@ mod agent {
         super::sftp::browser::pooling::shares_an_agent_login().await;
         super::sftp::browser::interactive::agent_completes_mfa().await;
         super::sftp::browser::interactive::automatic_prefers_agent_over_encrypted_key().await;
-        super::sftp::browser::recovery::agent_reauthenticates_after_transport_loss().await;
+        super::sftp::browser::recovery::agent_reauthenticates_after_transport_loss(&mut agent)
+            .await;
         super::sftp::browser::jumps::credentials::agent_recovery_does_not_fall_back_to_a_private_key(
             &mut agent,
         ).await;

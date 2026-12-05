@@ -16,11 +16,25 @@ pub(super) async fn login(
     home: &Path,
     auth: &Auth,
     exchange: Option<&Exchange>,
+    expected: Option<&Authentication>,
 ) -> io::Result<Option<Auth>> {
     if matches!(auth, Auth::Automatic) {
         return automatic(session, host, home, exchange).await.map(Some);
     }
-    selected(session, host, home, auth, exchange).await?;
+    if matches!(auth, Auth::Agent) {
+        let (factor, _) = configured_keys(
+            session,
+            host,
+            host.identity_files(),
+            None,
+            false,
+            expected.map(original_key),
+        )
+        .await?;
+        finish_factor(session, host, factor, exchange).await?;
+    } else {
+        selected(session, host, home, auth, exchange).await?;
+    }
     Ok(None)
 }
 
@@ -220,11 +234,6 @@ async fn first_factor(
     let user = &host.endpoint.user;
     let identity;
     let credentials = match auth {
-        Auth::Agent => {
-            return configured_keys(session, host, host.identity_files(), None, false)
-                .await
-                .map(|(factor, _)| factor);
-        }
         Auth::Key(path, passphrase) => {
             identity = key_picker::expand(path, home);
             Credentials::PrivateKey {
@@ -233,7 +242,9 @@ async fn first_factor(
             }
         }
         Auth::Password(password) => Credentials::Password(secret_text(password)),
-        Auth::Interactive | Auth::Automatic => unreachable!("first-factor credential"),
+        Auth::Agent | Auth::Interactive | Auth::Automatic => {
+            unreachable!("first-factor credential")
+        }
     };
     session.first_factor(user, credentials).await
 }
