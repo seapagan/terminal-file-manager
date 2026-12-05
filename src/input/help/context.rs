@@ -257,7 +257,11 @@ fn editing(app: &App, topic: HelpTopic) -> bool {
                 use crate::ssh::dialog::Field;
                 matches!(
                     dialog.focus,
-                    Field::Name | Field::Identity | Field::Secret | Field::Answer(_)
+                    Field::Name
+                        | Field::Endpoint
+                        | Field::Identity
+                        | Field::Secret
+                        | Field::Answer(_)
                 )
             })
         }

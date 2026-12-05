@@ -271,6 +271,9 @@ impl Dialog {
             .into_iter()
             .chain(buttons.map(Field::Button))
             .collect();
+        if fields.is_empty() {
+            return;
+        }
         let index = fields
             .iter()
             .position(|field| *field == self.focus)

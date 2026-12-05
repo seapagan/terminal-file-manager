@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn narrow_connection_menu_can_open_another_host_by_key_or_mouse() {
+    use crossterm::event::{Event, KeyEvent, KeyModifiers};
+    let area = Rect::new(0, 0, 22, 20);
+    for mouse in [false, true] {
+        let mut controller = crate::input::Controller::new(
+            crate::app::App::new("ssh-dialogue-fixture".into()),
+            crate::input::Bindings::new(&Default::default()).unwrap(),
+            Default::default(),
+        );
+        let mut dialog = Dialog::default();
+        dialog.session_menu = true;
+        dialog.choice = 2;
+        let layout = layout(&dialog, area);
+        assert_eq!(layout.action(0), Some(Intent::Another));
+        controller.app.ssh_dialog = Some(dialog);
+        if mouse {
+            let region = layout
+                .shell
+                .actions
+                .iter()
+                .find(|region| region.index == 0)
+                .unwrap();
+            click_dialogue(&mut controller, area, region.area.x, region.area.y);
+        } else {
+            let geometry = crate::ui::geometry(&controller.app, area);
+            for code in [KeyCode::Tab, KeyCode::Enter] {
+                controller.handle(
+                    Event::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+                    &geometry,
+                    Default::default(),
+                );
+            }
+        }
+        assert!(!controller.app.ssh_dialog.as_ref().unwrap().session_menu);
+    }
+}
+
+#[test]
 fn removal_cannot_be_confirmed_when_the_host_name_does_not_fit() {
     let mut dialog = Dialog::default();
     dialog.management = Some(Management::Remove(Entry {

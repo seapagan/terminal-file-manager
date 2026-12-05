@@ -41,9 +41,12 @@ fn form_tabs_between_fields_and_buttons_in_both_directions() {
 }
 
 #[test]
-fn question_mark_opens_ssh_help_and_escape_returns_to_the_same_form() {
+fn endpoint_accepts_a_literal_question_mark_and_f1_returns_to_the_same_form() {
     let mut c = opener();
-    press(&mut c, KeyCode::Char('?'), KeyModifiers::NONE);
+    press(&mut c, KeyCode::Char('?'), KeyModifiers::SHIFT);
+    assert!(c.app.context_help.is_none());
+    assert_eq!(c.app.ssh_dialog.as_ref().unwrap().endpoint, "?");
+    press(&mut c, KeyCode::F(1), KeyModifiers::NONE);
     assert_eq!(
         c.app.context_help.as_ref().unwrap().topic.title(),
         "Connect to SSH Help"
@@ -52,7 +55,31 @@ fn question_mark_opens_ssh_help_and_escape_returns_to_the_same_form() {
     assert!(c.app.context_help.is_none());
     assert_eq!(c.app.ssh_dialog.as_ref().unwrap().focus, Field::Endpoint);
     press(&mut c, KeyCode::Char('u'), KeyModifiers::NONE);
-    assert_eq!(c.app.ssh_dialog.as_ref().unwrap().endpoint, "u");
+    assert_eq!(c.app.ssh_dialog.as_ref().unwrap().endpoint, "?u");
+}
+
+#[test]
+fn reconnect_tabs_safely_while_a_resize_hides_every_button() {
+    let mut c = opener();
+    let dialog = c.app.ssh_dialog.as_mut().unwrap();
+    dialog.reconnect = true;
+    dialog.focus = Field::Button(0);
+    let tiny = crate::ui::geometry(&c.app, Rect::new(0, 0, 9, 4));
+    assert_eq!(tiny.ssh.as_ref().unwrap().buttons().count(), 0);
+    for (code, modifiers) in [
+        (KeyCode::Tab, KeyModifiers::NONE),
+        (KeyCode::BackTab, KeyModifiers::SHIFT),
+    ] {
+        c.handle(Event::Resize(9, 4), &tiny, Default::default());
+        c.handle(
+            Event::Key(KeyEvent::new(code, modifiers)),
+            &tiny,
+            Default::default(),
+        );
+        assert_eq!(c.app.ssh_dialog.as_ref().unwrap().focus, Field::Button(0));
+    }
+    press(&mut c, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(c.app.ssh_dialog.as_ref().unwrap().focus, Field::Button(1));
 }
 
 #[test]

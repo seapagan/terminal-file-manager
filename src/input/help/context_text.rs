@@ -92,6 +92,7 @@ fn ssh_text(topic: SshHelpTopic) -> &'static [&'static str] {
     match topic {
         SshHelpTopic::Connect => &[
             "Enter user@host[:port], or press `F3` to search recent successful endpoints. The history stores the host, port and username.",
+            "Type ? literally in the endpoint and other text fields. Use `F1` for Help while editing.",
             "Use `Tab` / `Shift+Tab` to move between fields and buttons. Use `Left` / `Right` on Authentication. In Private key mode, `F4` searches ~/.ssh.",
             "Automatic uses the methods allowed by the host configuration and offered by the server. It can ask for a password or a second factor. Choose an explicit method to start with that method.",
             "In a challenge, move between answers with `Tab` and choose Continue. Use `Page Up` / `Page Down` for long challenges and `F1` for Help while typing an answer.",
@@ -100,7 +101,7 @@ fn ssh_text(topic: SshHelpTopic) -> &'static [&'static str] {
         ],
         SshHelpTopic::Session => &[
             "Use `Tab` / `Shift+Tab` or the arrow keys to choose a button. Press `Enter` to activate it.",
-            "Disconnect restores this pane's previous local directory. Connect to another host keeps this session until the new connection succeeds. Use `Page Up` / `Page Down` to scroll connection details.",
+            "Disconnect restores this pane's previous local directory. Other host keeps this session until the new connection succeeds. Use `Page Up` / `Page Down` to scroll connection details.",
         ],
         SshHelpTopic::Trust => &[
             "Compare the SHA256 fingerprint with one from a trusted source before choosing Trust once or Trust and remember.",

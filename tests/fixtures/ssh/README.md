@@ -299,7 +299,7 @@ host agent for those aliases.
    **Automatic**. Expect `ordinary-marker` using the configured private
    key.
 2. Press Alt+s in the SSH pane. Press Tab once from **Cancel** to
-   **Connect to another host**, then Enter. Type `mfa` and press Enter
+   **Other host**, then Enter. Type `mfa` and press Enter
    on **Automatic**. At the
    one-time password prompt, run `info` in the other terminal and use
    **Current TOTP**, or use the new phone entry. Press Enter and expect

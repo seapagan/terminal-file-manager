@@ -8,7 +8,7 @@ pub(super) fn actions(
     cancel: Action<Intent>,
 ) -> (&'static str, Vec<Action<Intent>>, Option<usize>) {
     let mut actions = vec![
-        Action::custom("Connect to another host", Intent::Another, KeyCode::Enter),
+        Action::custom("Other host", Intent::Another, KeyCode::Enter),
         Action::custom("Disconnect", Intent::Disconnect, KeyCode::Enter),
         cancel,
     ];

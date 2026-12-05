@@ -73,6 +73,8 @@ TFM gives browsing priority and queues work. One slot can serve both panes
 in turn. Optional capability checks may remain unverified.
 
 In an SSH pane, **Alt+s** shows the current host and its capabilities.
+Press **F1** for Help while editing the connection form. The form treats
+`?` as text in the endpoint field.
 Disconnect to return to the pane's previous local directory, or connect to
 another host. If the connection drops, TFM keeps the last listing marked
 stale and retries. Use Alt+s to cancel or reconnect by hand. Enter fresh
