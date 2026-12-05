@@ -73,7 +73,7 @@ async fn mfa_accepts_an_answer_after_the_former_transport_idle_deadline() {
         home.root.path().join(".ssh/id_ed25519"),
     )
     .unwrap();
-    let mut browser = Browser::new(home.command(), b"\x1b[?1049l");
+    let mut browser = Browser::with_budget(home.command(), b"\x1b[?1049l", Duration::from_secs(60));
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &format!("{}\r", home.endpoint)),

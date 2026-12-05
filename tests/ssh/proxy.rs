@@ -13,6 +13,7 @@ use tokio::{
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Route {
     Relay,
+    Reset,
     Reject,
     Freeze,
 }
@@ -74,7 +75,7 @@ async fn run(
 }
 
 async fn relay(mut socket: TcpStream, mut route: watch::Receiver<Route>, upstream: (String, u16)) {
-    if *route.borrow_and_update() != Route::Relay {
+    if matches!(*route.borrow_and_update(), Route::Reject | Route::Freeze) {
         return;
     }
     let Ok(mut server) = TcpStream::connect((upstream.0.as_str(), upstream.1)).await else {
@@ -87,6 +88,34 @@ async fn relay(mut socket: TcpStream, mut route: watch::Receiver<Route>, upstrea
     if *route.borrow_and_update() == Route::Freeze {
         let _ = route.changed().await;
     }
+    if *route.borrow() == Route::Reset {
+        socket.set_zero_linger().expect("enable abortive TCP close");
+    }
+}
+
+#[tokio::test]
+async fn abortive_close_resets_the_existing_tcp_stream() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let proxy = Proxy::start("127.0.0.1".into(), listener.local_addr().unwrap().port()).await;
+    let mut client = TcpStream::connect(("127.0.0.1", proxy.port)).await.unwrap();
+    let (mut upstream, _) = tokio::time::timeout(crate::LIMIT, listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    upstream.write_all(b"x").await.unwrap();
+    let mut byte = [0];
+    tokio::time::timeout(crate::LIMIT, client.read_exact(&mut byte))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&byte, b"x");
+    proxy.change(Route::Reset);
+    let error = tokio::time::timeout(crate::LIMIT, client.read(&mut byte))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
 }
 
 use crate::interoperability::terminal_driver;
@@ -100,10 +129,18 @@ pub(super) struct Browser {
 
 impl Browser {
     pub fn new(command: portable_pty::CommandBuilder, restoration: &'static [u8]) -> Self {
+        Self::with_budget(command, restoration, Duration::from_secs(30))
+    }
+
+    pub fn with_budget(
+        command: portable_pty::CommandBuilder,
+        restoration: &'static [u8],
+        budget: Duration,
+    ) -> Self {
         Self {
             tty: terminal_driver::Session::open_with_restoration(command, restoration).unwrap(),
             transcript: Vec::new(),
-            deadline: Instant::now() + Duration::from_secs(30),
+            deadline: Instant::now() + budget,
         }
     }
 
@@ -113,8 +150,11 @@ impl Browser {
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             assert!(
                 !remaining.is_zero(),
-                "waiting for {:?}",
-                steps.get(script.step)
+                "waiting for {:?}; output: {}",
+                steps.get(script.step),
+                String::from_utf8_lossy(
+                    &self.transcript[self.transcript.len().saturating_sub(4096)..]
+                ),
             );
             assert!(
                 !self

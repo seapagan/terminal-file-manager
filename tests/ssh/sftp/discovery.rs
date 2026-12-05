@@ -133,8 +133,8 @@ async fn check_evidence(reply: Reply, expected: &str) {
     if client_closes {
         assert_eq!(observed(&mut closes).await, requested);
     }
-    assert!(requests.try_recv().is_err(), "one probe per connection");
     peer.server_finished().await.unwrap();
+    assert!(requests.recv().await.is_none(), "one probe per connection");
 }
 
 impl Reply {
@@ -185,6 +185,7 @@ async fn a_stalled_probe_leaves_two_pooled_listing_slots_on_a_limited_transport(
         ("Authentication", &home.password()),
         ("SSH read-only", ""),
     ]);
+    completed_listing(&mut listings, "pooled", HOME).await;
     let started = observed(&mut requests).await;
     browser.send(b"\t\x1bs");
     browser.until(&[
@@ -192,23 +193,26 @@ async fn a_stalled_probe_leaves_two_pooled_listing_slots_on_a_limited_transport(
         ("SSH read-only", "\x7f"),
     ]);
     wait_for_blocked_listing(&mut received).await;
+    completed_listing(&mut listings, "pooled", HOME).await;
+    listing_event(&mut listings, "pooled", b"/home", ListingStatus::Opened).await;
 
     browser.send(b"\t\x1bl");
     browser.until(&[("Go to directory", "\x1b[H\r"), ("root-marker", "")]);
-    assert!(
-        closes.try_recv().is_err(),
-        "the other pane waited for exec to close"
-    );
+    tokio::select! {
+        biased;
+        closed = closes.recv() => panic!("the other pane waited for exec to close: {closed:?}"),
+        _ = completed_listing(&mut listings, "pooled", b"/") => {}
+    }
     release.send(()).unwrap();
     browser.send(b"\x1bs");
     browser.finish(&[("Remote exec: unavailable", "\rq")]);
     assert_eq!(observed(&mut closes).await, started);
-    assert!(
-        requests.try_recv().is_err(),
-        "pooled panes repeated the probe"
-    );
     assert_eq!(peer.attempts.load(std::sync::atomic::Ordering::Relaxed), 1);
     peer.server_finished().await.unwrap();
+    assert!(
+        requests.recv().await.is_none(),
+        "pooled panes repeated the probe"
+    );
 }
 
 async fn wait_for_blocked_listing(events: &mut UnboundedReceiver<Event>) {
@@ -238,11 +242,16 @@ async fn exiting_releases_a_probe_waiting_for_exec_output() {
         ("SSH read-only", ""),
     ]);
     let requested = observed(&mut requests).await;
-    assert!(closes.try_recv().is_err(), "probe must still be pending");
-    browser.send(b"q");
+    browser.send(b"\x1bs");
+    browser.until(&[("Remote exec: checking…", "")]);
+    browser.send(b"\rq");
     browser.finish(&[]);
     assert_eq!(observed(&mut closes).await, requested);
     peer.server_finished().await.unwrap();
+    assert!(
+        requests.recv().await.is_none(),
+        "shutdown started an extra probe"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -274,7 +283,7 @@ async fn recovery_replaces_shared_capability_evidence() {
     ]);
     observed(&mut initial).await;
     assert_eq!(proxy.attempts(), 1);
-    proxy.change(Route::Relay);
+    proxy.change(Route::Reset);
     browser.until(&[
         ("SSH connection restored", "\x1bs"),
         ("Remote exec: restricted", ""),
@@ -284,8 +293,9 @@ async fn recovery_replaces_shared_capability_evidence() {
         observed(&mut recovered).await,
         observed(&mut recovered_closed).await
     );
-    assert!(recovered.try_recv().is_err());
     browser.send(b"\rq");
     browser.finish(&[]);
     peer.server_finished().await.unwrap();
+    assert!(initial.recv().await.is_none());
+    assert!(recovered.recv().await.is_none());
 }
