@@ -22,7 +22,10 @@ pub(super) struct Files {
     dangling_marker: Option<Vec<u8>>,
     gate: Mutex<Option<oneshot::Receiver<()>>>,
     opened: mpsc::UnboundedSender<Vec<u8>>,
+    drive_paths: Option<bool>,
 }
+
+const DRIVE_HOME: &[u8] = b"/C:/fixture";
 
 impl Files {
     pub(super) fn new(
@@ -54,6 +57,7 @@ impl Files {
                 dangling_marker: None,
                 gate: Mutex::new(Some(gate)),
                 opened,
+                drive_paths: None,
             }),
             reads,
         )
@@ -78,6 +82,9 @@ impl Files {
         if path == b"/dev/null" || path == under_home(b"denied/.gitignore") {
             return Some(Err(StatusCode::PermissionDenied));
         }
+        if self.drive_paths == Some(true) && path.eq_ignore_ascii_case(b"/C:/fixture/NUL") {
+            return Some(Err(StatusCode::Failure));
+        }
         let files = self.contents.lock().unwrap();
         let (permissions, size) = if let Some(content) = files.get(path) {
             (0o100600, Some(content.len() as u64))
@@ -94,6 +101,14 @@ impl Files {
                 ..Default::default()
             },
         }))
+    }
+
+    pub(super) fn realpath(&self, path: &[u8]) -> Option<&'static [u8]> {
+        match path {
+            b"." if self.drive_paths.is_some() => Some(DRIVE_HOME),
+            b"C:\\fixture" if self.drive_paths == Some(true) => Some(DRIVE_HOME),
+            _ => None,
+        }
     }
 
     pub(super) fn lstat(&self, id: u32, path: &[u8]) -> Option<Result<Attrs, StatusCode>> {

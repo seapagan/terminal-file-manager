@@ -86,3 +86,36 @@ async fn explicit_remote_null_excludes_preserves_repository_rules() {
     }
     close_fixture(peer, session, pool).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nul_uses_the_verified_remote_path_syntax() {
+    for windows in [true, false] {
+        let (release, gate) = oneshot::channel();
+        release.send(()).unwrap();
+        let (mut files, _reads) = Files::new(gate);
+        Arc::get_mut(&mut files).unwrap().drive_paths = Some(windows);
+        files.contents.lock().unwrap().extend([
+            (
+                b"/C:/fixture/.git/info/exclude".to_vec(),
+                b"repository.cache\n".to_vec(),
+            ),
+            (
+                b"/C:/fixture/.git/config".to_vec(),
+                b"[core]\nexcludesFile = nUl\n".to_vec(),
+            ),
+            (b"/C:/fixture/nUl".to_vec(), b"real-file.cache\n".to_vec()),
+        ]);
+        let (peer, session, mut pool, _events) = setup(files, Subsystem::default()).await;
+        pool.submit(request(
+            DRIVE_HOME,
+            false,
+            &[b"repository.cache", b"real-file.cache"],
+        ));
+        let mut expected = names(&[b"repository.cache"]);
+        if !windows {
+            expected.insert(b"real-file.cache".to_vec());
+        }
+        assert_eq!(classification(&mut pool).unwrap(), expected);
+        close_fixture(peer, session, pool).await;
+    }
+}

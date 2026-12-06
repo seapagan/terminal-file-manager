@@ -97,10 +97,17 @@ impl sftp::Handler for Directory {
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
         self.announced_listing = true;
-        let resolved = match path.as_bytes() {
-            b"." => HOME.into(),
-            path if listed_attributes(path).is_some() => "/canonical-metadata-marker".into(),
-            _ => path,
+        let resolved = match self
+            .ignore
+            .as_ref()
+            .and_then(|files| files.realpath(path.as_bytes()))
+        {
+            Some(path) => path.into(),
+            None => match path.as_bytes() {
+                b"." => HOME.into(),
+                path if listed_attributes(path).is_some() => "/canonical-metadata-marker".into(),
+                _ => path,
+            },
         };
         Ok(Name {
             id,

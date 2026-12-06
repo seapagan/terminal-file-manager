@@ -67,14 +67,44 @@ pub(super) async fn global(
             selected = Some(path);
         }
     }
-    Ok(match selected.as_deref() {
+    Ok(excludes_path(sftp, root, &home, selected.as_deref()).await)
+}
+
+async fn excludes_path(
+    sftp: &SftpSession,
+    root: &[u8],
+    home: &[u8],
+    selected: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    match selected {
         Some([] | b"/dev/null") => None,
+        Some(path) if path.eq_ignore_ascii_case(b"NUL") && windows_drive_path(sftp, home).await => {
+            None
+        }
         Some(path) => Some(match path.strip_prefix(b"~/") {
-            Some(relative) => join(&home, relative),
+            Some(relative) => join(home, relative),
             None => join(root, path),
         }),
-        None => Some(join(&home, b".config/git/ignore")),
-    })
+        None => Some(join(home, b".config/git/ignore")),
+    }
+}
+
+async fn windows_drive_path(sftp: &SftpSession, home: &[u8]) -> bool {
+    let [b'/', drive, b':', b'/', ..] = home else {
+        return false;
+    };
+    if !drive.is_ascii_alphabetic() {
+        return false;
+    }
+    // Win32 OpenSSH canonicalizes both slash-prefixed SFTP paths and native
+    // absolute drive paths. Confirm that alias before treating NUL as reserved.
+    let windows: Vec<_> = home[1..]
+        .iter()
+        .map(|&byte| if byte == b'/' { b'\\' } else { byte })
+        .collect();
+    resolve(sftp, &SftpString::from(windows.as_slice()))
+        .await
+        .is_ok_and(|actual| actual.eq_ignore_ascii_case(home))
 }
 
 pub(super) async fn optional_read(
