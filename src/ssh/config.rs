@@ -102,6 +102,12 @@ pub(crate) struct Config {
     local_user: String,
 }
 
+#[derive(Debug)]
+pub(crate) struct HostDiscovery {
+    pub aliases: Vec<String>,
+    pub skipped_includes: Option<(usize, io::Error)>,
+}
+
 impl Config {
     pub(crate) fn local(home: &Path) -> io::Result<Self> {
         #[cfg(unix)]
@@ -145,7 +151,7 @@ impl Config {
         Ok(reader)
     }
 
-    pub(crate) fn aliases(&self) -> io::Result<Vec<String>> {
+    pub(crate) fn aliases(&self) -> io::Result<HostDiscovery> {
         let reader = self.read(None)?;
         let mut aliases = reader.aliases;
         for alias in reader
@@ -163,7 +169,10 @@ impl Config {
                 aliases.insert(alias);
             }
         }
-        Ok(aliases.into_iter().collect())
+        Ok(HostDiscovery {
+            aliases: aliases.into_iter().collect(),
+            skipped_includes: reader.skipped_includes,
+        })
     }
 
     fn endpoint(&self, alias: &str, opts: &read::Options) -> io::Result<Endpoint> {

@@ -26,7 +26,7 @@ impl Pool {
         })));
     }
 
-    pub(crate) fn ssh_hosts(&mut self) -> Option<io::Result<Vec<String>>> {
+    pub(crate) fn ssh_hosts(&mut self) -> Option<io::Result<config::HostDiscovery>> {
         take_ready(
             &mut self.ssh_hosts,
             self.runtime.as_ref().expect("live runtime"),

@@ -1,4 +1,4 @@
-use super::{Reader, Source, invalid};
+use super::{MAX_CONFIG_FILES, Reader, Source, invalid};
 use crate::ssh::key_picker;
 use std::{
     ffi::OsStr,
@@ -29,11 +29,33 @@ impl Reader<'_> {
             };
             let paths = expand_glob(&path, speculative)?;
             self.conditional_depth += usize::from(speculative);
-            let result = paths.iter().try_for_each(|file| self.file(file, source));
+            let result = paths
+                .iter()
+                .try_for_each(|file| self.include_file(file, source, speculative));
             self.conditional_depth -= usize::from(speculative);
             result?;
         }
         Ok(())
+    }
+
+    fn include_file(
+        &mut self,
+        path: &Path,
+        source: Source<'_>,
+        speculative: bool,
+    ) -> io::Result<()> {
+        match self.file(path, source) {
+            // A failed candidate is local to this probe. Exhausting the shared
+            // file budget stops discovery even when the failure is nested.
+            Err(error) if speculative && self.count <= MAX_CONFIG_FILES => {
+                match &mut self.skipped_includes {
+                    Some((count, _)) => *count += 1,
+                    skipped => *skipped = Some((1, error)),
+                }
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     fn include_path(&self, pattern: &str, source: Source<'_>) -> io::Result<(PathBuf, bool)> {

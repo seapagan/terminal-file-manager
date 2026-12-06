@@ -84,14 +84,23 @@ fn collect_hosts(controller: &mut Controller, pool: &mut Pool) -> bool {
         return false;
     };
     match result {
-        Ok(aliases) => {
-            dialog.aliases = aliases;
+        Ok(discovery) => {
+            dialog.aliases = discovery.aliases;
             hosts::rebuild(
                 search,
                 &controller.app.ssh_history,
                 &controller.app.ssh_profiles,
                 &dialog.aliases,
             );
+            if let Some((count, error)) = discovery.skipped_includes {
+                controller.app.notify(
+                    Severity::Warning,
+                    format!(
+                        "OpenSSH Include candidates skipped ({count}). {}",
+                        crate::ui::clean(&error.to_string())
+                    ),
+                );
+            }
         }
         Err(error) => controller.app.notify(
             Severity::Error,

@@ -17,7 +17,7 @@ fn run(command: &mut Command) {
     );
 }
 
-fn set_acl(path: &Path, untrusted_access: &str, set_user_owner: bool) {
+pub(super) fn set_acl(path: &Path, untrusted_access: &str, set_user_owner: bool) {
     let script = "
         $ErrorActionPreference = 'Stop'
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -52,7 +52,7 @@ fn validates_both_config_and_include_through_a_junction() {
     .env("TFM_ACL_TARGET", &real));
     set_acl(&config_path, "FR", false);
     set_acl(&target, "FR", false);
-    assert_eq!(config.aliases().unwrap(), ["sample"]);
+    assert_eq!(config.aliases().unwrap().aliases, ["sample"]);
 
     for (path, name) in [(&target, "target.conf"), (&config_path, "config")] {
         set_acl(path, "FW", false);

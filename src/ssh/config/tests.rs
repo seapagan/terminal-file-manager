@@ -1,5 +1,6 @@
 use super::*;
 
+mod discovery;
 #[cfg(windows)]
 mod windows;
 
@@ -49,7 +50,7 @@ fn includes_aliases_and_preserves_first_values_in_glob_order() {
         .resolve_route("lab", &Auth::Agent)
         .unwrap()
         .destination;
-    assert_eq!(config.aliases().unwrap(), ["lab"]);
+    assert_eq!(config.aliases().unwrap().aliases, ["lab"]);
     assert_eq!(direct.endpoint.to_string(), "first@lab.example.org:2222");
     assert_eq!(
         direct.identity_files(),
@@ -160,7 +161,7 @@ fn discovery_excludes_aliases_from_unreachable_conditional_includes() {
         "Host hidden\nHostName other.example\nHost trigger\nHostName included.example\n",
     )
     .unwrap();
-    assert_eq!(config.aliases().unwrap(), ["trigger"]);
+    assert_eq!(config.aliases().unwrap().aliases, ["trigger"]);
     assert!(config.resolve_route("hidden", &Auth::Agent).is_err());
     assert_eq!(
         config
@@ -193,7 +194,7 @@ fn include_tokens_use_values_at_the_directive() {
         .destination;
     assert_eq!(direct.endpoint.to_string(), "local@included.example:2222");
     assert!(direct.require_known);
-    assert_eq!(config.aliases().unwrap(), ["lab"]);
+    assert_eq!(config.aliases().unwrap().aliases, ["lab"]);
 }
 
 #[test]
@@ -392,7 +393,7 @@ fn rejects_group_or_other_writable_config_and_include_targets() {
     let target = root.path().join("trusted.conf");
     write_config(&target, "Host isolated\n HostName example.net\n").unwrap();
     symlink(&target, ssh.join("linked")).unwrap();
-    assert_eq!(config.aliases().unwrap(), ["isolated"]);
+    assert_eq!(config.aliases().unwrap().aliases, ["isolated"]);
 
     for (path, mode) in [(ssh.join("config"), 0o664), (target, 0o646)] {
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
@@ -454,7 +455,10 @@ fn discovery_rechecks_aliases_from_token_expanded_includes() {
         "Host .hidden\n HostName hidden.invalid\n",
     )
     .unwrap();
-    assert_eq!(config.aliases().unwrap(), [".hidden", "named", "service"]);
+    assert_eq!(
+        config.aliases().unwrap().aliases,
+        [".hidden", "named", "service"]
+    );
     for (alias, host) in [
         (".hidden", "hidden.invalid"),
         ("named", "named.invalid"),

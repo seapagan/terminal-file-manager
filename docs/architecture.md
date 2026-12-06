@@ -259,6 +259,9 @@ or trust.
 
 The host picker probes Include paths whose tokens depend on the destination.
 It lists a candidate only if resolving that candidate reaches its declaration.
+The picker skips malformed or insecure files found during this probe and
+reports a warning. Resolving an alias still rejects errors in any Include
+file reached by that alias.
 An alias that cannot be inferred from a literal `Host` entry within the bounded
 Include scan can still be entered directly. Candidate discovery works within
 individual path components, so a token whose value introduces directory

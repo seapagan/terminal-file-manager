@@ -13,6 +13,8 @@ mod permissions;
 #[path = "read/permissions/windows.rs"]
 mod permissions;
 
+const MAX_CONFIG_FILES: usize = 64;
+
 #[derive(Clone, Copy)]
 pub(super) enum Source<'a> {
     User(&'a Path),
@@ -37,6 +39,7 @@ pub(super) struct Reader<'a> {
     conditional_depth: usize,
     pub aliases: BTreeSet<String>,
     pub conditional_aliases: BTreeSet<String>,
+    pub skipped_includes: Option<(usize, io::Error)>,
     pub options: Options,
     pub draft: bool,
     pub omitted: BTreeSet<String>,
@@ -64,6 +67,7 @@ impl<'a> Reader<'a> {
             conditional_depth: 0,
             aliases: BTreeSet::new(),
             conditional_aliases: BTreeSet::new(),
+            skipped_includes: None,
             options: Options::default(),
             draft: false,
             omitted: BTreeSet::new(),
@@ -71,19 +75,29 @@ impl<'a> Reader<'a> {
     }
 
     pub fn file(&mut self, path: &Path, source: Source<'_>) -> io::Result<()> {
-        let Some(file) = files::regular(path).map_err(|e| at(path, e))? else {
+        let file = files::regular(path).map_err(|e| at(path, e));
+        self.count += usize::from(!matches!(file, Ok(None)));
+        if self.count > MAX_CONFIG_FILES {
+            return Err(at(path, invalid("SSH Include file limit exceeded")));
+        }
+        let Some(file) = file? else {
             return Ok(());
         };
         #[cfg(any(unix, windows))]
         permissions::check(&file, source).map_err(|e| at(path, e))?;
         let data =
             files::text(file, 1_048_576, "SSH config exceeds 1 MiB").map_err(|e| at(path, e))?;
-        let physical = path.canonicalize()?;
-        if self.count >= 64 || self.stack.contains(&physical) {
-            return Err(at(path, invalid("SSH Include cycle or file limit")));
+        let physical = path.canonicalize().map_err(|e| at(path, e))?;
+        if self.stack.contains(&physical) {
+            return Err(at(path, invalid("SSH Include cycle")));
         }
         self.stack.push(physical);
-        self.count += 1;
+        let result = self.read_lines(&data, path, source);
+        self.stack.pop();
+        result
+    }
+
+    fn read_lines(&mut self, data: &str, path: &Path, source: Source<'_>) -> io::Result<()> {
         let mut section = Section {
             active: true,
             conditional: false,
@@ -92,7 +106,6 @@ impl<'a> Reader<'a> {
             self.line(text, source, &mut section)
                 .map_err(|error| at(path, format_args!("line {}: {error}", line + 1)))?;
         }
-        self.stack.pop();
         Ok(())
     }
 

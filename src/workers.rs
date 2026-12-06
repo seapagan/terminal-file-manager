@@ -121,7 +121,7 @@ pub struct Pool {
     ssh_attempt: Option<ssh::Attempt>,
     ssh_recoveries: Vec<ssh::Lost>,
     ssh_duplicate: Option<tokio::task::JoinHandle<io::Result<crate::ssh::config::Draft>>>,
-    ssh_hosts: Option<tokio::task::JoinHandle<io::Result<Vec<String>>>>,
+    ssh_hosts: Option<tokio::task::JoinHandle<io::Result<crate::ssh::config::HostDiscovery>>>,
     ssh_keys: Option<tokio::task::JoinHandle<io::Result<Vec<PathBuf>>>>,
     #[cfg(test)]
     pub(crate) before_execute: Option<BeforeExecute>,

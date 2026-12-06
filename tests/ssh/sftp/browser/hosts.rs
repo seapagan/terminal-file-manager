@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn partial_openssh_discovery_warns_and_keeps_a_valid_alias_selectable() {
+    let home = Home::new(2222);
+    let ssh = home.root.path().join(".ssh");
+    fs::write(ssh.join("config"), "Include candidates/%n.conf\n").unwrap();
+    let candidates = ssh.join("candidates");
+    fs::create_dir(&candidates).unwrap();
+    for (name, body) in [
+        ("broken.conf", "Host broken\n User \"\n"),
+        ("service.conf", "Host service\n"),
+    ] {
+        use std::io::Write;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+            .open(candidates.join(name))
+            .unwrap()
+            .write_all(body.as_bytes())
+            .unwrap();
+    }
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("OpenSSH Include candidates skipped (1)", "service\r"),
+        ("SSH host: service", "\x1b"),
+        ("local-marker", "q"),
+    ]);
+}
+
+#[test]
 fn edits_and_promotes_a_manual_host_without_leaving_duplicate_history() {
     let home = Home::new(2222);
     fs::create_dir_all(home.history().parent().unwrap()).unwrap();
