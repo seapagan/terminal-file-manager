@@ -1,3 +1,6 @@
+#[path = "ignore/contracts.rs"]
+mod contracts;
+
 use super::{
     Attrs, Event, FileAttributes, HOME, LIMIT, PASSWORD, Peer, SftpString, StatusCode, Subsystem,
     timeout,
@@ -72,7 +75,7 @@ impl Files {
     }
 
     pub(super) fn stat(&self, id: u32, path: &[u8]) -> Option<Result<Attrs, StatusCode>> {
-        if path == under_home(b"denied/.gitignore") {
+        if path == b"/dev/null" || path == under_home(b"denied/.gitignore") {
             return Some(Err(StatusCode::PermissionDenied));
         }
         let files = self.contents.lock().unwrap();
@@ -254,7 +257,8 @@ async fn inherited_and_nested_rules_use_raw_names_and_cache_until_refresh() {
         reads.try_recv().is_err(),
         "a cached visit re-opened a rule source"
     );
-    pool.submit(request(&dir, true, ENTRIES));
+    assert_empty_refresh(&mut pool, &mut reads);
+    pool.submit(request(&dir, false, ENTRIES));
     assert_eq!(
         excluded(&mut pool),
         Some(names(&[b"global.tmp", b"repo.tmp", b"only-here", b"a\\b"]))
@@ -262,6 +266,15 @@ async fn inherited_and_nested_rules_use_raw_names_and_cache_until_refresh() {
     pool.submit(request(&under_home(b"denied"), false, ENTRIES));
     assert_eq!(excluded(&mut pool), None);
     close_fixture(peer, session, pool).await;
+}
+
+fn assert_empty_refresh(pool: &mut Pool, reads: &mut mpsc::UnboundedReceiver<Vec<u8>>) {
+    pool.submit(request(&under_home(b"empty"), true, &[]));
+    assert_eq!(excluded(pool), Some(HashSet::new()));
+    assert!(
+        reads.try_recv().is_err(),
+        "empty refresh opened a rule source"
+    );
 }
 
 fn assert_excluded_parent(pool: &mut Pool) {

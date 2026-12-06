@@ -263,7 +263,7 @@ fn browsing() {
         ("Authentication", form.as_str()),
         ("Verify SSH host", "\x1b[D\r"),
         ("suite/", "\x1bs"),
-        ("SFTP v3", "\r\r"),
+        ("SFTP v3", "\r\x1b[B\r"),
         ("plain-file", "\x1b[B\r"),
         ("child-marker", "\u{7f}"),
         ("plain-file", "\t\x1bs"),
@@ -310,7 +310,7 @@ async fn recovery() {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &form),
-        ("suite/", "\r"),
+        ("suite/", "\x1b[B\r"),
         ("plain-file", "\t\x1bs"),
         ("Authentication", &form),
         ("suite/", ""),
@@ -318,7 +318,7 @@ async fn recovery() {
     assert_eq!(proxy.attempts(), 1);
     proxy.change(Route::Relay);
     browser.finish(&[
-        ("SSH connection restored", "\r"),
+        ("SSH connection restored", "\x1b[B\r"),
         ("plain-file", "\x1b[B\r"),
         ("child-marker", "q"),
     ]);
@@ -360,7 +360,7 @@ fn hashed_and_changed_browsing(
         ("Authentication", form),
         ("suite/", "\x1bs"),
         ("SSH connection", "\x1b[D\r"),
-        ("other-local", "\t\r"),
+        ("other-local", "\t\x1b[B\r"),
         ("plain-file", "q"),
     ];
     let output = drive_browsing(browsing_command(home), &steps);

@@ -131,13 +131,14 @@ fn intended(lines: &mut Vec<String>, app: &App, theme: &Theme, id: usize) {
         "Listing: {} entries · {} visible · {} marked",
         pane.entries.len(),
         pane.visible.len(),
-        pane.marks.len()
+        pane.mark_count()
     ));
+    let target = pane.row_index().and_then(|row| pane.navigation_target(row));
     lines.push(format!(
         "Cursor: {}",
-        pane.cursor.as_ref().map_or_else(
+        target.as_ref().map_or_else(
             || "none".into(),
-            |path| super::clean(&path.to_string_lossy())
+            |target| super::clean(&super::path_title::display(target))
         )
     ));
     lines.push("INTENDED STYLES".into());

@@ -75,8 +75,8 @@ impl App {
             endpoint: None,
             identity: None,
             relative_base: path.clone(),
+            cursor: remote_parent(path.as_bytes()).map(SftpString::from),
             path,
-            cursor: None,
             back: Vec::new(),
             forward: Vec::new(),
             pending: None,
@@ -308,6 +308,9 @@ impl App {
         let state = &mut self.panes[request.pane];
         match result {
             Ok(entries) => {
+                if entries.is_empty() {
+                    state.warnings.clear();
+                }
                 state.install_remote(navigation, entries, self.keep_filter_on_navigation);
                 self.clear_replaced_details(request.pane);
             }

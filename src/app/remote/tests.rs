@@ -75,6 +75,8 @@ fn remote_and_local_rows_render_identical_cells_for_equivalent_metadata() {
     });
     app.panes[0].refilter();
     app.install_remote_rows(1, REMOTE_PATH.into(), vec![remote]);
+    assert!(app.panes[1].parent_focused());
+    app.panes[1].move_cursor(1, 20);
     let local_row = row(&app);
     app.active = 1;
     assert_eq!(row(&app), local_row);
@@ -88,6 +90,7 @@ fn missing_remote_metadata_uses_the_shared_unavailable_cells() {
     let remote = entry(b"unknown", FileAttributes::default(), 0);
     app.install_remote_rows(1, REMOTE_PATH.into(), vec![remote]);
     app.active = 1;
+    app.panes[1].move_cursor(1, 20);
     let entry = app.panes[1].current().unwrap();
     assert_eq!(entry.kind, fs::EntryKind::Unknown);
     assert!(entry.identity.is_none());
@@ -112,7 +115,8 @@ fn raw_remote_names_distinguish_equal_display_text_through_sort_and_filter() {
     let pane = &mut app.panes[1];
     assert_eq!(pane.remote_path(), Some(REMOTE_PATH));
     assert_eq!(pane.entries[0].name, pane.entries[1].name);
-    pane.move_cursor(1, 1);
+    assert!(pane.parent_focused());
+    pane.move_cursor(2, 1);
     assert_eq!(pane.scroll, 2);
     assert_eq!(
         pane.current().unwrap().remote_name(),
@@ -166,12 +170,39 @@ fn remote_rows_cannot_dispatch_native_work_and_local_navigation_still_works() {
     controller.dispatch(Action::FocusPane, &geometry);
     assert_remote_actions_blocked(&mut controller, &geometry);
     controller.dispatch(Action::FocusPane, &geometry);
-    controller.dispatch(Action::MoveQuick, &geometry);
-    assert!(controller.app.operations.outbox.is_empty());
+    assert_opposite_remote_actions_blocked(&mut controller, &geometry);
     let requests = controller.dispatch(Action::Enter, &geometry);
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].pane, 0);
     assert_eq!(*requests[0].local_path(), child);
+}
+
+fn assert_opposite_remote_actions_blocked(controller: &mut Controller, geometry: &ui::Geometry) {
+    assert_eq!(controller.app.active, 0);
+    assert!(controller.app.panes[0].current().is_some());
+    for action in [
+        Action::Copy,
+        Action::CopyQuick,
+        Action::Move,
+        Action::MoveQuick,
+    ] {
+        assert!(
+            controller.dispatch(action, geometry).is_empty(),
+            "{action:?}"
+        );
+        assert_eq!(
+            controller.app.status.to_string(),
+            "Transfers involving an SSH pane are unavailable"
+        );
+        assert!(controller.app.operations.dialog.is_none());
+        assert!(controller.app.operations.outbox.is_empty());
+    }
+    assert!(controller.dispatch(Action::SaveQuit, geometry).is_empty());
+    assert_eq!(
+        controller.app.status.to_string(),
+        "An SSH pane cannot be saved as a session"
+    );
+    assert!(!controller.quit);
 }
 
 fn assert_remote_actions_blocked(controller: &mut Controller, geometry: &ui::Geometry) {
@@ -192,6 +223,7 @@ fn assert_remote_actions_blocked(controller: &mut Controller, geometry: &ui::Geo
     assert!(controller.app.operations.outbox.is_empty());
     assert!(!controller.quit);
     assert!(controller.app.panes[1].eligible().is_empty());
+    controller.app.panes[1].move_cursor(1, 20);
     let request = controller.app.request_metadata(1).unwrap();
     assert!(request.native_path().is_none());
     assert!(matches!(request.kind, RequestKind::SftpMetadata(_)));

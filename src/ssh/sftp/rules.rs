@@ -39,6 +39,16 @@ impl Session {
         cancelled: oneshot::Receiver<()>,
     ) -> io::Result<std::collections::HashSet<SftpString>> {
         let mut cancelled = Some(cancelled);
+        if entries.is_empty() {
+            if refresh {
+                tokio::select! {
+                    biased;
+                    () = super::cancellation(&mut cancelled) => return Err(super::interrupted()),
+                    mut cache = self.ignore.lock() => *cache = Cache::default(),
+                }
+            }
+            return Ok(std::collections::HashSet::new());
+        }
         self.channel_capacity(&mut cancelled).await?;
         let rules = self.sftp_rules(path, refresh, &mut cancelled).await?;
         let mut cancelled = cancelled.expect("SFTP cancellation receiver");

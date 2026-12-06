@@ -1,3 +1,5 @@
+//! Stock Git oracle cases for the ignore suite adapted from lsplus's MIT-licensed tests.
+
 use super::*;
 use std::collections::{HashMap, HashSet};
 
@@ -437,6 +439,28 @@ fn null_config_overrides_leave_other_ignore_sources_available() {
         repo.run(&repo.path, &["config", "core.excludesFile", "local-ignore"]);
         compare_config_discovery(&repo, &vars, Some("from-config"));
         repo.run(&repo.path, &["config", "--unset", "core.excludesFile"]);
+    }
+}
+
+#[test]
+fn explicit_null_excludes_disables_inherited_rules_like_git() {
+    let repo = config_repository();
+    let home = repo.temp.path();
+    fs::write(
+        home.join(".gitconfig"),
+        "[core]\nexcludesFile = home-ignore\n",
+    )
+    .unwrap();
+    fs::write(repo.path.join("home-ignore"), "from-home\n").unwrap();
+    fs::write(repo.path.join(".gitignore"), "from-config\n").unwrap();
+
+    #[cfg(unix)]
+    let null_paths = ["/dev/null"];
+    #[cfg(windows)]
+    let null_paths = ["/dev/null", "nul"];
+    for path in null_paths {
+        repo.run(&repo.path, &["config", "core.excludesFile", path]);
+        compare_config_discovery(&repo, &[], Some("from-config"));
     }
 }
 

@@ -22,10 +22,10 @@ pub(super) fn global_excludes(root: &Path, git: &Path) -> io::Result<Option<Path
     let Some(path) = selected.as_deref() else {
         return Ok(xdg.map(|xdg| xdg.join("git/ignore")));
     };
-    if path.is_empty() {
+    let path = native_path(path)?;
+    if disables_source(path) {
         return Ok(None);
     }
-    let path = native_path(path)?;
     Ok(Some(match (path.strip_prefix("~"), home) {
         (Ok(relative), Some(home)) => home.join(relative),
         _ => root.join(path),
@@ -49,10 +49,8 @@ fn sources(
 }
 
 fn configured(source: &Path) -> io::Result<Option<Vec<u8>>> {
-    let path = source.as_os_str();
     // Git's explicit null overrides disable a config source without opening a device.
-    let null = path == "/dev/null" || (cfg!(windows) && path.eq_ignore_ascii_case("NUL"));
-    if path.is_empty() || null {
+    if disables_source(source) {
         return Ok(None);
     }
     let Some(metadata) = optional(fs::metadata(source))? else {
@@ -61,6 +59,11 @@ fn configured(source: &Path) -> io::Result<Option<Vec<u8>>> {
     let contents = read_regular(source, &metadata)?;
     excludes_file(&contents)
         .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", source.display())))
+}
+
+fn disables_source(path: &Path) -> bool {
+    let path = path.as_os_str();
+    path.is_empty() || path == "/dev/null" || (cfg!(windows) && path.eq_ignore_ascii_case("NUL"))
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {

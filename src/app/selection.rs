@@ -67,7 +67,7 @@ impl Pane {
         self.remote_marks.clear();
     }
 
-    pub(super) fn mark_count(&self) -> usize {
+    pub(crate) fn mark_count(&self) -> usize {
         self.marks.len() + self.remote_marks.len()
     }
 
@@ -141,7 +141,7 @@ impl Pane {
         }
     }
 
-    /// Shift-click uses the same sorted/filtered working set as keyboard ranges.
+    /// Select a range to a native path in the current sorted and filtered listing.
     pub fn select_range_to(&mut self, path: PathBuf, height: usize) {
         self.select_range_target(NavigationTarget::Native(path), height);
     }

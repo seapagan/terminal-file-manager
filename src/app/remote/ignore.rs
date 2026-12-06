@@ -18,6 +18,9 @@ impl App {
         if remote.link != super::Link::Online || !matches!(remote.ignore_load, Load::Pending) {
             return None;
         }
+        if state.entries.is_empty() && !remote.refresh_ignore {
+            return None;
+        }
         let entries: Arc<[_]> = state
             .entries
             .iter()
@@ -52,8 +55,9 @@ impl App {
         let Some(remote) = state.remote.as_mut() else {
             return false;
         };
-        if matches!(remote.ignore_load, Load::Fetching(_)) {
+        if matches!(remote.ignore_load, Load::Fetching(_)) || !state.warnings.is_empty() {
             remote.ignore_load = Load::Pending;
+            state.warnings.clear();
         }
         true
     }
@@ -278,6 +282,44 @@ mod tests {
         assert!(app.complete_sftp_ignore(&replacement, excluded));
         assert!(app.panes[0].visible.is_empty());
         assert!(app.request_sftp_ignore(0).is_none());
+    }
+
+    #[test]
+    fn empty_remote_listings_skip_discovery_except_for_explicit_invalidation() {
+        let mut app = App::new("fixture".into());
+        app.install_remote_rows(0, b"/repo".as_slice().into(), Vec::new());
+        assert!(app.request_sftp_ignore(0).is_none());
+
+        let refresh = app.request_refresh(0).unwrap();
+        assert!(app.complete_sftp(&refresh, Ok(Vec::new())));
+        let invalidate = app.request_sftp_ignore(0).unwrap();
+        assert!(matches!(
+            &invalidate.kind,
+            RequestKind::SftpIgnore { refresh: true, entries, .. } if entries.is_empty()
+        ));
+        assert!(!app.complete_sftp_ignore(&invalidate, Ok(HashSet::new())));
+        assert!(app.request_sftp_ignore(0).is_none());
+    }
+
+    #[test]
+    fn disabling_ignore_clears_the_warning_and_resumes_discovery_when_reenabled() {
+        let mut app = App::new("fixture".into());
+        app.install_remote_rows(0, b"/repo".as_slice().into(), vec![row(b"file")]);
+        let ignore = app.request_sftp_ignore(0).unwrap();
+        assert!(app.complete_failure(&ignore, "Cannot read .gitignore".into()));
+        assert_eq!(app.panes[0].warnings.len(), 1);
+
+        assert!(app.select_policy(crate::input::Action::Ignore, 2));
+        assert!(app.suspend_sftp_ignore(0));
+        assert!(app.panes[0].warnings.is_empty());
+        assert_eq!(app.notifications.history.len(), 1);
+
+        assert!(app.select_policy(crate::input::Action::Ignore, 0));
+        let replacement = app.request_sftp_ignore(0).unwrap();
+        assert!(
+            app.complete_sftp_ignore(&replacement, Ok(HashSet::from([b"file".as_slice().into()])))
+        );
+        assert_eq!(app.panes[0].entries[0].ignored, Some(true));
     }
 
     fn cycle_ignore(ctrl: &mut Controller) {

@@ -68,7 +68,7 @@ pub(super) async fn global(
         }
     }
     Ok(match selected.as_deref() {
-        Some([]) => None,
+        Some([] | b"/dev/null") => None,
         Some(path) => Some(match path.strip_prefix(b"~/") {
             Some(relative) => join(&home, relative),
             None => join(root, path),

@@ -261,6 +261,35 @@ fn assert_unknown(repo: &Repository) {
     assert!(snapshot.entries.iter().all(|entry| entry.ignored.is_none()));
 }
 
+#[test]
+fn regex_set_size_limit_reports_unknown_ignore_status() {
+    let repo = Repository::new();
+    fs::write(repo.path.join("visible.log"), "fixture").unwrap();
+    let mut rules = String::from("*.log\n");
+    for i in 0..20_000 {
+        use std::fmt::Write as _;
+        writeln!(rules, "fixture-{i:05}-a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*").unwrap();
+    }
+    fs::write(repo.path.join(".gitignore"), rules).unwrap();
+
+    let snapshot = list(
+        &repo.path,
+        &IgnoreContext::isolated(),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(
+        snapshot
+            .errors
+            .iter()
+            .any(|error| error.contains("Compiled regex exceeds size limit")),
+        "{:?}",
+        snapshot.errors
+    );
+    assert!(snapshot.entries.iter().all(|entry| entry.ignored.is_none()));
+    assert_ignore_modes(snapshot, &repo.path.join("visible.log"), false);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn raw_names_remain_distinct_when_matching_git_rules() {
