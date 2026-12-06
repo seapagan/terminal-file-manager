@@ -407,6 +407,35 @@ fn global_and_system_environment_select_config_sources_like_git() {
 }
 
 #[test]
+fn null_config_overrides_leave_other_ignore_sources_available() {
+    let repo = config_repository();
+    let home = repo.temp.path();
+    fs::create_dir(home.join("git")).unwrap();
+    for config in [".gitconfig", "git/config"] {
+        fs::write(home.join(config), "[core]\nexcludesFile = home-ignore\n").unwrap();
+    }
+    fs::write(repo.path.join("home-ignore"), "from-home\n").unwrap();
+    fs::write(home.join("git/ignore"), "from-xdg\n").unwrap();
+    fs::write(repo.path.join("local-ignore"), "from-config\n").unwrap();
+
+    #[cfg(unix)]
+    let null_paths = ["/dev/null"];
+    #[cfg(windows)]
+    let null_paths = ["/dev/null", "nul"];
+    for path in null_paths {
+        let vars = [
+            ("GIT_CONFIG_GLOBAL", OsStr::new(path)),
+            ("GIT_CONFIG_SYSTEM", OsStr::new(path)),
+            ("GIT_CONFIG_NOSYSTEM", OsStr::new("0")),
+        ];
+        compare_config_discovery(&repo, &vars, Some("from-xdg"));
+        repo.run(&repo.path, &["config", "core.excludesFile", "local-ignore"]);
+        compare_config_discovery(&repo, &vars, Some("from-config"));
+        repo.run(&repo.path, &["config", "--unset", "core.excludesFile"]);
+    }
+}
+
+#[test]
 fn invalid_excludes_config_fails_closed_and_empty_values_disable_inheritance() {
     let repo = config_repository();
     fs::write(

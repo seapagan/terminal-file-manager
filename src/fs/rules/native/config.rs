@@ -49,7 +49,10 @@ fn sources(
 }
 
 fn configured(source: &Path) -> io::Result<Option<Vec<u8>>> {
-    if source.as_os_str().is_empty() {
+    let path = source.as_os_str();
+    // Git's explicit null overrides disable a config source without opening a device.
+    let null = path == "/dev/null" || (cfg!(windows) && path.eq_ignore_ascii_case("NUL"));
+    if path.is_empty() || null {
         return Ok(None);
     }
     let Some(metadata) = optional(fs::metadata(source))? else {
