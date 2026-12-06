@@ -3,6 +3,7 @@ use crossterm::event::KeyModifiers;
 use ratatui::layout::Rect;
 
 mod interrupt;
+mod stage;
 
 fn press(c: &mut Controller, code: KeyCode, modifiers: KeyModifiers) {
     input(c, Event::Key(KeyEvent::new(code, modifiers)));

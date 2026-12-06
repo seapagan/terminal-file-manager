@@ -141,7 +141,7 @@ fn unchanged_without_redraw(controller: &mut Controller, pool: &mut Pool) {
     pool.submit(controller.app.request_reconciliation(0).unwrap());
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while pool.active_count() != 0 {
-        assert!(!collect(controller, pool));
+        assert!(!collect(controller, pool, false));
         assert!(std::time::Instant::now() < deadline, "listing timed out");
         std::thread::yield_now();
     }
@@ -516,7 +516,7 @@ fn collect_until(controller: &mut Controller, pool: &mut Pool, ready: impl Fn(&A
             Instant::now() < deadline,
             "navigation did not complete while another worker was blocked"
         );
-        collect(controller, pool);
+        collect(controller, pool, false);
         std::thread::yield_now();
     }
 }
@@ -525,7 +525,7 @@ fn drain_stale_listing(controller: &mut Controller, pool: &mut Pool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while pool.active_count() != 0 {
         assert!(Instant::now() < deadline, "cancelled listing did not stop");
-        collect(controller, pool);
+        collect(controller, pool, false);
         std::thread::yield_now();
     }
 }

@@ -67,7 +67,7 @@ fn reconcile(controller: &mut Controller, pool: &mut Pool) {
 fn finish_listing(controller: &mut Controller, pool: &mut Pool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while controller.app.panes[0].listing {
-        collect(controller, pool);
+        collect(controller, pool, false);
         assert!(Instant::now() < deadline, "listing timed out");
         std::thread::yield_now();
     }
@@ -103,7 +103,7 @@ fn await_native_listing(
             pool,
             clock.elapsed().min(Duration::from_secs(20)),
         );
-        collect(controller, pool);
+        collect(controller, pool, false);
         if controller.app.panes[0].generation > generation && !controller.app.panes[0].listing {
             schedule_metadata(controller, pool, &mut [None, None]);
             return;

@@ -14,6 +14,10 @@ use crate::{
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
+use std::{sync::Arc, time::Duration};
+
+mod stage;
+pub(super) use stage::StageInput;
 
 const LIMIT: usize = 4096;
 
@@ -33,7 +37,12 @@ pub(super) fn action(controller: &mut Controller, action: Action) -> bool {
     true
 }
 
-pub(super) fn handle(controller: &mut Controller, event: &Event, geometry: &Geometry) -> bool {
+pub(super) fn handle(
+    controller: &mut Controller,
+    event: &Event,
+    geometry: &Geometry,
+    now: Duration,
+) -> bool {
     let Some(dialog) = &mut controller.app.ssh_dialog else {
         return false;
     };
@@ -46,10 +55,31 @@ pub(super) fn handle(controller: &mut Controller, event: &Event, geometry: &Geom
         super::operations::exit(controller, false);
         return true;
     }
-    if let Some(intent) = response(dialog, event, geometry) {
+    if escape(event) {
+        cancel(controller);
+        return true;
+    }
+    if !geometry
+        .ssh
+        .as_ref()
+        .is_some_and(|layout| Arc::ptr_eq(&layout.input_stage, &dialog.input_stage))
+    {
+        return true;
+    }
+    let intent = response(dialog, event, geometry);
+    if controller
+        .ssh_input
+        .accepts(event, intent, &dialog.input_stage, now)
+        && let Some(intent) = intent
+    {
+        dialog.input_stage = Default::default();
         apply(controller, intent);
     }
     true
+}
+
+fn escape(event: &Event) -> bool {
+    matches!(event, Event::Key(key) if key.code == KeyCode::Esc && key.kind == KeyEventKind::Press && (key.modifiers - KeyModifiers::SHIFT).is_empty())
 }
 
 fn apply(controller: &mut Controller, intent: Intent) {
@@ -188,6 +218,7 @@ impl Controller {
             return;
         };
         dialog.end_management();
+        dialog.input_stage = Default::default();
         dialog.save_pending = None;
         dialog.error = None;
         dialog.duplicate_pending = false;
@@ -302,10 +333,12 @@ fn route_key(
         return choose_action(dialog, key, layout);
     }
     if let Some(search) = &mut dialog.hosts {
-        return HostAction::shortcut(key.code).map_or_else(
-            || search_key(search, key),
-            |action| Some(Intent::Manage(action)),
-        );
+        return HostAction::shortcut(key.code)
+            .filter(|_| key.kind == KeyEventKind::Press)
+            .map_or_else(
+                || search_key(search, key),
+                |action| Some(Intent::Manage(action)),
+            );
     }
     if let Some(picker) = &mut dialog.picker {
         return match picker {
@@ -322,6 +355,9 @@ fn choose_action(
     layout: Option<&crate::ui::ssh::Layout>,
 ) -> Option<Intent> {
     let layout = layout?;
+    if dialog.trust.is_some() && key.kind != KeyEventKind::Press {
+        return None;
+    }
     match key.code {
         KeyCode::Left | KeyCode::BackTab => dialog.choice = next_button(layout, dialog.choice, -1),
         KeyCode::Right | KeyCode::Tab => dialog.choice = next_button(layout, dialog.choice, 1),
@@ -380,7 +416,9 @@ fn form_key(
             return activate_form(dialog, layout);
         }
         _ => {
-            if let Some(intent) = form_shortcut(dialog, key.code) {
+            if key.kind == KeyEventKind::Press
+                && let Some(intent) = form_shortcut(dialog, key.code)
+            {
                 return Some(intent);
             }
             form_navigation(dialog, key, layout);

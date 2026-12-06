@@ -7,6 +7,8 @@ use crate::{
 use crossterm::event::{KeyModifiers, MouseEvent};
 use std::time::Duration;
 
+pub(super) const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
 impl Controller {
     pub(super) fn click(
         &mut self,
@@ -81,9 +83,7 @@ impl Controller {
             .last_click
             .as_ref()
             .is_some_and(|(last_id, last_path, time)| {
-                *last_id == id
-                    && last_path == &path
-                    && now.saturating_sub(*time) <= Duration::from_millis(400)
+                *last_id == id && last_path == &path && now.saturating_sub(*time) <= DOUBLE_CLICK
             });
         self.last_click = if double { None } else { Some((id, path, now)) };
         double

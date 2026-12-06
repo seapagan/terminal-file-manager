@@ -3,12 +3,24 @@ mod recovery;
 use crate::{
     notifications::Severity,
     ssh::{
-        dialog::{EditSource, Field, Offer, Search, hosts},
+        dialog::{EditSource, Search, hosts},
         key_picker::Picker,
     },
 };
 
-pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
+pub(super) fn input_pending(controller: &Controller) -> std::io::Result<bool> {
+    if controller
+        .app
+        .ssh_dialog
+        .as_ref()
+        .is_some_and(|dialog| dialog.connecting)
+    {
+        return crossterm::event::poll(std::time::Duration::ZERO);
+    }
+    Ok(false)
+}
+
+pub(super) fn collect(controller: &mut Controller, pool: &mut Pool, input_pending: bool) -> bool {
     let changed = collect_retired(controller, pool) | recovery::collect(controller, pool);
     let Some(dialog) = &mut controller.app.ssh_dialog else {
         pool.cancel_ssh();
@@ -30,32 +42,18 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
         pool.cancel_ssh_scans();
         pool.connect_ssh(request, dialog.reconnect.then_some(dialog.pane));
     }
+    // Dispatch input already queued for the old frame before publishing the next offer.
+    if input_pending {
+        return changed;
+    }
     if let Some(offer) = pool.ssh_offer() {
-        show_offer(dialog, offer);
+        dialog.show_offer(offer);
         return true;
     }
     if let Some(result) = pool.ssh_result() {
         return complete(controller, pool, result);
     }
     changed
-}
-
-fn show_offer(dialog: &mut crate::ssh::dialog::Dialog, offer: Offer) {
-    match offer {
-        Offer::Trust(challenge, reply) => {
-            dialog.trust = Some(challenge);
-            dialog.confirm = Some(reply);
-            dialog.choice = 2;
-        }
-        Offer::Interactive(round) => {
-            dialog.focus = if round.prompts.is_empty() {
-                Field::Button(0)
-            } else {
-                Field::Answer(0)
-            };
-            dialog.round = Some(round);
-        }
-    }
 }
 
 fn collect_retired(controller: &mut Controller, pool: &mut Pool) -> bool {
@@ -125,6 +123,7 @@ fn collect_duplicate(controller: &mut Controller, pool: &mut Pool) -> bool {
         return false;
     };
     dialog.duplicate_pending = false;
+    dialog.input_stage = Default::default();
     match result {
         Ok(draft) => {
             dialog.edit_profile(EditSource::New, Some(draft.profile));

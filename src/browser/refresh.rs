@@ -22,8 +22,8 @@ pub(super) fn tick(app: &mut App, width: u16) -> bool {
         || ((app.popup || app.sidebar_visible(width)) && app.metadata_format(true).fuzzy_timestamps)
 }
 
-pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
-    let mut changed = super::ssh::collect(controller, pool);
+pub(super) fn collect(controller: &mut Controller, pool: &mut Pool, input_pending: bool) -> bool {
+    let mut changed = super::ssh::collect(controller, pool, input_pending);
     for _ in 0..6 {
         let Some(completion) = pool.next(Duration::ZERO) else {
             break;

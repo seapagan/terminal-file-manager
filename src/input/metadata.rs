@@ -12,7 +12,7 @@ impl Controller {
     pub fn handle(&mut self, event: Event, geometry: &Geometry, now: Duration) -> Vec<Request> {
         self.app.path_pointer = None;
         self.app.notifications.advance(now);
-        if self.capture_overlay(&event, geometry) {
+        if self.capture_overlay(&event, geometry, now) {
             return Vec::new();
         }
         let closing = close_hit(&event, geometry.modal_close);
@@ -44,11 +44,11 @@ impl Controller {
         requests
     }
 
-    fn capture_overlay(&mut self, event: &Event, geometry: &Geometry) -> bool {
+    fn capture_overlay(&mut self, event: &Event, geometry: &Geometry, now: Duration) -> bool {
         super::compound_check::handle(self, event, geometry)
             || super::notifications::handle(self, event, geometry)
             || (self.app.ssh_dialog.is_some() && super::help::context_handle(self, event, geometry))
-            || super::ssh::handle(self, event, geometry)
+            || super::ssh::handle(self, event, geometry, now)
             || super::path_copy::handle(self, event, geometry)
     }
 

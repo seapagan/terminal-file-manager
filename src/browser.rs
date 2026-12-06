@@ -132,7 +132,7 @@ fn drive(
         dirty |= controller.app.notifications.advance(started.elapsed());
         dirty |= tick(&mut controller.app, renderer.geometry.footer.width);
         dirty |= ui::animate_preview(&mut controller.app, started.elapsed());
-        dirty |= collect_io(controller, pool);
+        dirty |= collect_io(controller, pool)?;
         dirty |= operations::collect(controller, jobs, pool);
         dirty |= watches.poll(&mut controller.app, pool, started.elapsed());
         dirty |= controller.reconcile_footer();
@@ -164,8 +164,9 @@ fn drive(
     clipboard::shutdown(controller, &mut clipboard)
 }
 
-fn collect_io(controller: &mut Controller, pool: &mut Pool) -> bool {
-    collect(controller, pool) | ssh_storage::collect(controller, pool)
+fn collect_io(controller: &mut Controller, pool: &mut Pool) -> io::Result<bool> {
+    Ok(collect(controller, pool, ssh::input_pending(controller)?)
+        | ssh_storage::collect(controller, pool))
 }
 
 fn schedule_metadata(
@@ -234,10 +235,10 @@ mod tests {
         let mut changed = false;
         while pool.active_count() != 0 {
             assert!(Instant::now() < deadline, "worker completion timed out");
-            changed |= collect(controller, pool);
+            changed |= collect(controller, pool, false);
             std::thread::yield_now();
         }
-        assert!(!collect(controller, pool));
+        assert!(!collect(controller, pool, false));
         changed
     }
 

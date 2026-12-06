@@ -25,6 +25,7 @@ pub struct Controller {
     pub(super) bindings: Bindings,
     pub(super) filter_before: Option<(usize, String)>,
     pub(super) last_click: Option<(usize, crate::app::NavigationTarget, Duration)>,
+    pub(super) ssh_input: super::ssh::StageInput,
     pub(super) dragging_divider: bool,
 }
 
@@ -52,6 +53,7 @@ impl Controller {
             bindings,
             filter_before: None,
             last_click: None,
+            ssh_input: Default::default(),
             dragging_divider: false,
         }
     }

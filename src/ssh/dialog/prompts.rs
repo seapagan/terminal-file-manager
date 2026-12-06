@@ -66,6 +66,25 @@ fn cancelled() -> io::Error {
 }
 
 impl Dialog {
+    pub(crate) fn show_offer(&mut self, offer: Offer) {
+        self.input_stage = Default::default();
+        match offer {
+            Offer::Trust(challenge, reply) => {
+                self.trust = Some(challenge);
+                self.confirm = Some(reply);
+                self.choice = 2;
+            }
+            Offer::Interactive(round) => {
+                self.focus = if round.prompts.is_empty() {
+                    Field::Button(0)
+                } else {
+                    Field::Answer(0)
+                };
+                self.round = Some(round);
+            }
+        }
+    }
+
     fn focused_secret(&mut self) -> Option<&mut CryptoVec> {
         match self.focus {
             Field::Answer(index) => self.round.as_mut()?.answers.get_mut(index),

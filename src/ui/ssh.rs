@@ -73,6 +73,7 @@ impl HostAction {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Layout {
+    pub(crate) input_stage: std::sync::Arc<()>,
     shell: modal::Layout<Intent>,
     rows: Vec<Row<Field>>,
     query: Option<Row<Field>>,
@@ -104,6 +105,7 @@ pub(crate) fn layout(dialog: &Dialog, area: Rect) -> Layout {
         .take(usize::from(shell.body.height))
         .collect();
     Layout {
+        input_stage: dialog.input_stage.clone(),
         shell,
         rows,
         query,

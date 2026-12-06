@@ -1,5 +1,5 @@
 //! The direct SSH form owns secrets until they are handed to the worker.
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use russh::CryptoVec;
 
@@ -110,6 +110,7 @@ pub(crate) struct Dialog {
     managed: Option<String>,
     pub error: Option<&'static str>,
     pub connecting: bool,
+    pub input_stage: Arc<()>,
 }
 
 pub(crate) enum Management {
