@@ -189,6 +189,71 @@ function New-WindowsFixtureAccount {
     finally { $secure.Dispose() }
 }
 
+function Get-FixtureMacSshMembership {
+    param([string] $Name, [string] $Group = 'com.apple.access_ssh')
+    $groups = & /usr/bin/dscl . -list /Groups
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect local macOS SSH authorization.' }
+    if ($groups -cnotcontains $group) { return 'absent' }
+
+    $answer = & /usr/sbin/dseditgroup -o checkmember -n /Local/Default -m $Name $group
+    if ($answer -cmatch '^yes\b') { return 'member' }
+    if ($answer -cmatch '^no\b') { return 'nonmember' }
+    throw "Could not determine SSH service ACL membership for $Name."
+}
+
+function Set-FixtureMacSshMembership {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string] $Name, [switch] $Remove)
+    $group = 'com.apple.access_ssh'
+    if (-not $PSCmdlet.ShouldProcess($Name, "Edit disposable membership in $group")) { return }
+    $expected = if ($Remove) { 'nonmember' } else { 'member' }
+    $flag = if ($Remove) { '-d' } else { '-a' }
+    if ((Get-FixtureMacSshMembership -Name $Name) -eq $expected) { return }
+    Invoke-FixtureSudo @('/usr/sbin/dseditgroup', '-o', 'edit', '-n', '/Local/Default', $flag, $Name, '-t', 'user', $group)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ((Get-FixtureMacSshMembership -Name $Name) -eq $expected) { return }
+        Start-Sleep -Milliseconds 250
+    } while ($watch.Elapsed.TotalSeconds -lt 5)
+    throw "Expected $Name to be $expected of $group."
+}
+
+function Get-MacFixtureSftpProbe {
+    param([string] $Name, [int] $Port, [string] $Root)
+    $pin = "$Root/known-hosts-probe"
+    Get-ProcessInfo -Program /usr/bin/sftp -Arguments @(
+        '-F', '/dev/null', '-b', '/dev/null', '-P', "$Port", '-i', "$Root/client",
+        '-o', "UserKnownHostsFile=$pin", '-o', 'GlobalKnownHostsFile=/dev/null',
+        '-o', 'StrictHostKeyChecking=yes', '-o', 'IdentityAgent=none', '-o', 'IdentitiesOnly=yes',
+        '-o', 'PreferredAuthentications=publickey', '-o', 'ConnectTimeout=5', "$Name@127.0.0.1"
+    )
+}
+
+function Confirm-MacFixtureAuthorization {
+    param([string] $Name, [Diagnostics.ProcessStartInfo] $Probe, [string] $Log, [ref] $MembershipOwned)
+    $membership = Get-FixtureMacSshMembership -Name $Name
+    $allServices = Get-FixtureMacSshMembership -Name $Name -Group 'com.apple.access_all_services'
+    Write-Output "macOS service groups for ${Name}: SSH $membership, all services $allServices."
+    Write-Output "macOS fixture PAM nologin marker present: $([IO.File]::Exists('/etc/nologin'))."
+    Get-Content -LiteralPath /etc/pam.d/sshd | Where-Object { $_ -cmatch '^\s*account\s' }
+    try {
+        Invoke-Bounded -Info $Probe
+        Write-Output 'Stock OpenSSH SFTP passed before any SSH service group change.'
+        return
+    }
+    catch {
+        $accountDenied = [regex]::Escape("Access denied for user $Name by PAM account configuration")
+        if ($membership -ne 'nonmember' -or $allServices -eq 'member' -or -not (Select-String -LiteralPath $Log -Pattern $accountDenied -Quiet)) {
+            throw "Stock OpenSSH SFTP failed before TFM testing (SSH service group: $membership, all services group: $allServices): $_"
+        }
+        Write-Output 'Stock OpenSSH SFTP reached PAM account authorization and was denied.'
+    }
+    $MembershipOwned.Value = $true
+    Set-FixtureMacSshMembership -Name $Name
+    Invoke-Bounded -Info $Probe
+    Write-Output 'Stock OpenSSH SFTP passed after granting only the fixture account SSH service access.'
+}
+
 function Start-MacFixtureDaemon {
     [CmdletBinding(SupportsShouldProcess)]
     param([string] $Label, [string] $Server, [string] $Config, [string] $Log, [string] $Plist)
@@ -378,6 +443,8 @@ $daemon = $null
 $agent = $null
 $macDaemon = $null
 $macAccount = $null
+$macMembershipOwned = $false
+$accountHome = $null
 $windowsAccount = $null
 $started = Get-Date
 $port = $null
@@ -432,8 +499,15 @@ try {
         else {
             & /bin/chmod 600 "$fixture/password"
             if ($LASTEXITCODE -ne 0) { throw 'Could not protect the fixture password file.' }
-            New-MacFixtureAccount -Name $user -HomeDirectory $remote -Secret $password
+            $accountHome = "$rootPath/account-home"
+            [IO.Directory]::CreateDirectory($accountHome) | Out-Null
+            & /bin/chmod 700 $accountHome
+            if ($LASTEXITCODE -ne 0) { throw 'Could not protect the macOS fixture home directory.' }
+            New-MacFixtureAccount -Name $user -HomeDirectory $accountHome -Secret $password
             $macAccount = $user
+            Invoke-FixtureSudo @('/usr/sbin/chown', $user, $accountHome)
+            & /usr/bin/dscl . -read "/Users/$user" RecordName UniqueID PrimaryGroupID GeneratedUID UserShell NFSHomeDirectory
+            if ($LASTEXITCODE -ne 0) { throw 'Could not verify the macOS fixture account attributes.' }
             & /bin/chmod +a "user:${user} allow search" $rootPath $fixture
             if ($LASTEXITCODE -ne 0) { throw 'Could not grant the fixture account directory traversal.' }
             & /bin/chmod +a "user:${user} allow read" "$fixture/authorized_keys"
@@ -562,25 +636,39 @@ Match LocalPort $restrictedPort
     }
     Wait-OpenSsh -Port $port -Server $daemon
     Wait-OpenSsh -Port $restrictedPort -Server $daemon | Out-Null
+    if ($IsMacOS -and $HostedPassword) {
+        $hostKey = [IO.File]::ReadAllText("$fixture/host.pub").Trim()
+        [IO.File]::WriteAllText("$rootPath/known-hosts-probe", "[127.0.0.1]:$port $hostKey`n")
+        $probe = Get-MacFixtureSftpProbe -Name $user -Port $port -Root $rootPath
+        Confirm-MacFixtureAuthorization -Name $user -Probe $probe -Log $log -MembershipOwned ([ref] $macMembershipOwned)
+    }
     $scenarios = @(
         'interoperability::authentication', 'interoperability::browsing', 'interoperability::host_identity',
         'interoperability::listings', 'interoperability::recovery', 'interoperability::primitives::read_primitives'
     )
     $arguments = @('--ignored', '--test-threads=1', '--show-output', '--exact') + $scenarios
     $info = Get-ProcessInfo -Program $contract -Arguments $arguments -Environment $environment
-    $result = 0
-    try { Invoke-Bounded -Info $info -Seconds 90 -ExpectedTests $scenarios.Count }
+    $scenariosPassed = $false
+    $evidencePassed = -not $passwordEnabled
+    try {
+        Invoke-Bounded -Info $info -Seconds 90 -ExpectedTests $scenarios.Count
+        $scenariosPassed = $true
+    }
     catch {
         $result = 1
         [Console]::Error.WriteLine("SSH interoperability scenarios failed: $_")
     }
     if ($passwordEnabled) {
-        try { Confirm-FixturePasswordLog -Log $log -Name $user -Started $started }
+        try {
+            Confirm-FixturePasswordLog -Log $log -Name $user -Started $started
+            $evidencePassed = $true
+        }
         catch {
             $result = 1
             [Console]::Error.WriteLine("SSH authentication evidence failed: $_")
         }
     }
+    if ($scenariosPassed -and $evidencePassed) { $result = 0 }
 }
 catch {
     $result = 1
@@ -615,8 +703,23 @@ finally {
             }
         }
     }
+    if ($macMembershipOwned) {
+        Invoke-FixtureCleanup 'macOS SSH service membership' { Set-FixtureMacSshMembership -Name $macAccount -Remove }
+    }
     if ($macAccount) {
-        Invoke-FixtureCleanup 'macOS account' { Invoke-FixtureSudo @('/usr/bin/dscl', '.', '-delete', "/Users/$macAccount") }
+        Invoke-FixtureCleanup 'macOS account' {
+            Invoke-FixtureSudo @('/usr/bin/dscl', '.', '-delete', "/Users/$macAccount")
+            $remainingUsers = & /usr/bin/dscl . -list /Users
+            if ($LASTEXITCODE -ne 0 -or $remainingUsers -ccontains $macAccount) {
+                throw "Could not confirm removal of macOS fixture account $macAccount."
+            }
+        }
+    }
+    if ($accountHome) {
+        Invoke-FixtureCleanup 'macOS fixture home' {
+            Invoke-FixtureSudo @('/bin/rm', '-rf', '--', $accountHome)
+            if ([IO.Directory]::Exists($accountHome)) { throw 'Fixture home still exists.' }
+        }
     }
     Invoke-FixtureCleanup 'temporary directory' {
         if ($IsWindows) {

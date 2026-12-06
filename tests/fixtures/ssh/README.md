@@ -72,6 +72,12 @@ for the fixture account and checks that teardown removes its profile, account,
 scheduled task, listeners and temporary directory. Ordinary macOS and Windows
 jobs use the key-only fixture.
 
+On macOS, the password fixture probes the private daemon with stock OpenSSH
+SFTP before running TFM. If PAM denies the key-authenticated account and a
+local SSH service group excludes it, the fixture adds only that account to
+the group and repeats the probe. Cleanup removes the added membership and
+the disposable account and home.
+
 ## Manual SSH and TOTP fixture
 
 ### 1. Start the fixture
