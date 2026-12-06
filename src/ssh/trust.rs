@@ -14,6 +14,7 @@ use russh::keys::{
 // Shared by all configured trust sources. This accommodates over 100,000
 // ordinary Ed25519 host entries while bounding one verification's working set.
 const KNOWN_HOSTS_BYTES: usize = 16 * 1024 * 1024;
+const LIMIT_MESSAGE: &str = "SSH known-hosts files exceed 16 MiB";
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub(super) enum Verdict {
@@ -53,21 +54,42 @@ impl Files {
     }
 
     pub(super) fn load(&self, identity: &str) -> io::Result<Records> {
+        self.read_budget(identity).map(|(records, _)| records)
+    }
+
+    fn read_budget(&self, identity: &str) -> io::Result<(Records, Budget)> {
         let mut result = Records::default();
         let mut remaining = KNOWN_HOSTS_BYTES;
-        for path in &self.paths {
-            if let Err(error) = result.read(path, identity, &mut remaining) {
-                return Err(io::Error::new(
-                    error.kind(),
-                    format!(
-                        "Could not verify SSH host using {}: {error}",
-                        path.display()
-                    ),
-                ));
+        let mut first_bytes = None;
+        for (index, path) in self.paths.iter().enumerate() {
+            let size = result
+                .read(path, identity, &mut remaining)
+                .map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!(
+                            "Could not verify SSH host using {}: {error}",
+                            path.display()
+                        ),
+                    )
+                })?;
+            if index == 0 {
+                first_bytes = size;
             }
         }
-        Ok(result)
+        Ok((
+            result,
+            Budget {
+                remaining,
+                first_bytes,
+            },
+        ))
     }
+}
+
+struct Budget {
+    remaining: usize,
+    first_bytes: Option<u64>,
 }
 
 pub(super) fn system_directory() -> Option<PathBuf> {
@@ -134,11 +156,16 @@ impl Records {
         }
     }
 
-    fn read(&mut self, path: &Path, identity: &str, remaining: &mut usize) -> io::Result<()> {
+    fn read(
+        &mut self,
+        path: &Path,
+        identity: &str,
+        remaining: &mut usize,
+    ) -> io::Result<Option<u64>> {
         let Some(file) = files::regular(path)? else {
-            return Ok(());
+            return Ok(None);
         };
-        let data = files::text(file, *remaining, "SSH known-hosts files exceed 16 MiB")?;
+        let data = files::text(file, *remaining, LIMIT_MESSAGE)?;
         *remaining -= data.len();
         for (index, line) in data.lines().enumerate() {
             if let Some(entry) = entry_for(line, identity)
@@ -147,7 +174,7 @@ impl Records {
                 self.insert(entry);
             }
         }
-        Ok(())
+        Ok(Some(data.len() as u64))
     }
 
     fn insert(&mut self, entry: Entry) {

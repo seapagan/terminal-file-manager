@@ -99,6 +99,37 @@ fn remembers_only_after_consent_without_overwriting_or_replacing_existing_trust(
 }
 
 #[test]
+fn remembering_checks_the_projected_size_of_all_trust_sources_before_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let files = owned_files(root.path());
+    let path = files.user.as_ref().unwrap();
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    let host = "new.example.com";
+    let accepted = key(1);
+    let original = b"# keep this line";
+    let addition = format!("\n{host} {}\n", accepted.to_openssh().unwrap());
+    let maximum_global = KNOWN_HOSTS_BYTES - original.len() - addition.len();
+    let mut global = vec![b' '; maximum_global + 1];
+    global[0] = b'#';
+    fs::write(&files.paths[1], &global).unwrap();
+    fs::write(path, original).unwrap();
+
+    let error = files.confirm(host, &accepted, true).unwrap_err();
+    assert!(error.to_string().contains("16 MiB"), "{error}");
+    assert_eq!(fs::read(path).unwrap(), original);
+    assert_eq!(fs::read(&files.paths[1]).unwrap(), global);
+
+    fs::write(&files.paths[1], &global[..maximum_global]).unwrap();
+    files.confirm(host, &accepted, true).unwrap();
+    assert_eq!(
+        fs::read(path).unwrap(),
+        [original, addition.as_bytes()].concat()
+    );
+    assert_eq!(files.load(host).unwrap().verify(&accepted), Verdict::Known);
+    files.confirm(host, &accepted, true).unwrap();
+}
+
+#[test]
 fn appends_after_an_unterminated_line_and_refuses_shared_global_files() {
     let root = tempfile::tempdir().unwrap();
     let files = owned_files(root.path());

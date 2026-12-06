@@ -1,4 +1,4 @@
-use super::{Files, Verdict, refusal};
+use super::{Budget, Files, LIMIT_MESSAGE, Verdict, refusal};
 use russh::keys::PublicKey;
 use std::{
     fs,
@@ -14,20 +14,21 @@ impl Files {
         remember: bool,
     ) -> io::Result<()> {
         if !remember {
-            return self.approve(identity, key).map(|_| ());
+            return approve(self.load(identity)?.verify(key), identity).map(|_| ());
         }
         let _lock = self.lock_writer()?;
-        if self.approve(identity, key)? {
+        let (records, budget) = self.read_budget(identity)?;
+        if approve(records.verify(key), identity)? {
             return Ok(());
         }
-        self.remember_key(identity, key)?;
+        self.remember_key(identity, key, budget)?;
         match self.load(identity)?.verify(key) {
             Verdict::Known => Ok(()),
             verdict => Err(refusal(verdict, identity)),
         }
     }
 
-    fn remember_key(&self, identity: &str, key: &PublicKey) -> io::Result<()> {
+    fn remember_key(&self, identity: &str, key: &PublicKey, budget: Budget) -> io::Result<()> {
         let target = self.write_target()?;
         let line = format!(
             "\n{} {}\n",
@@ -38,7 +39,10 @@ impl Files {
             },
             key.to_openssh().map_err(io::Error::other)?
         );
-        append(&target, line.as_bytes())
+        if line.len() > budget.remaining {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, LIMIT_MESSAGE));
+        }
+        append(&target, line.as_bytes(), budget.first_bytes)
     }
 
     fn lock_writer(&self) -> io::Result<fs::File> {
@@ -65,14 +69,6 @@ impl Files {
             return Err(io::Error::other("Could not lock known_hosts for writing"));
         }
         Ok(lock)
-    }
-
-    fn approve(&self, identity: &str, key: &PublicKey) -> io::Result<bool> {
-        match self.load(identity)?.verify(key) {
-            Verdict::Known => Ok(true),
-            Verdict::Unknown => Ok(false),
-            verdict => Err(refusal(verdict, identity)),
-        }
     }
 
     fn user_target(&self) -> io::Result<&Path> {
@@ -104,6 +100,14 @@ impl Files {
             }
         }
         Ok(())
+    }
+}
+
+fn approve(verdict: Verdict, identity: &str) -> io::Result<bool> {
+    match verdict {
+        Verdict::Known => Ok(true),
+        Verdict::Unknown => Ok(false),
+        verdict => Err(refusal(verdict, identity)),
     }
 }
 
@@ -154,7 +158,7 @@ fn aliases(path: &Path, target: &Path, object: Option<(u64, u64)>) -> io::Result
     Ok(path == target || object.is_some() && object == other)
 }
 
-fn append(path: &Path, line: &[u8]) -> io::Result<()> {
+fn append(path: &Path, line: &[u8], expected_len: Option<u64>) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.append(true);
     #[cfg(unix)]
@@ -169,11 +173,16 @@ fn append(path: &Path, line: &[u8]) -> io::Result<()> {
     }
     match options.open(path) {
         Ok(mut file) => {
-            require_single_file(&file)?;
+            if Some(single_file_len(&file)?) != expected_len {
+                return Err(changed_target());
+            }
             file.write_all(line)?;
             file.sync_data()
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if expected_len.is_some() {
+                return Err(changed_target());
+            }
             let mut file =
                 tempfile::NamedTempFile::new_in(path.parent().expect("user SSH directory"))?;
             file.write_all(line)?;
@@ -185,7 +194,11 @@ fn append(path: &Path, line: &[u8]) -> io::Result<()> {
     }
 }
 
-fn require_single_file(file: &fs::File) -> io::Result<()> {
+fn changed_target() -> io::Error {
+    io::Error::other("User known_hosts changed during verification. Retry the connection.")
+}
+
+fn single_file_len(file: &fs::File) -> io::Result<u64> {
     let metadata = file.metadata()?;
     #[cfg(unix)]
     let single = {
@@ -200,7 +213,7 @@ fn require_single_file(file: &fs::File) -> io::Result<()> {
             && winapi_util::file::information(file)?.number_of_links() == 1
     };
     if metadata.is_file() && single {
-        Ok(())
+        Ok(metadata.len())
     } else {
         Err(io::Error::other(
             "User known_hosts must be a regular file without links",
