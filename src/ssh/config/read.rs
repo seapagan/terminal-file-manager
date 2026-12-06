@@ -9,6 +9,9 @@ use std::{
 mod include;
 #[cfg(unix)]
 mod permissions;
+#[cfg(windows)]
+#[path = "read/permissions/windows.rs"]
+mod permissions;
 
 #[derive(Clone, Copy)]
 pub(super) enum Source<'a> {
@@ -71,7 +74,7 @@ impl<'a> Reader<'a> {
         let Some(file) = files::regular(path).map_err(|e| at(path, e))? else {
             return Ok(());
         };
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         permissions::check(&file, source).map_err(|e| at(path, e))?;
         let data =
             files::text(file, 1_048_576, "SSH config exceeds 1 MiB").map_err(|e| at(path, e))?;

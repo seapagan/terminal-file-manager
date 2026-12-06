@@ -1,0 +1,210 @@
+//! Read the owner and DACL of the exact file the SSH reader opened.
+use super::native::Local;
+use std::{
+    fs::File,
+    io,
+    mem::{MaybeUninit, offset_of, size_of},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr,
+};
+use windows_sys::Win32::{
+    Foundation::{GENERIC_ALL, GENERIC_WRITE},
+    Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+        Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetTokenInformation, INHERIT_ONLY_ACE,
+        IsValidAcl, IsValidSid, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSID,
+        SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid,
+        WinLocalSystemSid,
+    },
+    Storage::FileSystem::{
+        DELETE, FILE_APPEND_DATA, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, WRITE_DAC,
+        WRITE_OWNER,
+    },
+    System::{
+        SystemServices::{
+            ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, ACCESS_DENIED_ACE_TYPE,
+            ACCESS_DENIED_CALLBACK_ACE_TYPE, ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE,
+            ACCESS_DENIED_OBJECT_ACE_TYPE, MAXIMUM_ALLOWED,
+        },
+        Threading::{GetCurrentProcess, OpenProcessToken},
+    },
+};
+
+// Windows TrustedInstaller service SID, S-1-5-80-956008885-3418522649-
+// 1831038044-1853292631-2271478464. The Windows SID ABI ends in a variable
+// length array of subauthorities, which the generated SID type sizes to one.
+#[repr(C)]
+struct ServiceSid {
+    revision: u8,
+    count: u8,
+    authority: [u8; 6],
+    subauthorities: [u32; 6],
+}
+
+static TRUSTED_INSTALLER: ServiceSid = ServiceSid {
+    revision: 1,
+    count: 6,
+    authority: [0, 0, 0, 0, 0, 5],
+    subauthorities: [
+        80, 956008885, 3418522649, 1831038044, 1853292631, 2271478464,
+    ],
+};
+
+const WRITE_ACCESS: u32 = FILE_WRITE_DATA
+    | FILE_APPEND_DATA
+    | FILE_WRITE_ATTRIBUTES
+    | FILE_WRITE_EA
+    | WRITE_DAC
+    | WRITE_OWNER
+    | DELETE
+    | GENERIC_WRITE
+    | GENERIC_ALL
+    | MAXIMUM_ALLOWED;
+
+pub(crate) fn check_ssh_config(file: &File, user_config: bool) -> io::Result<()> {
+    let (mut owner, mut acl, mut descriptor) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    // SAFETY: the open File keeps the handle alive, and every non-null output
+    // points to writable storage. The returned owner and ACL borrow descriptor.
+    let status = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            &mut acl,
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    // SAFETY: GetSecurityInfo returned an owned LocalFree allocation.
+    let _descriptor = unsafe { Local::from_raw(descriptor) };
+    let mut token = MaybeUninit::uninit();
+    let user = if user_config {
+        current_user(&mut token)?
+    } else {
+        ptr::null_mut()
+    };
+    // SAFETY: the query allocation and optional token buffer
+    // remain alive for both checks. Validation rejects missing owner/DACL.
+    unsafe {
+        if owner.is_null() || IsValidSid(owner) == 0 || !trusted(owner, user) {
+            return Err(denied("Untrusted SSH configuration file owner"));
+        }
+        check_acl(acl, user)
+    }
+}
+
+#[repr(C)]
+struct TokenBuffer {
+    user: TOKEN_USER,
+    sid: [u8; SECURITY_MAX_SID_SIZE as usize],
+}
+
+fn current_user(buffer: &mut MaybeUninit<TokenBuffer>) -> io::Result<PSID> {
+    let mut handle = ptr::null_mut();
+    // SAFETY: the process pseudo-handle is valid and handle is writable output.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut handle) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a successful call returned an independently owned token handle.
+    let token = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut length = 0;
+    // SAFETY: the aligned buffer has room for TOKEN_USER and a maximum-size SID.
+    // The SID that GetTokenInformation returns points into the caller's buffer.
+    unsafe {
+        if GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            size_of::<TokenBuffer>() as u32,
+            &mut length,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid)
+    }
+}
+
+/// The caller keeps the file's descriptor and optional user SID alive.
+unsafe fn check_acl(acl: *const ACL, user: PSID) -> io::Result<()> {
+    // SAFETY: the file query returned a readable ACL in the live descriptor.
+    unsafe {
+        if acl.is_null() || IsValidAcl(acl) == 0 {
+            return Err(denied("Missing or invalid SSH configuration file DACL"));
+        }
+        for index in 0..u32::from((*acl).AceCount) {
+            let mut ace = ptr::null_mut();
+            if GetAce(acl, index, &mut ace) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            check_ace(ace.cast(), user)?;
+        }
+    }
+    Ok(())
+}
+
+/// The caller supplies an ACE from the validated ACL and optional user SID.
+unsafe fn check_ace(ace: *const ACE_HEADER, user: PSID) -> io::Result<()> {
+    // SAFETY: GetAce found the header in the validated ACL. Only the fixed
+    // prefix of supported allow ACEs is read, after checking its size.
+    unsafe {
+        let header = &*ace;
+        if u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 {
+            return Ok(());
+        }
+        match u32::from(header.AceType) {
+            ACCESS_DENIED_ACE_TYPE
+            | ACCESS_DENIED_CALLBACK_ACE_TYPE
+            | ACCESS_DENIED_OBJECT_ACE_TYPE
+            | ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE => Ok(()),
+            ACCESS_ALLOWED_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_ACE_TYPE => {
+                check_allow(ace.cast(), usize::from(header.AceSize), user)
+            }
+            _ => Err(denied("Unsupported SSH configuration file access rule")),
+        }
+    }
+}
+
+/// The caller supplies the ACE and its validated byte extent.
+unsafe fn check_allow(ace: *const ACCESS_ALLOWED_ACE, size: usize, user: PSID) -> io::Result<()> {
+    const SID_OFFSET: usize = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+    // SAFETY: the validated extent bounds the SID header and each subauthority
+    // before Win32 validates or compares the SID. The ACE remains borrowed.
+    unsafe {
+        if size < SID_OFFSET + 8 {
+            return Err(denied("Invalid SSH configuration file access rule"));
+        }
+        let sid = ace.cast::<u8>().add(SID_OFFSET);
+        let sid_size = 8 + usize::from(*sid.add(1)) * 4;
+        let sid = sid.cast_mut().cast();
+        if size < SID_OFFSET + sid_size || IsValidSid(sid) == 0 {
+            return Err(denied("Invalid SSH configuration file trustee"));
+        }
+        if (*ace).Mask & WRITE_ACCESS != 0 && !trusted(sid, user) {
+            return Err(denied("Unsafe SSH configuration file write permissions"));
+        }
+    }
+    Ok(())
+}
+
+/// The caller supplies valid live SIDs. Only the optional user may be null.
+unsafe fn trusted(sid: PSID, user: PSID) -> bool {
+    // SAFETY: EqualSid only reads its operands. The caller's SIDs and the
+    // aligned static TrustedInstaller SID are valid for the calls.
+    unsafe {
+        IsWellKnownSid(sid, WinLocalSystemSid) != 0
+            || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
+            || EqualSid(sid, ptr::from_ref(&TRUSTED_INSTALLER).cast_mut().cast()) != 0
+            || (!user.is_null() && EqualSid(sid, user) != 0)
+    }
+}
+
+fn denied(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, message)
+}

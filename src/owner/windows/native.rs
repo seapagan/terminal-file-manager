@@ -23,7 +23,15 @@ use windows_sys::Win32::{
     },
 };
 
-struct Local(*mut std::ffi::c_void);
+pub(super) struct Local(*mut std::ffi::c_void);
+
+impl Local {
+    /// The pointer must be an owned allocation returned by a Win32 API that
+    /// requires LocalFree. No other owner may release it.
+    pub(super) unsafe fn from_raw(allocation: *mut std::ffi::c_void) -> Self {
+        Self(allocation)
+    }
+}
 impl Drop for Local {
     fn drop(&mut self) {
         // SAFETY: Local owns an allocation returned by a successful Win32

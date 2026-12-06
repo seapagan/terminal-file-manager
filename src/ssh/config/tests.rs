@@ -1,4 +1,8 @@
 use super::*;
+
+#[cfg(windows)]
+mod windows;
+
 use std::fs;
 
 fn write_config(path: impl AsRef<std::path::Path>, text: impl AsRef<[u8]>) -> io::Result<()> {

@@ -1,6 +1,10 @@
 //! Cached Windows owner state. Native queries belong exclusively to workers.
 use super::OwnerDisplay;
 
+#[allow(unsafe_code, reason = "Audited read-only opened-file SSH ACL adapter")]
+mod ssh_config;
+pub(crate) use ssh_config::check_ssh_config;
+
 pub mod runtime;
 
 // Maintainer-approved exception for this read-only adapter. Keep pointer and
