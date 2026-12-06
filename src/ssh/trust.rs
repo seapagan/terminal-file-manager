@@ -216,12 +216,17 @@ fn parse_patterns(hosts: &str) -> Result<HostPatterns, String> {
     let patterns = hosts
         .parse()
         .map_err(|error| format!("invalid host pattern: {error}"))?;
-    if hosts.starts_with('|')
-        && !matches!(&patterns, HostPatterns::HashedName { salt, .. } if salt.len() == 20)
-    {
+    // The dependency can decode a short digest into the beginning of its
+    // fixed-size array. Require the complete canonical OpenSSH hash token.
+    if hosts.starts_with('|') && !valid_host_hash(&patterns, hosts) {
         return Err("invalid hashed host pattern".into());
     }
     Ok(patterns)
+}
+
+fn valid_host_hash(patterns: &HostPatterns, hosts: &str) -> bool {
+    matches!(patterns, HostPatterns::HashedName { salt, .. } if salt.len() == 20)
+        && patterns.to_string() == hosts
 }
 
 fn matches(patterns: &HostPatterns, identity: &str) -> bool {

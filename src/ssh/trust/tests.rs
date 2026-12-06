@@ -193,6 +193,7 @@ fn irrelevant_malformed_records_do_not_mask_matching_revocation() {
     for malformed in [
         "@unexpected test.example bad",
         "@revoked |1|broken bad",
+        "@revoked |1|O33ESRMWPVkMYIwJ1Uw+n877jTo=|AA== bad",
         "@revoked |2|unsupported-format bad",
         "@revoked",
     ] {
