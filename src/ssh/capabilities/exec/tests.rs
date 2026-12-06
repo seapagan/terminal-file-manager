@@ -31,7 +31,7 @@ mod shell {
     use super::*;
     use std::{
         fs,
-        os::unix::fs::PermissionsExt,
+        os::unix::fs::{PermissionsExt, symlink},
         path::{Path, PathBuf},
         process::Command,
     };
@@ -86,7 +86,9 @@ mod shell {
     #[test]
     fn path_precedes_the_fallbacks_and_all_tools_use_the_same_search() {
         let fixture = Fixture::new();
-        let preferred = fixture.tool("bin with spaces/zoxide", VERSION);
+        fixture.tool("real bin/zoxide", VERSION);
+        symlink(fixture.path("real bin"), fixture.path("bin with spaces")).unwrap();
+        let preferred = fixture.path("bin with spaces/zoxide");
         fixture.tool("home/.local/bin/zoxide", b"#!/bin/sh\nexit 1\n");
         fs::create_dir(fixture.path("bin with spaces/trash-put")).unwrap();
         fixture.tool("home/.local/bin/trash-put", VERSION);
@@ -94,7 +96,7 @@ mod shell {
 
         let path = format!("empty:{}", fixture.path("bin with spaces").display());
         let tools = fixture.probe(&path, None);
-        assert_eq!(tools.zoxide, runs(&preferred.canonicalize().unwrap()));
+        assert_eq!(tools.zoxide, runs(&preferred));
         assert!(tools.trash_put && tools.gio);
     }
 
