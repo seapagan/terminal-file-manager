@@ -363,22 +363,7 @@ pub(crate) async fn agent_reauthenticates_after_transport_loss(
     agent: &mut russh::keys::agent::client::AgentClient<tokio::net::UnixStream>,
 ) {
     let (events, _received) = mpsc::unbounded_channel();
-    let (offered, mut offers) = mpsc::unbounded_channel();
-    let peer = Peer::start_with_keys(
-        [(); 4].map(|()| Subsystem {
-            events: Some(events.clone()),
-            key_offers: Some(offered.clone()),
-            ..Subsystem::default()
-        }),
-        russh::Preferred::DEFAULT,
-        None,
-        crate::PeerKeys {
-            host: 1,
-            clients: vec![3, 2],
-            forward: None,
-        },
-    )
-    .await;
+    let (peer, mut offers) = agent_recovery_peer(events).await;
     let (proxy, home) = proxied_home(&peer).await;
     let mut browser = Browser::new(home.command(), b"\x1b[?1049l");
     let form = format!("{}\r", home.endpoint);
@@ -418,4 +403,27 @@ pub(crate) async fn agent_reauthenticates_after_transport_loss(
     ]);
     assert_eq!(proxy.attempts(), 4);
     peer.server_finished().await.unwrap();
+}
+
+#[cfg(unix)]
+async fn agent_recovery_peer(
+    events: mpsc::UnboundedSender<Event>,
+) -> (Peer, mpsc::UnboundedReceiver<russh::keys::PublicKey>) {
+    let (offered, offers) = mpsc::unbounded_channel();
+    let peer = Peer::start_with_keys(
+        [(); 4].map(|()| Subsystem {
+            events: Some(events.clone()),
+            key_offers: Some(offered.clone()),
+            ..Subsystem::default()
+        }),
+        russh::Preferred::DEFAULT,
+        None,
+        crate::PeerKeys {
+            host: 1,
+            clients: vec![3, 2],
+            forward: None,
+        },
+    )
+    .await;
+    (peer, offers)
 }
