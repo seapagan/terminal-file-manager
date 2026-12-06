@@ -66,9 +66,11 @@ Server 2022 and Windows 11 ARM64. This target opts in to a temporary
 unprivileged account in each disposable GitHub-hosted runner's local account
 store. The launcher requires a GitHub-hosted manual dispatch before it creates
 an account. Each job runs the same six scenarios with a fresh password and
-requires the private OpenSSH log to confirm both the successful login and
-the incorrect-password rejection. Ordinary macOS and Windows jobs use the
-key-only fixture.
+requires OpenSSH to record both the successful login and the incorrect-password
+rejection for that account. Windows reads the OpenSSH Operational event log
+for the fixture account and checks that teardown removes its profile, account,
+scheduled task, listeners and temporary directory. Ordinary macOS and Windows
+jobs use the key-only fixture.
 
 ## Manual SSH and TOTP fixture
 

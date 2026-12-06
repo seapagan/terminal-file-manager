@@ -212,16 +212,116 @@ function Start-MacFixtureDaemon {
     Invoke-FixtureSudo @('/bin/launchctl', 'bootstrap', 'system', $Plist)
 }
 
-function Confirm-FixturePasswordLog {
-    param([string] $Log, [string] $Name)
-    $login = [regex]::Escape("password for $Name from 127.0.0.1 ")
-    $accepted = Select-String -LiteralPath $Log -Pattern "Accepted $login" -CaseSensitive | Select-Object -First 1
-    $rejected = Select-String -LiteralPath $Log -Pattern "Failed $login" -CaseSensitive | Select-Object -First 1
-    if (-not $accepted -or -not $rejected) {
-        throw 'Expected native OpenSSH to accept the fixture password and reject a wrong password.'
+function Get-FixtureSshLog {
+    param([string] $Log, [datetime] $Started)
+    if ($IsWindows -and $HostedPassword) {
+        # Win32 session processes log through ETW. The listener's -E file
+        # is not a complete record of authentication on these builds.
+        $filter = @{ LogName = 'OpenSSH/Operational'; StartTime = $Started }
+        try {
+            Get-WinEvent -FilterHashtable $filter | ForEach-Object { $_.Properties.Value -join ' ' }
+        }
+        catch {
+            if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*') { throw }
+        }
     }
-    Write-Output $accepted.Line $rejected.Line
-    Write-Output 'Native OpenSSH accepted the fixture password and rejected a wrong password.'
+    elseif ([IO.File]::Exists($Log)) {
+        Get-Content -LiteralPath $Log
+    }
+}
+
+function Confirm-FixturePasswordLog {
+    param([string] $Log, [string] $Name, [datetime] $Started)
+    $account = [regex]::Escape($Name)
+    if ($IsWindows) {
+        $computer = [regex]::Escape("$env:COMPUTERNAME\")
+        $account = "(?i:(?:$computer)?$account)"
+    }
+    $login = "password for $account from 127\.0\.0\.1 port "
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $records = @(Get-FixtureSshLog -Log $Log -Started $Started)
+        $accepted = $records | Where-Object { $_ -cmatch "Accepted $login" } | Select-Object -First 1
+        $rejected = $records | Where-Object { $_ -cmatch "Failed $login" } | Select-Object -First 1
+        if ($accepted -and $rejected) {
+            Write-Output $accepted $rejected
+            Write-Output 'Native OpenSSH accepted the fixture password and rejected a wrong password.'
+            return
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($watch.Elapsed.TotalSeconds -lt 5)
+    throw "Missing daemon password evidence for $Name (accepted: $([bool] $accepted), rejected: $([bool] $rejected))."
+}
+
+function Invoke-FixtureCleanup {
+    param([string] $Resource, [scriptblock] $Action)
+    try {
+        & $Action
+        Write-Output "Cleanup verified: $Resource."
+    }
+    catch {
+        [Console]::Error.WriteLine("Cleanup failed ($Resource): $_")
+        $script:result = 1
+    }
+}
+
+function Stop-FixtureWindowsTask {
+    [CmdletBinding(SupportsShouldProcess)]
+    param($Task)
+    if (-not $PSCmdlet.ShouldProcess($Task.TaskName, 'Stop and unregister disposable SSH task')) { return }
+    try { Stop-ScheduledTask -InputObject $Task }
+    finally { Unregister-ScheduledTask -InputObject $Task -Confirm:$false }
+    if (Get-ScheduledTask -TaskPath $Task.TaskPath | Where-Object TaskName -CEQ $Task.TaskName) {
+        throw "Scheduled task $($Task.TaskName) still exists."
+    }
+}
+
+function Test-FixtureListenerClosed {
+    param([int[]] $Ports)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $connections = Get-NetTCPConnection -State Listen
+        if (-not ($connections | Where-Object { $_.LocalPort -in $Ports })) { return }
+        Start-Sleep -Milliseconds 250
+    } while ($watch.Elapsed.TotalSeconds -lt 10)
+    throw "A fixture listener is still open on port $($Ports -join ', ')."
+}
+
+function Remove-FixtureWindowsProfile {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string] $Sid, [string] $Name)
+    if (-not $PSCmdlet.ShouldProcess($Sid, 'Remove disposable SSH user profile')) { return }
+    $filter = "SID = '$Sid'"
+    $account = "$env:COMPUTERNAME\$Name"
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $last = 'profile is still unloading'
+    $profilePath = $null
+    do {
+        $processes = @(Get-Process -IncludeUserName | Where-Object UserName -IEQ $account)
+        $userProfile = Get-CimInstance -ClassName Win32_UserProfile -Filter $filter -OperationTimeoutSec 5
+        if ($userProfile) { $profilePath = $userProfile.LocalPath }
+        if ($processes) {
+            $last = "fixture processes still running: $($processes.Id -join ', ')"
+        }
+        elseif ($userProfile.Loaded -or $userProfile.RefCount -gt 0) {
+            $last = "profile loaded: $($userProfile.Loaded), references: $($userProfile.RefCount)"
+        }
+        elseif (-not $userProfile) {
+            if (-not [IO.Directory]::Exists($profilePath)) { return }
+            $last = 'profile directory still exists'
+        }
+        else {
+            try {
+                Remove-CimInstance -InputObject $userProfile -OperationTimeoutSec 5
+                if (-not (Get-CimInstance -ClassName Win32_UserProfile -Filter $filter -OperationTimeoutSec 5) -and
+                    -not [IO.Directory]::Exists($profilePath)) { return }
+                $last = 'profile or its directory still exists after deletion'
+            }
+            catch { $last = $_.ToString() }
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($watch.Elapsed.TotalSeconds -lt 25)
+    throw "Timed out removing SSH fixture profile $Sid ($last)."
 }
 
 $sshKeygen = (Get-Command -Name ssh-keygen -CommandType Application | Select-Object -First 1).Source
@@ -279,6 +379,9 @@ $agent = $null
 $macDaemon = $null
 $macAccount = $null
 $windowsAccount = $null
+$started = Get-Date
+$port = $null
+$restrictedPort = $null
 # PowerShell can stop the pipeline on Ctrl+C without entering catch.
 $result = 130
 try {
@@ -397,6 +500,9 @@ ForceCommand internal-sftp -R -d $sftpDirectory
         $usePam = if ($HostedPassword) { 'yes' } else { 'no' }
         Add-Content -LiteralPath $config -Value "UsePAM $usePam`nPermitUserRC no"
     }
+    elseif ($HostedPassword) {
+        Add-Content -LiteralPath $config -Value "SyslogFacility AUTH`nLogLevel INFO"
+    }
     # Keep the normal endpoint available for listings and pane navigation.
     Add-Content -LiteralPath $config -Value @"
 Match LocalPort $restrictedPort
@@ -426,7 +532,9 @@ Match LocalPort $restrictedPort
         $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)', $sections)
         Set-Acl -LiteralPath $hostKey -AclObject $acl
         $taskName = [IO.Path]::GetFileName($root)
-        $action = New-ScheduledTaskAction -Execute $sshd -Argument ('-D -f "{0}" -E "{1}"' -f $config, $log) -WorkingDirectory $root
+        $daemonArguments = '-D -f "{0}"' -f $config
+        if (-not $HostedPassword) { $daemonArguments += ' -E "{0}"' -f $log }
+        $action = New-ScheduledTaskAction -Execute $sshd -Argument $daemonArguments -WorkingDirectory $root
         $system = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount
         $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         $task = Register-ScheduledTask -TaskName $taskName -Action $action -Principal $system -Settings $settings
@@ -460,48 +568,66 @@ Match LocalPort $restrictedPort
     )
     $arguments = @('--ignored', '--test-threads=1', '--show-output', '--exact') + $scenarios
     $info = Get-ProcessInfo -Program $contract -Arguments $arguments -Environment $environment
-    Invoke-Bounded -Info $info -Seconds 90 -ExpectedTests $scenarios.Count
-    if ($passwordEnabled) { Confirm-FixturePasswordLog -Log $log -Name $user }
     $result = 0
+    try { Invoke-Bounded -Info $info -Seconds 90 -ExpectedTests $scenarios.Count }
+    catch {
+        $result = 1
+        [Console]::Error.WriteLine("SSH interoperability scenarios failed: $_")
+    }
+    if ($passwordEnabled) {
+        try { Confirm-FixturePasswordLog -Log $log -Name $user -Started $started }
+        catch {
+            $result = 1
+            [Console]::Error.WriteLine("SSH authentication evidence failed: $_")
+        }
+    }
 }
 catch {
     $result = 1
-    if ([IO.File]::Exists($log)) { Get-Content -LiteralPath $log | Write-Output }
-    [Console]::Error.WriteLine($_)
+    [Console]::Error.WriteLine("SSH fixture setup failed: $_")
 }
 finally {
-    try {
-        if ($task) {
-            try { Stop-ScheduledTask -InputObject $task }
-            finally { Unregister-ScheduledTask -InputObject $task -Confirm:$false }
-        }
-        if ($macDaemon) { Invoke-FixtureSudo @('/bin/launchctl', 'bootout', "system/$macDaemon") }
-        Close-FixtureProcess -Process $daemon
-    }
-    finally {
+    if ($result -ne 0) {
         try {
-            Close-FixtureProcess -Process $agent
+            $records = Get-FixtureSshLog -Log $log -Started $started
+            if ($IsWindows -and $HostedPassword) { $records | Where-Object { $_.Contains($user) } }
+            else { $records }
         }
-        finally {
-            try {
-                if ($windowsAccount) {
-                    Remove-LocalUser -SID $windowsAccount.SID
-                    Get-CimInstance -ClassName Win32_UserProfile -Filter "SID = '$($windowsAccount.SID.Value)'" |
-                        Remove-CimInstance
-                }
-                if ($macAccount) { Invoke-FixtureSudo @('/usr/bin/dscl', '.', '-delete', "/Users/$macAccount") }
-            }
-            finally {
-                if ($IsWindows) {
-                    if ([IO.Directory]::Exists($root)) { Remove-Item -LiteralPath $root -Recurse -Force }
-                }
-                else {
-                    # Native rm preserves filenames that PowerShell cannot decode.
-                    & /bin/rm -rf -- $root
-                    if ($LASTEXITCODE -ne 0) { throw 'Could not remove the native fixture directory.' }
-                }
+        catch { [Console]::Error.WriteLine("SSH diagnostic log could not be read: $_") }
+    }
+    if ($task) {
+        Invoke-FixtureCleanup 'Windows scheduled task' { Stop-FixtureWindowsTask $task }
+        Invoke-FixtureCleanup 'Windows fixture listeners' { Test-FixtureListenerClosed @($port, $restrictedPort) }
+    }
+    if ($macDaemon) {
+        Invoke-FixtureCleanup 'macOS daemon' { Invoke-FixtureSudo @('/bin/launchctl', 'bootout', "system/$macDaemon") }
+    }
+    if ($daemon) { Invoke-FixtureCleanup 'OpenSSH daemon' { Close-FixtureProcess -Process $daemon } }
+    if ($agent) { Invoke-FixtureCleanup 'SSH agent' { Close-FixtureProcess -Process $agent } }
+    if ($windowsAccount) {
+        Invoke-FixtureCleanup 'Windows user profile' {
+            Remove-FixtureWindowsProfile -Sid $windowsAccount.SID.Value -Name $windowsAccount.Name
+        }
+        Invoke-FixtureCleanup 'Windows account' {
+            Remove-LocalUser -SID $windowsAccount.SID
+            if (Get-LocalUser | Where-Object SID -EQ $windowsAccount.SID) {
+                throw "Fixture account $($windowsAccount.Name) still exists."
             }
         }
+    }
+    if ($macAccount) {
+        Invoke-FixtureCleanup 'macOS account' { Invoke-FixtureSudo @('/usr/bin/dscl', '.', '-delete', "/Users/$macAccount") }
+    }
+    Invoke-FixtureCleanup 'temporary directory' {
+        if ($IsWindows) {
+            if ([IO.Directory]::Exists($root)) { Remove-Item -LiteralPath $root -Recurse -Force }
+        }
+        else {
+            # Native rm preserves filenames that PowerShell cannot decode.
+            & /bin/rm -rf -- $root
+            if ($LASTEXITCODE -ne 0) { throw 'Could not remove the native fixture directory.' }
+        }
+        if ([IO.Directory]::Exists($root)) { throw 'Fixture directory still exists.' }
     }
     exit $result
 }
