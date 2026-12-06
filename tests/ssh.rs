@@ -400,6 +400,7 @@ mod agent {
     use tokio::time::sleep;
 
     use super::{Credentials, Duration, LIMIT, Peer, fixture_key, timeout};
+    use crate::interoperability::terminal_driver::with_pty_spawn_lock;
 
     pub(super) const OWNED_SOCKET: &str = "TFM_TEST_OWNED_AGENT_SOCKET";
 
@@ -417,7 +418,7 @@ mod agent {
         // Keep the path within the Unix socket length limit on both hosts.
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let socket = root.path().join("agent.sock");
-        let _agent = OwnedAgent(
+        let _agent = OwnedAgent(with_pty_spawn_lock(|| {
             Command::new("ssh-agent")
                 .args(["-D", "-a"])
                 .arg(&socket)
@@ -430,12 +431,13 @@ mod agent {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .spawn()
-                .expect("the SSH agent regression requires OpenSSH ssh-agent on PATH"),
-        );
+                .expect("the SSH agent regression requires OpenSSH ssh-agent on PATH")
+        }));
 
         // Relaunch this test binary with the fixture's private agent socket.
         // nosemgrep: rust.lang.security.current-exe.current-exe
-        let output = Command::new(env::current_exe().unwrap())
+        let mut child = Command::new(env::current_exe().unwrap());
+        child
             .args(["--ignored", "--exact", "agent::agent_child"])
             .current_dir(root.path())
             .env("HOME", root.path())
@@ -443,8 +445,10 @@ mod agent {
             .env(OWNED_SOCKET, &socket)
             .env_remove("SSH_AGENT_PID")
             .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = with_pty_spawn_lock(|| child.spawn()).unwrap();
+        let output = child.wait_with_output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed"),
@@ -519,6 +523,9 @@ mod agent {
 mod interoperability;
 #[path = "ssh/proxy.rs"]
 mod proxy;
+#[cfg(unix)]
+#[path = "ssh/pty_spawn.rs"]
+mod pty_spawn;
 
 #[test]
 #[ignore = "requires the Debian Docker fixture's OpenSSH PAM listener"]

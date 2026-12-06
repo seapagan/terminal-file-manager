@@ -12,6 +12,17 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(20);
 const LEAVE_ALTERNATE_SCREEN: &[u8] = b"\x1b[?1049l";
 
+#[cfg(unix)]
+pub(crate) static PTY_SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(unix)]
+pub(crate) fn with_pty_spawn_lock<T>(operation: impl FnOnce() -> T) -> T {
+    // portable-pty sets FD_CLOEXEC after openpty. A concurrent fixture
+    // process can otherwise inherit the slave and keep the reader from EOF.
+    let _guard = PTY_SPAWN.lock().unwrap();
+    operation()
+}
+
 pub fn drive(command: CommandBuilder, steps: &[(&str, &str)], resize: bool) -> String {
     drive_with_restoration(command, steps, resize, LEAVE_ALTERNATE_SCREEN)
 }
@@ -74,14 +85,18 @@ impl Session {
         restoration: &'static [u8],
     ) -> io::Result<Self> {
         let cols = screen::INITIAL_COLUMNS;
-        let pair = native_pty_system()
-            .openpty(PtySize {
+        let open_pair = || {
+            native_pty_system().openpty(PtySize {
                 rows: 24,
                 cols,
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .map_err(io::Error::other)?;
+        };
+        #[cfg(unix)]
+        let pair = with_pty_spawn_lock(open_pair).map_err(io::Error::other)?;
+        #[cfg(not(unix))]
+        let pair = open_pair().map_err(io::Error::other)?;
         let reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
         let writer = pair.master.take_writer().map_err(io::Error::other)?;
         let child = pair
@@ -135,7 +150,7 @@ impl Session {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!(
-                        "terminal driver timed out; next step: {:?}; last sent: {:?}",
+                        "terminal driver timed out; child status: {status:?}; PTY EOF: {eof}; next step: {:?}; last sent: {:?}",
                         steps.get(script.step),
                         script
                             .step
