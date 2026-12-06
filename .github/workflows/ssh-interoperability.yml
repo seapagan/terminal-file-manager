@@ -7,30 +7,7 @@ on:
       - .github/workflows/ssh-interoperability.yml
       - Cargo.toml
       - Cargo.lock
-      - src/ssh.rs
-      - src/ssh/**
-      - src/examples/ssh_connect.rs
-      - src/app/**
-      - src/browser.rs
-      - src/browser/**
-      - src/fs/**
-      - src/input/**
-      - src/listing.rs
-      - src/navigation.rs
-      - src/settings.rs
-      - src/settings/**
-      - src/ui/**
-      - src/workers.rs
-      - src/workers/**
-      - src/color.rs
-      - src/color/**
-      - src/fuzzy_time.rs
-      - src/owner.rs
-      - src/owner/**
-      - src/permissions.rs
-      - src/size.rs
-      - src/terminal.rs
-      - src/view.rs
+      - src/**
       - tests/fixtures/ssh/**
       - tests/ssh.rs
       - tests/ssh/**
@@ -153,6 +130,9 @@ jobs:
         os: ${{ fromJSON(needs.select.outputs.native) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      # Exercise current stable on native hosts alongside the CI and release compiler and exact MSRV.
+      RUST_VERSION: 1.100.1
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -177,15 +157,24 @@ jobs:
               }
           }
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $openSsh
-      - name: Verify the native Rust toolchain
+      - name: Install the pinned native Rust toolchain
         shell: pwsh
         run: |
-          $toolchain = & rustc --version --verbose
-          $toolchain
           $arch = @{ 'X64' = 'x86_64'; 'ARM64' = 'aarch64' }[$env:RUNNER_ARCH]
-          if (-not $arch -or -not ($toolchain -match "^host: $arch-")) {
-              throw "Expected a native Rust toolchain on $env:RUNNER_OS $env:RUNNER_ARCH."
+          $platform = @{ 'Linux' = 'unknown-linux-gnu'; 'macOS' = 'apple-darwin'; 'Windows' = 'pc-windows-msvc' }[$env:RUNNER_OS]
+          if (-not $arch -or -not $platform) {
+              throw "Unsupported Rust host: $env:RUNNER_OS $env:RUNNER_ARCH."
           }
+          $target = "$arch-$platform"
+          $toolchain = "$env:RUST_VERSION-$target"
+          & rustup toolchain install $toolchain --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw "Could not install Rust $toolchain." }
+          $version = & rustc "+$toolchain" --version --verbose
+          $version
+          if ($LASTEXITCODE -ne 0 -or $version -cnotcontains "release: $env:RUST_VERSION" -or $version -cnotcontains "host: $target") {
+              throw "Expected Rust $toolchain."
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "RUSTUP_TOOLCHAIN=$toolchain"
       - name: Restore native Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

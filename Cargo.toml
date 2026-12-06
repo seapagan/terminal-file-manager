@@ -3,7 +3,7 @@ name = "terminal-file-manager"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95.0"
-description = "A terminal file manager with independent local panes"
+description = "A terminal file manager for local files and read-only SSH browsing"
 readme = "README.md"
 repository = "https://github.com/seapagan/terminal-file-manager"
 license = "MIT OR Apache-2.0"
@@ -48,7 +48,7 @@ russh-sftp = { version = "=4.0.0", default-features = false, features = ["raw-st
 semver = "=1.0.28"
 serde = { version = "=1.0.229", features = ["derive"] }
 toml = { version = "=1.1.8", default-features = false, features = ["parse", "serde", "display"] }
-tokio = { version = "=1.53.3", default-features = false, features = ["rt-multi-thread"] }
+tokio = { version = "=1.53.3", default-features = false, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 time = { version = "=0.3.55", default-features = false, features = ["std"] }
 vsort = "=0.2.0"
 
