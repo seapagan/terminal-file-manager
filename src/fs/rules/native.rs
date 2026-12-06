@@ -2,9 +2,9 @@ mod config;
 
 use super::{Admin, Checkout, Reader, Rules, discover, load_checkout};
 use std::{
-    fs,
+    fs::{self, File, OpenOptions},
     future::Future,
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
     task::{Context, Poll, Waker},
 };
@@ -35,7 +35,57 @@ impl Default for IgnoreContext {
     }
 }
 
-struct Native<'a>(&'a IgnoreContext);
+// Bound reads before regex compilation. Marker and config files have smaller
+// budgets because they should contain paths and settings, not ignore patterns.
+const RULE_BYTES: usize = 10 * 1024 * 1024;
+const CONFIG_BYTES: usize = 1024 * 1024;
+const MARKER_BYTES: usize = 64 * 1024;
+const DISCOVERY_BYTES: usize = 32 * 1024 * 1024;
+
+struct ReadBudget {
+    remaining: usize,
+}
+
+impl Default for ReadBudget {
+    fn default() -> Self {
+        Self {
+            remaining: DISCOVERY_BYTES,
+        }
+    }
+}
+
+struct Native<'a> {
+    context: &'a IgnoreContext,
+    budget: ReadBudget,
+}
+
+impl<'a> Native<'a> {
+    fn new(context: &'a IgnoreContext) -> Self {
+        Self {
+            context,
+            budget: ReadBudget::default(),
+        }
+    }
+
+    fn read_file(
+        &mut self,
+        path: &Path,
+        follow: bool,
+        limit: usize,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let Some(metadata) = optional(fs::symlink_metadata(path))? else {
+            return Ok(None);
+        };
+        if metadata.is_symlink() {
+            return if follow {
+                read_regular(path, &fs::metadata(path)?, limit, &mut self.budget).map(Some)
+            } else {
+                Ok(None)
+            };
+        }
+        read_regular(path, &metadata, limit, &mut self.budget).map(Some)
+    }
+}
 
 pub(in crate::fs) fn load(
     directory: &Path,
@@ -43,7 +93,7 @@ pub(in crate::fs) fn load(
 ) -> (Option<Rules>, Vec<String>) {
     // Classify relative to Git's physical checkout while the browser keeps its lexical path.
     let rules = fs::canonicalize(directory)
-        .and_then(|physical| ready(native_rules(&mut Native(context), &physical)));
+        .and_then(|physical| ready(native_rules(&mut Native::new(context), &physical)));
     match rules {
         Ok(rules) => (Some(rules), Vec::new()),
         Err(error) => (None, vec![format!("Git ignore status unknown: {error}")]),
@@ -107,22 +157,17 @@ impl Reader for Native<'_> {
         if metadata.is_dir() {
             Ok(Some(Admin::Directory))
         } else {
-            read_regular(path, &metadata).map(|contents| Some(Admin::Pointer(contents)))
+            read_regular(path, &metadata, MARKER_BYTES, &mut self.budget)
+                .map(|contents| Some(Admin::Pointer(contents)))
         }
     }
 
     async fn read(&mut self, path: &Self::Path, follow: bool) -> io::Result<Option<Vec<u8>>> {
-        let Some(metadata) = optional(fs::symlink_metadata(path))? else {
-            return Ok(None);
-        };
-        if metadata.is_symlink() {
-            return if follow {
-                read_regular(path, &fs::metadata(path)?).map(Some)
-            } else {
-                Ok(None)
-            };
-        }
-        read_regular(path, &metadata).map(Some)
+        self.read_file(path, follow, RULE_BYTES)
+    }
+
+    async fn read_marker(&mut self, path: &Self::Path) -> io::Result<Option<Vec<u8>>> {
+        self.read_file(path, true, MARKER_BYTES)
     }
 
     async fn globals(
@@ -131,26 +176,97 @@ impl Reader for Native<'_> {
         git: &Self::Path,
     ) -> io::Result<Vec<Self::Path>> {
         let discovered = self
-            .0
+            .context
             .discover_global
-            .then(|| config::global_excludes(root, git))
+            .then(|| config::global_excludes(root, git, &mut self.budget))
             .transpose()?
             .flatten();
         Ok(discovered
             .into_iter()
-            .chain(self.0.global_file.clone())
+            .chain(self.context.global_file.clone())
             .collect())
     }
 }
 
-fn read_regular(path: &Path, metadata: &fs::Metadata) -> io::Result<Vec<u8>> {
+fn read_regular(
+    path: &Path,
+    metadata: &fs::Metadata,
+    limit: usize,
+    budget: &mut ReadBudget,
+) -> io::Result<Vec<u8>> {
     if !metadata.is_file() {
         return Err(io::Error::other(format!(
             "Not a Git rule file: {}",
             path.display()
         )));
     }
-    fs::read(path)
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A replacement by a FIFO must not hang the filesystem worker.
+        options.custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOCTTY);
+    }
+    let file = options.open(path)?;
+    read_opened(file, path, limit, budget)
+}
+
+fn read_opened(
+    file: File,
+    path: &Path,
+    limit: usize,
+    budget: &mut ReadBudget,
+) -> io::Result<Vec<u8>> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::other(format!(
+            "Not a Git rule file: {}",
+            path.display()
+        )));
+    }
+    let allowed = limit.min(budget.remaining);
+    let aggregate = budget.remaining < limit;
+    read_bounded(file, path, metadata.len(), allowed, aggregate, budget)
+}
+
+fn read_bounded(
+    file: File,
+    path: &Path,
+    size: u64,
+    allowed: usize,
+    aggregate: bool,
+    budget: &mut ReadBudget,
+) -> io::Result<Vec<u8>> {
+    if size > allowed as u64 {
+        return Err(limit_error(path, allowed, aggregate));
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take((allowed + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > allowed {
+        return Err(limit_error(path, allowed, aggregate));
+    }
+    budget.remaining -= bytes.len();
+    Ok(bytes)
+}
+
+fn limit_error(path: &Path, limit: usize, aggregate: bool) -> io::Error {
+    let size = if limit >= 1024 * 1024 && limit.is_multiple_of(1024 * 1024) {
+        format!("{} MiB", limit / (1024 * 1024))
+    } else if limit >= 1024 && limit.is_multiple_of(1024) {
+        format!("{} KiB", limit / 1024)
+    } else {
+        format!("{limit} bytes")
+    };
+    let scope = if aggregate {
+        "aggregate discovery"
+    } else {
+        "source"
+    };
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("Git {scope} read exceeds {size}: {}", path.display()),
+    )
 }
 
 fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
@@ -184,7 +300,8 @@ mod tests {
         fs::create_dir(root.path().join(".git")).unwrap();
         let nested = root.path().join("nested");
         fs::create_dir(&nested).unwrap();
-        let mut reader = Native(&IgnoreContext::isolated());
+        let context = IgnoreContext::isolated();
+        let mut reader = Native::new(&context);
         let checkout = ready(repository(&mut reader, &nested)).unwrap().unwrap();
         assert_eq!(checkout.git, root.path().join(".git"));
         assert_eq!(checkout.root, root.path());
@@ -204,12 +321,130 @@ mod tests {
         let git = root.path().join(".git");
         fs::create_dir(&git).unwrap();
         let path = root.path().to_owned();
-        let mut reader = Native(&IgnoreContext::isolated());
+        let context = IgnoreContext::isolated();
+        let mut reader = Native::new(&context);
         assert_eq!(
             ready(repository(&mut reader, &path)).unwrap().unwrap().git,
             git
         );
         fs::create_dir(git.join("commondir")).unwrap();
         assert!(ready(repository(&mut reader, &path)).is_err());
+    }
+
+    #[test]
+    fn oversized_rule_and_repository_config_are_unknown_before_compilation() {
+        let root = tempfile::tempdir().unwrap();
+        let git = root.path().join(".git");
+        fs::create_dir(&git).unwrap();
+        let rule = root.path().join(".gitignore");
+        fs::write(&rule, vec![b'#'; 10 * 1024 * 1024 + 1]).unwrap();
+        let (rules, warnings) = load(root.path(), &IgnoreContext::isolated());
+        assert!(rules.is_none());
+        assert!(warnings[0].contains("10 MiB"), "{warnings:?}");
+
+        fs::remove_file(rule).unwrap();
+        let config = git.join("config");
+        fs::write(&config, vec![b'#'; 1024 * 1024 + 1]).unwrap();
+        let error = read_regular(
+            &config,
+            &fs::metadata(&config).unwrap(),
+            CONFIG_BYTES,
+            &mut ReadBudget::default(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("1 MiB"), "{error}");
+    }
+
+    #[test]
+    fn marker_and_global_excludes_sources_use_their_own_limits() {
+        let root = tempfile::tempdir().unwrap();
+        let git = root.path().join(".git");
+        fs::write(&git, vec![b'x'; MARKER_BYTES + 1]).unwrap();
+        let (rules, warnings) = load(root.path(), &IgnoreContext::isolated());
+        assert!(rules.is_none());
+        assert!(warnings[0].contains("64 KiB"), "{warnings:?}");
+
+        fs::remove_file(&git).unwrap();
+        fs::create_dir(&git).unwrap();
+        fs::write(git.join("commondir"), vec![b'x'; MARKER_BYTES + 1]).unwrap();
+        let (rules, warnings) = load(root.path(), &IgnoreContext::isolated());
+        assert!(rules.is_none());
+        assert!(warnings[0].contains("64 KiB"), "{warnings:?}");
+
+        fs::remove_file(git.join("commondir")).unwrap();
+        let global = root.path().join("global-ignore");
+        fs::write(&global, vec![b'#'; RULE_BYTES + 1]).unwrap();
+        let context = IgnoreContext {
+            global_file: Some(global),
+            discover_global: false,
+        };
+        let (rules, warnings) = load(root.path(), &context);
+        assert!(rules.is_none());
+        assert!(warnings[0].contains("10 MiB"), "{warnings:?}");
+    }
+
+    #[test]
+    fn aggregate_budget_and_growth_are_bounded_on_the_open_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("rules");
+        fs::write(&path, b"abcd").unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        let mut budget = ReadBudget { remaining: 6 };
+        assert_eq!(
+            read_regular(&path, &metadata, 10, &mut budget).unwrap(),
+            b"abcd"
+        );
+        assert_eq!(budget.remaining, 2);
+        let error = read_regular(&path, &metadata, 10, &mut budget).unwrap_err();
+        assert!(error.to_string().contains("aggregate discovery"));
+
+        let opened = File::open(&path).unwrap();
+        fs::write(&path, b"abcde").unwrap();
+        let error =
+            read_bounded(opened, &path, 4, 4, false, &mut ReadBudget::default()).unwrap_err();
+        assert!(error.to_string().contains("4 bytes"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_replacing_a_checked_rule_path_cannot_block_or_be_read() {
+        use nix::{sys::stat::Mode, unistd::mkfifo};
+        use std::{sync::mpsc, time::Duration};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(".gitignore");
+        fs::write(&path, "old rule").unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        mkfifo(&path, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+        let (sent, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = read_regular(&path, &metadata, RULE_BYTES, &mut ReadBudget::default());
+            sent.send(result).unwrap();
+        });
+        let error = received
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_symlink_still_reads_its_regular_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("actual-rules");
+        let link = root.path().join(".gitignore");
+        fs::write(&target, b"ignored\n").unwrap();
+        symlink(&target, &link).unwrap();
+        let context = IgnoreContext::isolated();
+        let mut reader = Native::new(&context);
+        assert_eq!(
+            ready(reader.read(&link, true)).unwrap(),
+            Some(b"ignored\n".to_vec())
+        );
+        assert_eq!(ready(reader.read(&link, false)).unwrap(), None);
     }
 }

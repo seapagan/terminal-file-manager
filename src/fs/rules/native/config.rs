@@ -1,11 +1,15 @@
-use super::{native_path, optional, read_regular};
+use super::{CONFIG_BYTES, ReadBudget, native_path, optional, read_regular};
 use crate::fs::rules::excludes_file;
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
 };
 
-pub(super) fn global_excludes(root: &Path, git: &Path) -> io::Result<Option<PathBuf>> {
+pub(super) fn global_excludes(
+    root: &Path,
+    git: &Path,
+    budget: &mut ReadBudget,
+) -> io::Result<Option<PathBuf>> {
     let home = env::home_dir();
     let xdg = env_path("XDG_CONFIG_HOME")
         .filter(|path| !path.as_os_str().is_empty())
@@ -15,7 +19,7 @@ pub(super) fn global_excludes(root: &Path, git: &Path) -> io::Result<Option<Path
         .into_iter()
         .flatten()
     {
-        if let Some(path) = configured(&source)? {
+        if let Some(path) = configured(&source, budget)? {
             selected = Some(path);
         }
     }
@@ -48,7 +52,7 @@ fn sources(
     Ok([system, xdg_config, home_config, Some(git.join("config"))])
 }
 
-fn configured(source: &Path) -> io::Result<Option<Vec<u8>>> {
+fn configured(source: &Path, budget: &mut ReadBudget) -> io::Result<Option<Vec<u8>>> {
     // Git's explicit null overrides disable a config source without opening a device.
     if disables_source(source) {
         return Ok(None);
@@ -56,7 +60,7 @@ fn configured(source: &Path) -> io::Result<Option<Vec<u8>>> {
     let Some(metadata) = optional(fs::metadata(source))? else {
         return Ok(None);
     };
-    let contents = read_regular(source, &metadata)?;
+    let contents = read_regular(source, &metadata, CONFIG_BYTES, budget)?;
     excludes_file(&contents)
         .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", source.display())))
 }

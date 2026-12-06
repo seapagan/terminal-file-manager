@@ -19,6 +19,9 @@ pub(crate) trait Reader {
 
     async fn admin(&mut self, path: &Self::Path) -> io::Result<Option<Admin>>;
     async fn read(&mut self, path: &Self::Path, follow: bool) -> io::Result<Option<Vec<u8>>>;
+    async fn read_marker(&mut self, path: &Self::Path) -> io::Result<Option<Vec<u8>>> {
+        self.read(path, true).await
+    }
     async fn globals(&mut self, root: &Self::Path, git: &Self::Path)
     -> io::Result<Vec<Self::Path>>;
 
@@ -79,7 +82,7 @@ async fn common_directory<R: Reader>(
     let Some(git) = admin_root(reader, root).await? else {
         return Ok(None);
     };
-    let common = reader.read(&R::join(&git, b"commondir")?, true).await?;
+    let common = reader.read_marker(&R::join(&git, b"commondir")?).await?;
     match common {
         Some(path) => R::join(&git, marker_path(&path)?).map(Some),
         None => Ok(Some(git)),
