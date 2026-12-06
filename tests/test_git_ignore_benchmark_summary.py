@@ -10,7 +10,7 @@ from pathlib import Path
 from scripts.git_ignore_benchmark_summary import _summarize
 
 
-def _medians(matcher_samples: int) -> str:
+def _medians(matcher_samples: int, warm_checksum: str = "0123456789abcdef") -> str:
     with tempfile.TemporaryDirectory() as directory:
         cases = Path(directory) / "cases.csv"
         samples = Path(directory) / "results.csv"
@@ -18,13 +18,27 @@ def _medians(matcher_samples: int) -> str:
         with samples.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.writer(stream)
             prefix = (256, 24, 1)
+            checksum = "0123456789abcdef"
             for sample in range(matcher_samples):
-                writer.writerow((*prefix, "match", 257, sample, sample * 2, 7))
+                writer.writerow(
+                    (*prefix, "match", 257, sample, sample * 2, 7, checksum)
+                )
             for sample in range(5):
-                writer.writerow((*prefix, "native", sample, 257, sample, 7))
+                writer.writerow((*prefix, "native", sample, 257, sample, 7, checksum))
                 for mode in ("cold", "warm"):
+                    signature = warm_checksum if mode == "warm" else checksum
                     writer.writerow(
-                        (*prefix, "sftp", sample, mode, 257, sample, sample * 3, 7)
+                        (
+                            *prefix,
+                            "sftp",
+                            sample,
+                            mode,
+                            257,
+                            sample,
+                            sample * 3,
+                            7,
+                            signature,
+                        )
                     )
         output = io.StringIO()
         with redirect_stdout(output):
@@ -51,3 +65,8 @@ class BenchmarkSummaryTests(unittest.TestCase):
         """Reject a benchmark with fewer than the expected repetitions."""
         with self.assertRaisesRegex(ValueError, "match: expected 7 samples, got 6"):
             _medians(matcher_samples=6)
+
+    def test_equal_counts_do_not_mask_different_classifications(self) -> None:
+        """Reject a warm SFTP result that disagrees with the same workload."""
+        with self.assertRaisesRegex(ValueError, "sftp-warm: classifications differ"):
+            _medians(matcher_samples=7, warm_checksum="fedcba9876543210")

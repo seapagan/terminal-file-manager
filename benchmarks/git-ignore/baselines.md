@@ -11,8 +11,8 @@ For a direct comparison of subsequent shared-engine changes, run the current
 harness twice on the same host. First use `--revision e8d56d0` to measure
 the accepted pre-review tree, then use the candidate revision. Compare the
 two `medians.csv` files and keep their corresponding manifests and raw
-samples. The historical table predates the current harness and its
-machine-readable metadata.
+samples. Generate both with the same harness. The historical matcher table
+used a separate matching loop and measured pattern compilation alone.
 
 | Entries | Engine | Prepare, ms | Match, M paths/s | Peak RSS, MiB |
 |---:|---|---:|---:|---:|

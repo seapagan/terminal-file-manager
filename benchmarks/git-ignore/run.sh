@@ -50,15 +50,11 @@ else
     cp -- "$repo/Cargo.toml" "$repo/Cargo.lock" "$work/source/"
     cp -R -- "$repo/src" "$work/source/"
 fi
-cp -- "$bench/driver.rs" "$work/source/src/ignore_benchmark.rs"
-printf '\n#[doc(hidden)]\npub mod ignore_benchmark;\n' >>"$work/source/src/lib.rs"
+cp -- "$bench/driver.rs" "$work/source/src/fs/ignore_benchmark.rs"
+printf '\n#[doc(hidden)]\npub mod ignore_benchmark;\n' >>"$work/source/src/fs/mod.rs"
 mkdir -p "$work/source/src/bin"
-printf 'fn main() { terminal_file_manager::ignore_benchmark::run(); }\n' \
+printf 'fn main() { terminal_file_manager::fs::ignore_benchmark::run(); }\n' \
     >"$work/source/src/bin/ignore-bench.rs"
-# Expose the matcher only inside the copied source so the driver can time it.
-sed 's/pub(super) fn matched/pub(crate) fn matched/' \
-    "$work/source/src/fs/rules/patterns.rs" >"$work/patterns.rs"
-mv "$work/patterns.rs" "$work/source/src/fs/rules/patterns.rs"
 export CARGO_TARGET_DIR="$repo/target"
 cargo build --manifest-path "$work/source/Cargo.toml" --release --locked --bin ignore-bench
 binary=$CARGO_TARGET_DIR/release/ignore-bench
