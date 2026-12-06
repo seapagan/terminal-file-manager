@@ -56,9 +56,19 @@ pwsh -NoProfile -File tests/fixtures/ssh/run-native.ps1 -IsolatedPassword
 ```
 
 The launcher runs the stock system `sshd` and TFM on private loopback with a
-temporary account database, random password, and separate agent. The standard
-macOS and Windows runs use key authentication. The Docker matrix also tests
-password authentication with disposable accounts.
+temporary account database, random password, and separate agent. The Docker
+matrix also tests password authentication with disposable accounts.
+
+For macOS and Windows password coverage, manually dispatch **SSH
+interoperability** with `target=native-password`. The smoke tier runs macOS 15
+ARM64 and Windows Server 2025. The full tier adds macOS 15 Intel, Windows
+Server 2022 and Windows 11 ARM64. This target opts in to a temporary
+unprivileged account in each disposable GitHub-hosted runner's local account
+store. The launcher requires a GitHub-hosted manual dispatch before it creates
+an account. Each job runs the same six scenarios with a fresh password and
+requires the private OpenSSH log to confirm both the successful login and
+the incorrect-password rejection. Ordinary macOS and Windows jobs use the
+key-only fixture.
 
 ## Manual SSH and TOTP fixture
 

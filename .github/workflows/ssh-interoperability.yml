@@ -44,7 +44,7 @@ on:
         options: [smoke, full]
         default: smoke
       target:
-        description: 'both, container, native, server:<CSV name>, or runner:<GitHub label>'
+        description: 'both, container, native, native-password, server:<CSV name>, or runner:<GitHub label>'
         type: string
         default: both
   schedule:
@@ -69,6 +69,7 @@ jobs:
     outputs:
       container: ${{ steps.matrix.outputs.container }}
       native: ${{ steps.matrix.outputs.native }}
+      hosted-password: ${{ steps.matrix.outputs.hosted-password }}
     steps:
       - name: Select tiers and runners
         id: matrix
@@ -79,6 +80,7 @@ jobs:
           core='["ubuntu-24.04","macos-15","windows-2025"]'
           extra='["ubuntu-26.04","ubuntu-24.04-arm","macos-15-intel","windows-2022","windows-11-arm"]'
           full=$(jq -cn --argjson core "$core" --argjson extra "$extra" '$core + $extra')
+          hosted_password=false
           case "$TIER" in
             smoke) native=$core ;;
             full) native=$full ;;
@@ -88,6 +90,12 @@ jobs:
             both) container=$TIER ;;
             container) container=$TIER; native='[]' ;;
             native) container='' ;;
+            native-password)
+              [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+              container=''
+              native=$(jq -ce 'map(select(startswith("macos-") or startswith("windows-")))' <<< "$native")
+              hosted_password=true
+              ;;
             server:*)
               container=${TARGET#server:}
               if [[ ! $container =~ ^[a-z][a-z0-9-]*$ || $container == smoke || $container == full ]]; then
@@ -109,6 +117,7 @@ jobs:
           {
             printf 'container=%s\n' "$container"
             printf 'native=%s\n' "$native"
+            printf 'hosted-password=%s\n' "$hosted_password"
           } >> "$GITHUB_OUTPUT"
 
   container:
@@ -184,8 +193,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       - name: Run native SSH tests
         shell: pwsh
+        env:
+          HOSTED_PASSWORD: ${{ needs.select.outputs.hosted-password }}
         run: |
-          & pwsh -NoProfile -File tests/fixtures/ssh/run-native.ps1 2>&1 |
+          $fixtureArgs = @()
+          if ($env:HOSTED_PASSWORD -ceq 'true') { $fixtureArgs += '-HostedPassword' }
+          & pwsh -NoProfile -File tests/fixtures/ssh/run-native.ps1 @fixtureArgs 2>&1 |
               Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'ssh-interop.log')
           exit $LASTEXITCODE
       - name: Upload failure log

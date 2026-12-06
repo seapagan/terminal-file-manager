@@ -1,6 +1,7 @@
 # Run the shared interoperability contract against a private native OpenSSH daemon.
 param(
     [switch] $IsolatedPassword,
+    [switch] $HostedPassword,
     [Parameter(DontShow)] [string] $IsolatedContract
 )
 
@@ -8,6 +9,12 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $passwordUser = 'tfm-native-password'
 $passwordFile = '/run/tfm-native-password'
+
+if ($HostedPassword -and ($IsolatedPassword -or $IsolatedContract -or
+        -not ($IsMacOS -or $IsWindows) -or $env:GITHUB_ACTIONS -cne 'true' -or
+        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch')) {
+    throw 'Hosted password testing requires an explicit dispatch on a disposable GitHub-hosted macOS or Windows runner.'
+}
 
 function Get-CargoExecutable {
     param([string] $Target, [string[]] $CargoArguments)
@@ -36,10 +43,11 @@ function Get-ProcessInfo {
 }
 
 function Invoke-Bounded {
-    param([Diagnostics.ProcessStartInfo] $Info, [int] $Seconds = 15, [int] $ExpectedTests)
+    param([Diagnostics.ProcessStartInfo] $Info, [int] $Seconds = 15, [int] $ExpectedTests, [string] $InputLine)
     if ($ExpectedTests) { $Info.RedirectStandardOutput = $true }
     $process = [Diagnostics.Process]::Start($Info)
     try {
+        if ($InputLine) { $process.StandardInput.WriteLine($InputLine) }
         $process.StandardInput.Close()
         if ($ExpectedTests) { $output = $process.StandardOutput.ReadToEndAsync() }
         $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -130,11 +138,97 @@ function Invoke-IsolatedPasswordFixture {
     finally { Remove-Item -LiteralPath $credentials -Recurse -Force }
 }
 
+function Invoke-FixtureSudo {
+    param([string[]] $Command, [string] $InputLine)
+    $info = Get-ProcessInfo -Program /usr/bin/sudo -Arguments (@('-n', '--') + $Command)
+    Invoke-Bounded -Info $info -InputLine $InputLine
+}
+
+function New-MacFixtureAccount {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string] $Name, [string] $HomeDirectory, [string] $Secret)
+    if (-not $PSCmdlet.ShouldProcess($Name, 'Create disposable macOS SSH account')) { return }
+    $record = "/Users/$Name"
+    $accounts = & /usr/bin/dscl . -list /Users UniqueID
+    if ($LASTEXITCODE -ne 0 -or -not $accounts -or $accounts -match "^$Name\s") {
+        throw 'Could not reserve a new fixture account name.'
+    }
+    $uid = [Security.Cryptography.RandomNumberGenerator]::GetInt32(20000, 60000)
+    if ($accounts -match "\s$uid$") { throw 'Could not reserve an unused fixture account UID.' }
+    try {
+        Invoke-FixtureSudo @('/usr/bin/dscl', '.', '-create', $record)
+        foreach ($attribute in @(
+                @('UniqueID', "$uid"), @('GeneratedUID', [Guid]::NewGuid().ToString().ToUpperInvariant()),
+                @('PrimaryGroupID', '20'), @('UserShell', '/bin/sh'),
+                @('NFSHomeDirectory', $HomeDirectory), @('RealName', 'SSH Interoperability Fixture'))) {
+            Invoke-FixtureSudo (@('/usr/bin/dscl', '.', '-create', $record) + $attribute)
+        }
+        # Keep the password out of sudo's logged arguments.
+        Invoke-FixtureSudo @('/usr/bin/dscl', '.') -InputLine "passwd $record $Secret"
+        $groups = & /usr/bin/id -G $Name
+        if ($LASTEXITCODE -ne 0 -or ($groups -split ' ') -contains '80') {
+            throw 'Expected an unprivileged macOS fixture account.'
+        }
+    }
+    catch {
+        Invoke-FixtureSudo @('/usr/bin/dscl', '.', '-delete', $record)
+        throw
+    }
+}
+
+function New-WindowsFixtureAccount {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string] $Name, [string] $Secret)
+    if (-not $PSCmdlet.ShouldProcess($Name, 'Create disposable Windows SSH account')) { return }
+    $secure = [Security.SecureString]::new()
+    try {
+        foreach ($character in $Secret.ToCharArray()) { $secure.AppendChar($character) }
+        $secure.MakeReadOnly()
+        return New-LocalUser -Name $Name -Password $secure -Description 'SSH Interoperability Fixture'
+    }
+    finally { $secure.Dispose() }
+}
+
+function Start-MacFixtureDaemon {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string] $Label, [string] $Server, [string] $Config, [string] $Log, [string] $Plist)
+    if (-not $PSCmdlet.ShouldProcess($Label, 'Start private OpenSSH daemon')) { return }
+    $programArguments = foreach ($argument in @($Server, '-D', '-f', $Config, '-E', $Log)) {
+        '<string>' + [Security.SecurityElement]::Escape($argument) + '</string>'
+    }
+    @"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$Label</string>
+    <key>ProgramArguments</key><array>$($programArguments -join '')</array>
+    <key>RunAtLoad</key><true/>
+    <key>ExitTimeOut</key><integer>5</integer>
+</dict>
+</plist>
+"@ | Set-Content -LiteralPath $Plist -Encoding utf8NoBOM
+    Invoke-FixtureSudo @('/usr/sbin/chown', 'root:wheel', $Plist)
+    Invoke-FixtureSudo @('/bin/launchctl', 'bootstrap', 'system', $Plist)
+}
+
+function Confirm-FixturePasswordLog {
+    param([string] $Log, [string] $Name)
+    $login = [regex]::Escape("password for $Name from 127.0.0.1 ")
+    $accepted = Select-String -LiteralPath $Log -Pattern "Accepted $login" -CaseSensitive | Select-Object -First 1
+    $rejected = Select-String -LiteralPath $Log -Pattern "Failed $login" -CaseSensitive | Select-Object -First 1
+    if (-not $accepted -or -not $rejected) {
+        throw 'Expected native OpenSSH to accept the fixture password and reject a wrong password.'
+    }
+    Write-Output $accepted.Line $rejected.Line
+    Write-Output 'Native OpenSSH accepted the fixture password and rejected a wrong password.'
+}
+
 $sshKeygen = (Get-Command -Name ssh-keygen -CommandType Application | Select-Object -First 1).Source
 $user = [Environment]::UserName
 if ($IsolatedPassword -and -not $IsLinux) { throw 'Isolated password authentication requires Linux Bubblewrap namespaces.' }
-$passwordEnabled = [bool] $IsolatedContract
-if ($passwordEnabled -and (-not $IsolatedPassword -or $user -cne $passwordUser -or -not [IO.File]::Exists($passwordFile))) {
+$passwordEnabled = [bool] $IsolatedContract -or $HostedPassword
+if ($IsolatedContract -and (-not $IsolatedPassword -or $user -cne $passwordUser -or -not [IO.File]::Exists($passwordFile))) {
     throw 'Isolated password authentication requires the private fixture account and credentials.'
 }
 if ($IsWindows) {
@@ -156,7 +250,7 @@ if (-not [IO.File]::Exists($sshd)) { throw "Install the native OpenSSH server at
 if ($user -cnotmatch '^[a-zA-Z0-9_.-]+$') { throw 'Use a simple local account name for the OpenSSH fixture.' }
 
 $contract = $IsolatedContract
-if (-not $passwordEnabled) {
+if (-not $IsolatedContract) {
     $checkout = [IO.Path]::GetFullPath("$PSScriptRoot/../../..")
     Push-Location -LiteralPath $checkout
     try {
@@ -182,6 +276,9 @@ $log = "$root/sshd.log"
 $task = $null
 $daemon = $null
 $agent = $null
+$macDaemon = $null
+$macAccount = $null
+$windowsAccount = $null
 # PowerShell can stop the pipeline on Ctrl+C without entering catch.
 $result = 130
 try {
@@ -213,6 +310,34 @@ try {
     $keys = @([IO.File]::ReadAllText("$rootPath/client.pub"), [IO.File]::ReadAllText("$rootPath/encrypted.pub"))
     [IO.File]::WriteAllText("$fixture/authorized_keys", ($keys -join ''))
 
+    if ($HostedPassword) {
+        $user = 'tfmssh' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+        $password = 'Aa1!' + [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+        [IO.File]::WriteAllText("$fixture/password", $password)
+        if ($IsWindows) {
+            $windowsAccount = New-WindowsFixtureAccount -Name $user -Secret $password
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $windowsAccount
+            [IO.Directory]::CreateDirectory($remote) | Out-Null
+            foreach ($path in @($rootPath, $fixture, "$fixture/authorized_keys", $remote)) {
+                $acl = Get-Acl -LiteralPath $path
+                $flags = if ($path -ceq $remote) { 'ContainerInherit, ObjectInherit' } else { 'None' }
+                $rule = [Security.AccessControl.FileSystemAccessRule]::new($windowsAccount.SID, 'ReadAndExecute', $flags, 'None', 'Allow')
+                $acl.AddAccessRule($rule)
+                Set-Acl -LiteralPath $path -AclObject $acl
+            }
+        }
+        else {
+            & /bin/chmod 600 "$fixture/password"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not protect the fixture password file.' }
+            New-MacFixtureAccount -Name $user -HomeDirectory $remote -Secret $password
+            $macAccount = $user
+            & /bin/chmod +a "user:${user} allow search" $rootPath $fixture
+            if ($LASTEXITCODE -ne 0) { throw 'Could not grant the fixture account directory traversal.' }
+            & /bin/chmod +a "user:${user} allow read" "$fixture/authorized_keys"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not grant the fixture account access to its authorized keys.' }
+        }
+    }
+
     if ($IsWindows) {
         $suite = "$remote/suite"
         foreach ($name in @('child', 'empty')) { [IO.Directory]::CreateDirectory("$suite/$name") | Out-Null }
@@ -228,6 +353,10 @@ try {
         $name = if ($IsLinux) { 'raw' } else { 'unicode' }
         & sh "$PSScriptRoot/layout.sh" $remote $name native
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the remote directory fixture.' }
+        if ($HostedPassword) {
+            & /bin/chmod +a "user:${user} allow read" "$remote/suite/plain-file"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not grant the fixture account access to remote test data.' }
+        }
     }
 
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -245,7 +374,7 @@ try {
     $config = "$rootPath/sshd_config"
     $authentication = if ($passwordEnabled) { 'publickey password' } else { 'publickey' }
     $allowPassword = if ($passwordEnabled) { 'yes' } else { 'no' }
-    if ($passwordEnabled) { [IO.File]::Copy($passwordFile, "$fixture/password") }
+    if ($IsolatedContract) { [IO.File]::Copy($passwordFile, "$fixture/password") }
     # The keys file is in a private temporary directory, outside the user's real home.
     @"
 Port $port
@@ -264,7 +393,10 @@ PermitTTY no
 Subsystem sftp internal-sftp
 ForceCommand internal-sftp -R -d $sftpDirectory
 "@ | Set-Content -LiteralPath $config -Encoding utf8NoBOM
-    if (-not $IsWindows) { Add-Content -LiteralPath $config -Value "UsePAM no`nPermitUserRC no" }
+    if (-not $IsWindows) {
+        $usePam = if ($HostedPassword) { 'yes' } else { 'no' }
+        Add-Content -LiteralPath $config -Value "UsePAM $usePam`nPermitUserRC no"
+    }
     # Keep the normal endpoint available for listings and pane navigation.
     Add-Content -LiteralPath $config -Value @"
 Match LocalPort $restrictedPort
@@ -309,8 +441,16 @@ Match LocalPort $restrictedPort
         }
         $info = Get-ProcessInfo -Program $sshAdd -Arguments @("$rootPath/client") -Environment $environment
         Invoke-Bounded -Info $info
-        $daemon = [Diagnostics.Process]::Start((Get-ProcessInfo -Program $sshd -Arguments @('-D', '-f', $config, '-E', $log)))
-        $daemon.StandardInput.Close()
+        if ($HostedPassword) {
+            $macDaemonLabel = "com.tfm.ssh-fixture.$user"
+            [IO.File]::WriteAllText($log, '')
+            Start-MacFixtureDaemon -Label $macDaemonLabel -Server $sshd -Config $config -Log $log -Plist "$rootPath/sshd.plist"
+            $macDaemon = $macDaemonLabel
+        }
+        else {
+            $daemon = [Diagnostics.Process]::Start((Get-ProcessInfo -Program $sshd -Arguments @('-D', '-f', $config, '-E', $log)))
+            $daemon.StandardInput.Close()
+        }
     }
     Wait-OpenSsh -Port $port -Server $daemon
     Wait-OpenSsh -Port $restrictedPort -Server $daemon | Out-Null
@@ -321,14 +461,7 @@ Match LocalPort $restrictedPort
     $arguments = @('--ignored', '--test-threads=1', '--show-output', '--exact') + $scenarios
     $info = Get-ProcessInfo -Program $contract -Arguments $arguments -Environment $environment
     Invoke-Bounded -Info $info -Seconds 90 -ExpectedTests $scenarios.Count
-    if ($passwordEnabled) {
-        $authLog = [IO.File]::ReadAllText($log)
-        if (-not $authLog.Contains("Accepted password for $user from 127.0.0.1 ") -or
-            -not $authLog.Contains("Failed password for $user from 127.0.0.1 ")) {
-            throw 'Expected native OpenSSH to accept the fixture password and reject a wrong password.'
-        }
-        Write-Output 'Native OpenSSH accepted the fixture password and rejected a wrong password.'
-    }
+    if ($passwordEnabled) { Confirm-FixturePasswordLog -Log $log -Name $user }
     $result = 0
 }
 catch {
@@ -342,17 +475,32 @@ finally {
             try { Stop-ScheduledTask -InputObject $task }
             finally { Unregister-ScheduledTask -InputObject $task -Confirm:$false }
         }
-        try { Close-FixtureProcess -Process $daemon }
-        finally { Close-FixtureProcess -Process $agent }
+        if ($macDaemon) { Invoke-FixtureSudo @('/bin/launchctl', 'bootout', "system/$macDaemon") }
+        Close-FixtureProcess -Process $daemon
     }
     finally {
-        if ($IsWindows) {
-            if ([IO.Directory]::Exists($root)) { Remove-Item -LiteralPath $root -Recurse -Force }
+        try {
+            Close-FixtureProcess -Process $agent
         }
-        else {
-            # Native rm preserves filenames that PowerShell cannot decode.
-            & /bin/rm -rf -- $root
-            if ($LASTEXITCODE -ne 0) { throw 'Could not remove the native fixture directory.' }
+        finally {
+            try {
+                if ($windowsAccount) {
+                    Remove-LocalUser -SID $windowsAccount.SID
+                    Get-CimInstance -ClassName Win32_UserProfile -Filter "SID = '$($windowsAccount.SID.Value)'" |
+                        Remove-CimInstance
+                }
+                if ($macAccount) { Invoke-FixtureSudo @('/usr/bin/dscl', '.', '-delete', "/Users/$macAccount") }
+            }
+            finally {
+                if ($IsWindows) {
+                    if ([IO.Directory]::Exists($root)) { Remove-Item -LiteralPath $root -Recurse -Force }
+                }
+                else {
+                    # Native rm preserves filenames that PowerShell cannot decode.
+                    & /bin/rm -rf -- $root
+                    if ($LASTEXITCODE -ne 0) { throw 'Could not remove the native fixture directory.' }
+                }
+            }
         }
     }
     exit $result
