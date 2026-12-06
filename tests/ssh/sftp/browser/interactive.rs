@@ -102,7 +102,7 @@ async fn interactive_rejection_does_not_open_an_sftp_pane() {
         ("SSH server rejected the credentials", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!output.contains("SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH read-only"));
     let _ = peer.server_finished().await;
 }
 
@@ -186,7 +186,7 @@ pub(crate) async fn automatic_prefers_agent_over_encrypted_key() {
             SECOND,
             ("SSH read-only", "q"),
         ]);
-        assert!(!output.contains("SSH private key passphrase"));
+        assert!(!rendered_contains(&output, "SSH private key passphrase"));
     }
     home.run(&[
         ("local-marker", "\x1bs"),
@@ -216,8 +216,8 @@ async fn alias_disabling_interactive_refuses_a_second_factor() {
         ("SSH requires keyboard-interactive authentication", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!output.contains("One-time code"));
-    assert!(!output.contains("SSH read-only"));
+    assert!(!rendered_contains(&output, "One-time code"));
+    assert!(!rendered_contains(&output, "SSH read-only"));
     let _ = peer.server_finished().await;
 }
 
@@ -401,7 +401,7 @@ async fn automatic_respects_identity_file_none_even_with_a_default_key() {
         ("SSH config disables the agent", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!output.contains("One-time code"));
+    assert!(!rendered_contains(&output, "One-time code"));
     let _ = peer.server_finished().await;
 }
 
@@ -419,19 +419,20 @@ async fn automatic_stops_after_an_incorrect_key_passphrase() {
         ("Could not load SSH private key", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!output.contains("SSH password authentication"));
-    assert!(!output.contains("SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH password authentication"));
+    assert!(!rendered_contains(&output, "SSH read-only"));
     let _ = peer.server_finished().await;
 }
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn automatic_uses_only_the_fixture_agent_pipe() {
+    use std::sync::atomic::Ordering;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::windows::named_pipe::ServerOptions,
     };
 
-    let (events, _events) = mpsc::unbounded_channel();
+    let (events, mut received) = mpsc::unbounded_channel();
     let peer = Peer::start_with(Subsystem {
         events: Some(events),
         ..Default::default()
@@ -451,13 +452,15 @@ async fn automatic_uses_only_the_fixture_agent_pipe() {
         pipe.write_all(&[0, 0, 0, 5, 12, 0, 0, 0, 0]).await.unwrap();
         assert_eq!(pipe.read(&mut message).await.unwrap(), 0);
     });
-    let output = home.run(&[
+    home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &format!("{}\r", home.endpoint)),
         ("SSH password authentication", &format!("{PASSWORD}\r")),
         ("SSH read-only", "q"),
     ]);
-    assert!(output.contains("SSH password authentication"));
+    assert_eq!(peer.attempts.load(Ordering::Relaxed), 1);
+    expect_event(&mut received, Event::HandleClosed).await;
+    expect_event(&mut received, Event::SubsystemEnded).await;
     tokio::time::timeout(crate::LIMIT, request)
         .await
         .unwrap()

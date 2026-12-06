@@ -13,6 +13,7 @@ pub(crate) mod pooling;
 pub(crate) mod recovery;
 
 use super::{Event, LIMIT, PASSWORD, Peer, Subsystem, expect_event};
+use crate::terminal_observation::rendered_contains;
 use crate::{
     USER, fixture_key,
     interoperability::{browsing_command, terminal_driver, write_hashed_host},
@@ -106,7 +107,7 @@ fn broken_openssh_discovery_leaves_recent_hosts_selectable() {
         (&home.endpoint, "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(transcript.contains("SSH hosts"));
+    assert!(rendered_contains(&transcript, "SSH hosts"));
 }
 
 #[test]
@@ -159,7 +160,7 @@ async fn remote_metadata_popup_requests_server_canonical_path() {
         ("canonical-metadata-marker", "\x1b"),
         ("other-local", "q"),
     ]);
-    assert!(output.contains("Canonical"));
+    assert!(rendered_contains(&output, "Canonical"));
     peer.server_finished().await.unwrap();
 }
 
@@ -293,7 +294,7 @@ async fn first_use_approval_persists_trust_and_history_for_a_verified_reconnect(
         ("Connected to", "\t\t\r"),
         ("Returned to the local directory", "q"),
     ]);
-    assert!(transcript.contains("other-local"));
+    assert!(rendered_contains(&transcript, "other-local"));
     expect_event(&mut received, Event::HandleClosed).await;
     assert_eq!(
         fs::read_to_string(home.history()).unwrap(),
@@ -332,7 +333,7 @@ fn assert_hashed_reconnect(home: &Home) {
     ];
     let transcript = terminal_driver::drive(command, &steps, false);
     assert!(transcript.contains("\x1b]52;c;Li4vLi4vcm9vdC1tYXJrZXI=\x1b\\"));
-    assert!(!transcript.contains("Verify SSH host"));
+    assert!(!rendered_contains(&transcript, "Verify SSH host"));
     assert_eq!(
         fs::read_to_string(home.history()).unwrap(),
         format!("{}\n", home.endpoint)
@@ -365,8 +366,8 @@ async fn failed_first_listing_keeps_local_panes_and_does_not_record_the_endpoint
         ("Verify SSH host", "\t\r"),
         ("SFTP subsystem", "\t\t\t\rq"),
     ]);
-    assert!(!transcript.contains("SSH read-only"));
-    assert!(transcript.contains("other-local"));
+    assert!(!rendered_contains(&transcript, "SSH read-only"));
+    assert!(rendered_contains(&transcript, "other-local"));
     assert!(!home.history().exists());
     assert!(!home.known_hosts().exists());
     peer.server_finished().await.unwrap();
@@ -464,7 +465,7 @@ async fn assert_host_refusal(marker: &str, seed: u8, reason: &str) {
         ("Authentication", &home.password()),
         (reason, "\t\t\t\rq"),
     ]);
-    assert!(!transcript.contains("Verify SSH host"));
+    assert!(!rendered_contains(&transcript, "Verify SSH host"));
     assert!(!home.history().exists());
     assert_eq!(peer.attempts.load(std::sync::atomic::Ordering::Relaxed), 0);
     let _ = peer.server_finished().await;
@@ -501,8 +502,8 @@ async fn missing_private_key_is_reported_after_host_verification_without_recordi
         ("Authentication", &form),
         ("Could not load SSH private key", "\t\t\t\t\t\rq"),
     ]);
-    assert!(!transcript.contains("Verify SSH host"));
-    assert!(!transcript.contains("SSH read-only"));
+    assert!(!rendered_contains(&transcript, "Verify SSH host"));
+    assert!(!rendered_contains(&transcript, "SSH read-only"));
     assert!(!home.history().exists());
     let _ = peer.server_finished().await;
 }

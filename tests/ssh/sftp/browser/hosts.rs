@@ -25,7 +25,7 @@ pub(crate) fn denied_key_policy(
         (notice, "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!output.contains("Verify SSH host"));
+    assert!(!rendered_contains(&output, "Verify SSH host"));
     assert_eq!(fs::read(known_hosts).ok(), original);
 }
 
@@ -205,7 +205,7 @@ fn removes_recent_alias_independently_and_copies_it_with_an_omissions_notice() {
         ("Authentication", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(output.contains("proxyjump"));
+    assert!(rendered_contains(&output, "proxyjump"));
     assert_eq!(fs::read_to_string(&config).unwrap(), alias);
     assert!(
         fs::read_to_string(home.history())
@@ -240,7 +240,7 @@ async fn openssh_alias_uses_an_included_identity_and_its_own_known_hosts() {
     let mut first = steps.to_vec();
     first.extend([("Verify SSH host", "\x1b[D\r"), ("SSH read-only", "q")]);
     let output = home.run(&first);
-    assert!(output.contains("lab-key"));
+    assert!(rendered_contains(&output, "lab-key"));
     let remembered = fs::read_to_string(ssh.join("lab-hosts")).unwrap();
     assert!(remembered.trim().starts_with("lab-key ssh-ed25519 "));
     assert!(!home.known_hosts().exists());
@@ -333,7 +333,7 @@ pub(crate) async fn restricted_agent_uses_only_the_configured_public_key() {
         ("local-marker", "q"),
     ]);
     let transcript = home.run(&rejected);
-    assert!(!transcript.contains("SSH read-only"));
+    assert!(!rendered_contains(&transcript, "SSH read-only"));
     for (endpoint, mut received) in [("allowed", allowed), ("encrypted", encrypted)] {
         let endpoint = agent(endpoint);
         home.run(&[

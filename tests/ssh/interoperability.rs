@@ -1,4 +1,5 @@
 //! Opt-in contract for independently provisioned SSH/SFTP servers.
+use crate::terminal_observation::rendered_contains;
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -275,9 +276,9 @@ fn browsing() {
         ("local-marker", "q"),
     ];
     let output = drive_browsing(browsing_command(home), &steps);
-    assert!(output.contains("SSH read-only"));
-    assert!(output.contains("local-marker"));
-    assert!(output.contains("other-local"));
+    assert!(rendered_contains(&output, "SSH read-only"));
+    assert!(rendered_contains(&output, "local-marker"));
+    assert!(rendered_contains(&output, "other-local"));
     let history = home.join("config/tfm/ssh-history");
     assert_eq!(
         fs::read_to_string(&history).unwrap(),
@@ -365,7 +366,7 @@ fn hashed_and_changed_browsing(
     ];
     let output = drive_browsing(browsing_command(home), &steps);
     assert!(
-        !output.contains("Verify SSH host"),
+        !rendered_contains(&output, "Verify SSH host"),
         "hashed host prompted for trust"
     );
     rejected_endpoint(fixture, home, known, endpoint, identity, form);
@@ -390,11 +391,11 @@ fn rejected_endpoint(
     ];
     let output = drive_browsing(browsing_command(home), &steps);
     assert!(
-        !output.contains("Verify SSH host"),
+        !rendered_contains(&output, "Verify SSH host"),
         "changed host prompted for trust"
     );
     assert!(
-        !output.contains("SSH read-only"),
+        !rendered_contains(&output, "SSH read-only"),
         "changed host installed a pane"
     );
     assert_eq!(

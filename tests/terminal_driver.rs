@@ -1,6 +1,6 @@
 //! Native driver adapted from Labeldeck 8c0fdea tests/common/terminal.rs (MIT, Grant Ramsay).
 #[path = "terminal_driver/screen.rs"]
-mod screen;
+pub(crate) mod screen;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::{
     io::{self, Read, Write},

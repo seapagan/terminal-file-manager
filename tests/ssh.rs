@@ -27,6 +27,8 @@ const LIMIT: Duration = Duration::from_secs(10);
 mod interactive;
 #[path = "ssh/rsa.rs"]
 mod rsa;
+#[path = "ssh/terminal_observation.rs"]
+mod terminal_observation;
 
 struct Server {
     attempts: Arc<AtomicUsize>,

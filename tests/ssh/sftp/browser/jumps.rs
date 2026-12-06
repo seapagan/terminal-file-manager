@@ -178,7 +178,7 @@ async fn refuses_forwarding_without_connecting_directly() {
         ("Failed to open channel", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!output.contains("SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH read-only"));
     first.server_finished().await.unwrap();
 }
 
@@ -202,7 +202,7 @@ async fn failed_destination_trust_retires_both_authenticated_jumps() {
         ("SSH host key changed", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!output.contains("SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH read-only"));
     assert!(matches!(
         target.server_finished().await,
         Err(russh::Error::IO(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof
@@ -227,7 +227,7 @@ async fn refuses_changed_and_revoked_jump_keys_before_the_destination() {
         ("SSH host key changed", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!output.contains("SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH read-only"));
     fs::write(
         home.root.path().join(".ssh/first-hosts"),
         format!("@revoked first {}\n", first.host_key.to_openssh().unwrap()),
@@ -239,7 +239,7 @@ async fn refuses_changed_and_revoked_jump_keys_before_the_destination() {
         ("SSH host key is revoked", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!output.contains("SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH read-only"));
     let _ = first.server_finished().await;
 }
 
@@ -268,7 +268,7 @@ async fn cancelling_at_the_second_hop_releases_the_first() {
         ("Secret code", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!output.contains("SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH read-only"));
     // Russh is waiting for the challenge answer, so cancelling closes the
     // inner transport before the authenticated outer hop disconnects.
     assert!(matches!(
@@ -337,7 +337,7 @@ async fn first_use_confirms_each_key_and_cancels_an_untrusted_first_hop() {
     let mut cancel = opening.to_vec();
     cancel.push(("local-marker", "q"));
     let output = home.run(&cancel);
-    assert!(!output.contains("SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH read-only"));
     let output = home.run(&[
         OPEN[0],
         OPEN[1],
@@ -345,7 +345,7 @@ async fn first_use_confirms_each_key_and_cancels_an_untrusted_first_hop() {
         ("Verify SSH host", "\t\r"),
         ("SSH read-only", "q"),
     ]);
-    assert!(output.contains("Jump host"));
+    assert!(rendered_contains(&output, "Jump host"));
     assert!(!home.root.path().join(".ssh/first-hosts").exists());
     assert!(!home.root.path().join(".ssh/lab-hosts").exists());
     expect_event(&mut events, Event::HandleClosed).await;
