@@ -66,6 +66,7 @@ pub(crate) fn check_ssh_config(file: &File, user_config: bool) -> io::Result<()>
     let (mut owner, mut acl, mut descriptor) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
     // SAFETY: the open File keeps the handle alive, and every non-null output
     // points to writable storage. The returned owner and ACL borrow descriptor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let status = unsafe {
         GetSecurityInfo(
             file.as_raw_handle(),
@@ -82,6 +83,7 @@ pub(crate) fn check_ssh_config(file: &File, user_config: bool) -> io::Result<()>
         return Err(io::Error::from_raw_os_error(status as i32));
     }
     // SAFETY: GetSecurityInfo returned an owned LocalFree allocation.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let _descriptor = unsafe { Local::from_raw(descriptor) };
     let mut token = MaybeUninit::uninit();
     let user = if user_config {
@@ -91,6 +93,7 @@ pub(crate) fn check_ssh_config(file: &File, user_config: bool) -> io::Result<()>
     };
     // SAFETY: the query allocation and optional token buffer
     // remain alive for both checks. Validation rejects missing owner/DACL.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         if owner.is_null() || IsValidSid(owner) == 0 || !trusted(owner, user) {
             return Err(denied("Untrusted SSH configuration file owner"));
@@ -108,10 +111,12 @@ struct TokenBuffer {
 fn current_user(buffer: &mut MaybeUninit<TokenBuffer>) -> io::Result<PSID> {
     let mut handle = ptr::null_mut();
     // SAFETY: the process pseudo-handle is valid and handle is writable output.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut handle) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: a successful call returned an independently owned token handle.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let token = unsafe { OwnedHandle::from_raw_handle(handle) };
     let mut length = 0;
     // SAFETY: the aligned buffer has room for TOKEN_USER and a maximum-size SID.

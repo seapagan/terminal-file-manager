@@ -96,13 +96,7 @@ fn git_boolean(value: &str) -> Option<bool> {
 }
 
 fn git_integer(value: &str) -> Option<i32> {
-    let value = value.trim_ascii_start();
-    let (digits, multiplier) = match value.as_bytes().last()?.to_ascii_lowercase() {
-        b'k' => (&value[..value.len() - 1], 1024),
-        b'm' => (&value[..value.len() - 1], 1024 * 1024),
-        b'g' => (&value[..value.len() - 1], 1024 * 1024 * 1024),
-        _ => (value, 1),
-    };
+    let (digits, multiplier) = integer_scale(value.trim_ascii_start());
     let unsigned = digits.strip_prefix(['+', '-']).unwrap_or(digits);
     let (unsigned, radix) = if let Some(hex) = unsigned
         .strip_prefix("0x")
@@ -126,4 +120,15 @@ fn git_integer(value: &str) -> Option<i32> {
         magnitude
     };
     i32::try_from(signed).ok()
+}
+
+fn integer_scale(value: &str) -> (&str, i64) {
+    let end = value.len().saturating_sub(1);
+    let multiplier = match value.get(end..) {
+        Some("k" | "K") => 1024,
+        Some("m" | "M") => 1024 * 1024,
+        Some("g" | "G") => 1024 * 1024 * 1024,
+        _ => return (value, 1),
+    };
+    (&value[..end], multiplier)
 }

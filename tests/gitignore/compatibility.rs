@@ -343,6 +343,9 @@ fn compare_config_discovery(repo: &Repository, vars: &[(&str, &OsStr)], expected
         }
         None => assert_eq!(actual.status.code(), Some(128), "{actual:?}"),
     }
+    // Relaunch this test binary with isolated Git configuration and an exact test filter.
+    // The executable path is used only by this fixture, outside production security decisions.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
     let mut native = repo.isolated_command(std::env::current_exe().unwrap(), &repo.path);
     let result = native
         .env_remove("GIT_CONFIG_GLOBAL")
@@ -391,6 +394,10 @@ fn global_and_system_environment_select_config_sources_like_git() {
         (Some(OsStr::new("")), "false", "from-system"),
         (Some(absent.as_os_str()), "YeS", "from-xdg"),
         (Some(absent.as_os_str()), "0x1", "from-xdg"),
+        (Some(absent.as_os_str()), " +0X1K", "from-xdg"),
+        (Some(absent.as_os_str()), "-010m", "from-xdg"),
+        (Some(absent.as_os_str()), "-2G", "from-xdg"),
+        (Some(absent.as_os_str()), "0k", "from-system"),
     ] {
         let mut vars = vec![
             ("GIT_CONFIG_SYSTEM", system.as_os_str()),
@@ -399,11 +406,9 @@ fn global_and_system_environment_select_config_sources_like_git() {
         vars.extend(global.map(|path| ("GIT_CONFIG_GLOBAL", path)));
         compare_config_discovery(&repo, &vars, Some(expected));
     }
-    compare_config_discovery(
-        &repo,
-        &[("GIT_CONFIG_NOSYSTEM", OsStr::new("invalid"))],
-        None,
-    );
+    for invalid in ["invalid", "08", "0x+1", "2G", "-2147483649"] {
+        compare_config_discovery(&repo, &[("GIT_CONFIG_NOSYSTEM", OsStr::new(invalid))], None);
+    }
 }
 
 #[test]
