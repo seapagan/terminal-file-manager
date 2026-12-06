@@ -1,7 +1,11 @@
 //! Cache compiled rule sources and directory results for one authenticated SSH session.
 mod checkout;
 
-use std::{collections::HashMap, io, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    sync::Arc,
+};
 
 use russh_sftp::{client::SftpSession, protocol::SftpString};
 use tokio::sync::oneshot;
@@ -37,7 +41,7 @@ impl Session {
         entries: &[(SftpString, bool)],
         refresh: bool,
         cancelled: oneshot::Receiver<()>,
-    ) -> io::Result<std::collections::HashSet<SftpString>> {
+    ) -> io::Result<HashSet<SftpString>> {
         let mut cancelled = Some(cancelled);
         if entries.is_empty() {
             if refresh {
@@ -47,22 +51,15 @@ impl Session {
                     mut cache = self.ignore.lock() => *cache = Cache::default(),
                 }
             }
-            return Ok(std::collections::HashSet::new());
+            return Ok(HashSet::new());
         }
         self.channel_capacity(&mut cancelled).await?;
         let rules = self.sftp_rules(path, refresh, &mut cancelled).await?;
-        let mut cancelled = cancelled.expect("SFTP cancellation receiver");
-        let mut ignored = std::collections::HashSet::new();
-        let mut path = Vec::new();
-        for (name, directory) in entries {
-            if cancelled.try_recv().is_ok() {
-                return Err(super::interrupted());
-            }
-            if rules.rules.ignored(name.as_bytes(), *directory, &mut path) {
-                ignored.insert(name.clone());
-            }
-        }
-        Ok(ignored)
+        classify(
+            &rules.rules,
+            entries,
+            cancelled.expect("SFTP cancellation receiver"),
+        )
     }
 
     async fn sftp_rules(
@@ -104,6 +101,24 @@ impl Session {
         cache.directories.insert(path.clone(), rules.clone());
         Ok(rules)
     }
+}
+
+fn classify(
+    rules: &Rules,
+    entries: &[(SftpString, bool)],
+    mut cancelled: oneshot::Receiver<()>,
+) -> io::Result<HashSet<SftpString>> {
+    let mut ignored = HashSet::new();
+    let mut path = Vec::new();
+    for (name, directory) in entries {
+        if cancelled.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+            return Err(super::interrupted());
+        }
+        if rules.ignored(name.as_bytes(), *directory, &mut path) {
+            ignored.insert(name.clone());
+        }
+    }
+    Ok(ignored)
 }
 
 impl Cache {
@@ -206,4 +221,40 @@ fn join(base: &[u8], part: &[u8]) -> Vec<u8> {
     }
     path.extend_from_slice(part);
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classification_stops_when_cancellation_completes() {
+        let rules = Rules::default();
+        let entries = [(SftpString::from(&b"entry"[..]), false)];
+        for sent in [true, false] {
+            let (cancel, cancelled) = oneshot::channel();
+            if sent {
+                cancel.send(()).unwrap();
+            } else {
+                drop(cancel);
+            }
+            assert_eq!(
+                classify(&rules, &entries, cancelled).map_err(|error| error.kind()),
+                Err(io::ErrorKind::Interrupted),
+                "cancellation sent: {sent}"
+            );
+        }
+    }
+
+    #[test]
+    fn classification_continues_while_cancellation_is_pending() {
+        let (cancel, cancelled) = oneshot::channel();
+        let entries = [(SftpString::from(&b"entry"[..]), false)];
+        assert!(
+            classify(&Rules::default(), &entries, cancelled)
+                .unwrap()
+                .is_empty()
+        );
+        drop(cancel);
+    }
 }
