@@ -177,10 +177,14 @@ impl Config {
 
     fn read_files(&self, reader: &mut read::Reader<'_>, system: Option<&Path>) -> io::Result<()> {
         let user = self.home.join(".ssh");
-        reader.file(&user.join("config"), read::Source::User(&user))?;
+        reader.file(&user.join("config"), read::Source::User(&user), false)?;
         if let Some(system) = system {
             let base = self.system.as_deref().unwrap_or(system);
-            reader.file(&system.join("ssh_config"), read::Source::System(base))?;
+            reader.file(
+                &system.join("ssh_config"),
+                read::Source::System(base),
+                false,
+            )?;
         }
         Ok(())
     }
@@ -220,14 +224,7 @@ impl Config {
         user: Option<&str>,
         port: Option<&str>,
     ) -> io::Result<Endpoint> {
-        let host = expand(
-            opts.value("hostname").unwrap_or(alias),
-            |token| match token {
-                '%' => Some("%"),
-                'h' => Some(alias),
-                _ => None,
-            },
-        )?;
+        let host = opts.hostname(alias)?;
         if host.contains('@') {
             return Err(invalid("HostName must contain only a host address"));
         }

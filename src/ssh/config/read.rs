@@ -32,13 +32,12 @@ impl<'a> Source<'a> {
 }
 
 pub(super) struct Reader<'a> {
-    host: Option<String>,
+    original_host: Option<String>,
     home: &'a Path,
     local_user: &'a str,
     overrides: (Option<String>, Option<String>),
     stack: Vec<PathBuf>,
     count: usize,
-    final_pass: bool,
     needs_final_pass: bool,
     conditional_depth: usize,
     pub aliases: BTreeSet<String>,
@@ -62,13 +61,12 @@ impl<'a> Reader<'a> {
         (user, port): (Option<&str>, Option<&str>),
     ) -> Self {
         Self {
-            host: host.map(str::to_owned),
+            original_host: host.map(str::to_owned),
             home,
             local_user,
             overrides: (user.map(str::to_owned), port.map(str::to_owned)),
             stack: Vec::new(),
             count: 0,
-            final_pass: false,
             needs_final_pass: false,
             conditional_depth: 0,
             aliases: BTreeSet::new(),
@@ -81,21 +79,27 @@ impl<'a> Reader<'a> {
     }
 
     pub(super) fn begin_final_pass(&mut self) -> io::Result<bool> {
-        let Some(alias) = self.host.as_deref().filter(|_| self.needs_final_pass) else {
+        let Some(alias) = self
+            .original_host
+            .as_deref()
+            .filter(|_| self.needs_final_pass)
+        else {
             return Ok(false);
         };
         // OpenSSH freezes the resolved hostname before re-reading the files.
-        let mut hostname = self.include_hostname(alias)?;
+        let mut hostname = self.options.hostname(alias)?;
         if hostname.parse::<std::net::IpAddr>().is_err() {
             hostname.make_ascii_lowercase();
         }
-        self.options.0.insert("hostname".into(), vec![hostname]);
-        self.final_pass = true;
+        self.options
+            .values
+            .insert("hostname".into(), vec![hostname]);
+        self.options.final_pass = true;
         self.count = 0;
         Ok(true)
     }
 
-    pub fn file(&mut self, path: &Path, source: Source<'_>) -> io::Result<()> {
+    pub fn file(&mut self, path: &Path, source: Source<'_>, parse_only: bool) -> io::Result<()> {
         let file = files::regular(path).map_err(|e| at(path, e));
         self.count += usize::from(!matches!(file, Ok(None)));
         if self.count > MAX_CONFIG_FILES {
@@ -119,24 +123,36 @@ impl<'a> Reader<'a> {
             return Err(at(path, invalid("SSH Include cycle")));
         }
         self.stack.push(physical);
-        let result = self.read_lines(&data, path, source);
+        let result = self.read_lines(&data, path, source, parse_only);
         self.stack.pop();
         result
     }
 
-    fn read_lines(&mut self, data: &str, path: &Path, source: Source<'_>) -> io::Result<()> {
+    fn read_lines(
+        &mut self,
+        data: &str,
+        path: &Path,
+        source: Source<'_>,
+        parse_only: bool,
+    ) -> io::Result<()> {
         let mut section = Section {
-            active: true,
+            active: !parse_only,
             conditional: false,
         };
         for (line, text) in data.lines().enumerate() {
-            self.line(text, source, &mut section)
+            self.line(text, source, &mut section, parse_only)
                 .map_err(|error| at(path, format_args!("line {}: {error}", line + 1)))?;
         }
         Ok(())
     }
 
-    fn line(&mut self, text: &str, source: Source<'_>, section: &mut Section) -> io::Result<()> {
+    fn line(
+        &mut self,
+        text: &str,
+        source: Source<'_>,
+        section: &mut Section,
+        parse_only: bool,
+    ) -> io::Result<()> {
         let Some((keyword, tail)) = directive(text) else {
             return Ok(());
         };
@@ -145,15 +161,29 @@ impl<'a> Reader<'a> {
         }
         let words = directive_values(&keyword, tail)?;
         match keyword.as_str() {
-            "host" => {
-                section.active = self.host(&words);
-                section.conditional = true;
-            }
-            "match" => *section = self.match_section(&words)?,
-            _ if section.active => self.setting(keyword, words, source, section.conditional)?,
-            _ => {}
+            "host" | "match" => *section = self.section(&keyword, &words, parse_only)?,
+            // Inactive includes can request a final pass, but supply no settings.
+            "include" => self.include(words, source, section.conditional, !section.active)?,
+            _ => self.setting(keyword, words, section.active)?,
         }
         Ok(())
+    }
+
+    fn section(
+        &mut self,
+        keyword: &str,
+        words: &[String],
+        parse_only: bool,
+    ) -> io::Result<Section> {
+        if keyword == "host" {
+            return Ok(Section {
+                active: !parse_only && self.host(words),
+                conditional: true,
+            });
+        }
+        let mut section = self.match_section(words)?;
+        section.active &= !parse_only;
+        Ok(section)
     }
 
     fn match_section(&mut self, words: &[String]) -> io::Result<Section> {
@@ -166,11 +196,11 @@ impl<'a> Reader<'a> {
         if final_match(words) {
             self.needs_final_pass = true;
             return Ok(Section {
-                active: self.final_pass || self.host.is_none(),
+                active: self.options.final_pass || self.original_host.is_none(),
                 conditional: true,
             });
         }
-        if self.host.is_none() {
+        if self.original_host.is_none() {
             return Ok(Section {
                 active: false,
                 conditional: true,
@@ -189,24 +219,15 @@ impl<'a> Reader<'a> {
     }
 
     fn routing(&mut self, keyword: &str, tail: &str, active: bool) -> io::Result<()> {
-        if !active || self.host.is_none() {
+        if !active || self.original_host.is_none() {
             return Ok(());
         }
         let result = self.options.route(keyword, tail);
         self.previewable(keyword, result)
     }
 
-    fn setting(
-        &mut self,
-        keyword: String,
-        words: Vec<String>,
-        source: Source<'_>,
-        conditional: bool,
-    ) -> io::Result<()> {
-        if keyword == "include" {
-            return self.include(words, source, conditional);
-        }
-        if self.host.is_none() {
+    fn setting(&mut self, keyword: String, words: Vec<String>, active: bool) -> io::Result<()> {
+        if !active || self.original_host.is_none() {
             return Ok(());
         }
         let result = self.options.apply(keyword.clone(), words);
@@ -224,10 +245,15 @@ impl<'a> Reader<'a> {
     }
 
     fn host(&mut self, patterns: &[String]) -> bool {
-        if let Some(host) = &self.host {
+        if let Some(alias) = &self.original_host {
+            let host = self
+                .options
+                .value("hostname")
+                .filter(|_| self.options.final_pass)
+                .unwrap_or(alias);
             let active = host_matches(patterns, host);
-            if active && patterns.contains(host) {
-                self.aliases.insert(host.clone());
+            if active && host == alias && patterns.contains(alias) {
+                self.aliases.insert(alias.clone());
             }
             return active;
         }
@@ -307,14 +333,30 @@ enum Routing {
 }
 
 #[derive(Default)]
-pub(super) struct Options(BTreeMap<String, Vec<String>>, Routing);
+pub(super) struct Options {
+    values: BTreeMap<String, Vec<String>>,
+    routing: Routing,
+    final_pass: bool,
+}
 
 impl Options {
     pub fn values(&self, key: &str) -> Option<&[String]> {
-        self.0.get(key).map(Vec::as_slice)
+        self.values.get(key).map(Vec::as_slice)
     }
     pub fn value(&self, key: &str) -> Option<&str> {
         self.values(key).map(|v| v[0].as_str())
+    }
+
+    pub fn hostname(&self, alias: &str) -> io::Result<String> {
+        let host = self.value("hostname").unwrap_or(alias);
+        if self.final_pass {
+            return Ok(host.into());
+        }
+        super::expand(host, |token| match token {
+            '%' => Some("%"),
+            'h' => Some(alias),
+            _ => None,
+        })
     }
 
     fn apply(&mut self, keyword: String, values: Vec<String>) -> io::Result<()> {
@@ -328,13 +370,13 @@ impl Options {
         }
         match keyword.as_str() {
             "identityfile" if values.len() == 1 => {
-                let files = self.0.entry(keyword).or_default();
+                let files = self.values.entry(keyword).or_default();
                 if !files.contains(&values[0]) {
                     files.extend(values);
                 }
             }
             "userknownhostsfile" | "globalknownhostsfile" => {
-                self.0.entry(keyword).or_insert(values);
+                self.values.entry(keyword).or_insert(values);
             }
             _ if values.len() == 1 => self.single(keyword, values)?,
             _ => return Err(unsupported(&keyword)),
@@ -343,29 +385,29 @@ impl Options {
     }
 
     pub(super) fn suppress_nested_routing(&mut self) {
-        self.1 = Routing::Suppressed;
+        self.routing = Routing::Suppressed;
     }
 
     fn route(&mut self, key: &str, raw: &str) -> io::Result<()> {
         let jump = key == "proxyjump";
-        if matches!(self.1, Routing::Claimed | Routing::Suppressed)
-            || jump && matches!(self.1, Routing::NoJump)
+        if matches!(self.routing, Routing::Claimed | Routing::Suppressed)
+            || jump && matches!(self.routing, Routing::NoJump)
         {
             return Ok(());
         }
         if raw.eq_ignore_ascii_case("none") {
-            self.1 = if jump {
+            self.routing = if jump {
                 Routing::NoJump
             } else {
                 Routing::Claimed
             };
             return Ok(());
         }
-        self.1 = Routing::Claimed;
+        self.routing = Routing::Claimed;
         if jump {
             let values = required_words(raw)?;
             if values.len() == 1 && !values[0].eq_ignore_ascii_case("none") {
-                self.0.insert(key.into(), values);
+                self.values.insert(key.into(), values);
                 return Ok(());
             }
         }
@@ -375,13 +417,13 @@ impl Options {
     }
 
     fn single(&mut self, key: String, mut values: Vec<String>) -> io::Result<()> {
-        if self.0.contains_key(&key) {
+        if self.values.contains_key(&key) {
             return Ok(());
         }
         if !normalize(&key, &mut values[0]) {
             return Err(unsupported(&key));
         }
-        self.0.insert(key, values);
+        self.values.insert(key, values);
         Ok(())
     }
 

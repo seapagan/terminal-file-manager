@@ -14,24 +14,33 @@ impl Reader<'_> {
         patterns: Vec<String>,
         source: Source<'_>,
         conditional: bool,
+        parse_only: bool,
     ) -> io::Result<()> {
+        if parse_only && self.original_host.is_none() {
+            return Ok(());
+        }
         self.conditional_depth += usize::from(conditional);
-        let result = self.include_files(patterns, source);
+        let result = self.include_files(patterns, source, parse_only);
         self.conditional_depth -= usize::from(conditional);
         result
     }
 
-    fn include_files(&mut self, patterns: Vec<String>, source: Source<'_>) -> io::Result<()> {
+    fn include_files(
+        &mut self,
+        patterns: Vec<String>,
+        source: Source<'_>,
+        parse_only: bool,
+    ) -> io::Result<()> {
         for pattern in patterns {
             let (path, speculative) = match self.include_path(&pattern, source) {
-                Err(_) if self.host.is_none() && self.conditional_depth != 0 => continue,
+                Err(_) if self.original_host.is_none() && self.conditional_depth != 0 => continue,
                 result => result?,
             };
             let paths = expand_glob(&path, speculative)?;
             self.conditional_depth += usize::from(speculative);
             let result = paths
                 .iter()
-                .try_for_each(|file| self.include_file(file, source, speculative));
+                .try_for_each(|file| self.include_file(file, source, speculative, parse_only));
             self.conditional_depth -= usize::from(speculative);
             result?;
         }
@@ -43,8 +52,9 @@ impl Reader<'_> {
         path: &Path,
         source: Source<'_>,
         speculative: bool,
+        parse_only: bool,
     ) -> io::Result<()> {
-        match self.file(path, source) {
+        match self.file(path, source, parse_only) {
             // A failed candidate is local to this probe. Exhausting the shared
             // file budget stops discovery even when the failure is nested.
             Err(error) if speculative && self.count <= MAX_CONFIG_FILES => {
@@ -78,13 +88,13 @@ impl Reader<'_> {
 
     fn expand_include(&self, pattern: &str) -> io::Result<(String, bool)> {
         let hostname = self
-            .host
+            .original_host
             .as_deref()
-            .map(|alias| self.include_hostname(alias))
+            .map(|alias| self.options.hostname(alias))
             .transpose()?;
         let mut speculative = false;
         let value = super::super::expand(pattern, |token| {
-            if self.host.is_none() && matches!(token, 'h' | 'n' | 'k' | 'p' | 'r') {
+            if self.original_host.is_none() && matches!(token, 'h' | 'n' | 'k' | 'p' | 'r') {
                 // Values selected by conditional settings are only known when
                 // resolving a host. Collect candidates and resolve each by name.
                 speculative = true;
@@ -99,17 +109,6 @@ impl Reader<'_> {
         })
         .map_err(|_| invalid("Unsupported SSH Include path expansion"))?;
         Ok((value, speculative))
-    }
-
-    pub(super) fn include_hostname(&self, alias: &str) -> io::Result<String> {
-        super::super::expand(
-            self.options.value("hostname").unwrap_or(alias),
-            |token| match token {
-                '%' => Some("%"),
-                'h' => Some(alias),
-                _ => None,
-            },
-        )
     }
 
     fn include_token<'a>(&'a self, token: char, hostname: Option<&'a str>) -> Option<&'a str> {
@@ -131,7 +130,7 @@ impl Reader<'_> {
                 .or(options.value("user"))
                 .or(Some(self.local_user)),
             'h' => hostname,
-            'n' => self.host.as_deref(),
+            'n' => self.original_host.as_deref(),
             'k' => options.value("hostkeyalias").or(hostname),
             _ => None,
         }

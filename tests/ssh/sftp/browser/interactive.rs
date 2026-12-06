@@ -1,6 +1,10 @@
 use super::*;
 use crate::proxy::{Browser, Proxy, Route};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "interactive/agent.rs"]
+pub(crate) mod agent;
+
 const FIRST: (&str, &str) = (
     "Secret code",
     "\x1b[200~office\x1b[201~\t\x1b[200~secret?123\x1b[201~\r",
@@ -192,93 +196,6 @@ pub(crate) async fn automatic_prefers_agent_over_encrypted_key() {
         SECOND,
         ("SSH read-only", "q"),
     ]);
-    peer.server_finished().await.unwrap();
-}
-
-#[cfg(unix)]
-pub(crate) async fn continues_after_refused_agent_signature(
-    refused: &russh::keys::PrivateKey,
-    accepted: &russh::keys::PrivateKey,
-) {
-    let (seen, mut offers) = mpsc::unbounded_channel();
-    let (events, _events) = mpsc::unbounded_channel();
-    let peer = Peer::start_with(Subsystem {
-        key_offers: Some(seen),
-        events: Some(events),
-        ..Default::default()
-    })
-    .await;
-    let home = super::pooling::listing_home(&peer);
-    let ssh = home.root.path().join(".ssh");
-    refused
-        .public_key()
-        .write_openssh_file(ssh.join("first.pub"))
-        .unwrap();
-    accepted
-        .public_key()
-        .write_openssh_file(ssh.join("second.pub"))
-        .unwrap();
-    fs::write(ssh.join("config"), format!(
-        "Host lab\nHostName 127.0.0.1\nPort {}\nUser {USER}\nIdentitiesOnly yes\nIdentityFile ~/.ssh/first.pub\nIdentityFile ~/.ssh/second.pub\n", peer.port,
-    )).unwrap();
-    home.run(&[
-        ("local-marker", "\x1bs"),
-        ("Authentication", "lab\t\x1b[C\x1b[C\x1b[C\r"),
-        ("SSH read-only", "q"),
-    ]);
-    assert_eq!(
-        offers.try_recv().unwrap().key_data(),
-        refused.public_key().key_data()
-    );
-    assert_eq!(
-        offers.try_recv().unwrap().key_data(),
-        accepted.public_key().key_data()
-    );
-    assert!(offers.try_recv().is_err());
-    peer.server_finished().await.unwrap();
-}
-
-#[cfg(unix)]
-pub(crate) async fn explicit_agent_does_not_offer_a_disk_identity() {
-    let (sender, mut offers) = mpsc::unbounded_channel();
-    let (events, _events) = mpsc::unbounded_channel();
-    let peer = Peer::start_with_keys(
-        [Subsystem {
-            key_offers: Some(sender),
-            events: Some(events),
-            ..Default::default()
-        }],
-        russh::Preferred::DEFAULT,
-        None,
-        crate::PeerKeys {
-            host: 1,
-            clients: vec![2, 4],
-            forward: None,
-        },
-    )
-    .await;
-    let home = super::pooling::listing_home(&peer);
-    let ssh = home.root.path().join(".ssh");
-    fixture_key(4)
-        .write_openssh_file(ssh.join("configured"), LineEnding::LF)
-        .unwrap();
-    fs::write(
-        ssh.join("config"),
-        format!(
-            "Host lab\nHostName 127.0.0.1\nPort {}\nUser {USER}\nIdentityFile ~/.ssh/configured\n",
-            peer.port,
-        ),
-    )
-    .unwrap();
-    home.run(&[
-        ("local-marker", "\x1bs"),
-        ("Authentication", "lab\t\x1b[C\x1b[C\x1b[C\r"),
-        ("SSH read-only", "q"),
-    ]);
-    let offered: Vec<_> = std::iter::from_fn(|| offers.try_recv().ok()).collect();
-    let offered: Vec<_> = offered.iter().map(|key| key.key_data()).collect();
-    assert!(offered.contains(&fixture_key(2).public_key().key_data()));
-    assert!(!offered.contains(&fixture_key(4).public_key().key_data()));
     peer.server_finished().await.unwrap();
 }
 

@@ -30,6 +30,28 @@ pub(crate) fn denied_key_policy(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn final_pass_strict_trust_refuses_an_unknown_host_before_authentication() {
+    let (send, mut offers) = mpsc::unbounded_channel();
+    let peer = Peer::start_with(Subsystem {
+        key_offers: Some(send),
+        ..Default::default()
+    })
+    .await;
+    denied_key_policy(
+        peer.port,
+        "Host 127.0.0.1\n StrictHostKeyChecking yes\n Match final all",
+        "",
+        "StrictHostKeyChecking requires a known SSH host key",
+        None,
+    );
+    let _ = peer.server_finished().await;
+    assert!(matches!(
+        offers.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_key_policy_rejects_an_explicit_key_before_an_offer() {
     let (send, mut offers) = mpsc::unbounded_channel();
     let peer = Peer::start_with(Subsystem {

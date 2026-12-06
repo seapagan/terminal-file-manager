@@ -465,8 +465,12 @@ mod agent {
         agent.add_identity(&fixture_key(3), &[]).await.unwrap();
         assert_agent_error("rejected").await;
         agent.add_identity(&fixture_key(2), &[]).await.unwrap();
+        use super::sftp::browser::interactive::agent::{
+            continues_after_a_refused_agent_signature,
+            explicit_agent_does_not_offer_a_disk_identity,
+        };
         continues_after_a_refused_agent_signature(&mut agent).await;
-        super::sftp::browser::interactive::explicit_agent_does_not_offer_a_disk_identity().await;
+        explicit_agent_does_not_offer_a_disk_identity().await;
         super::sftp::browser::hosts::restricted_agent_uses_only_the_configured_public_key().await;
         super::sftp::browser::pooling::shares_an_agent_login().await;
         super::sftp::browser::interactive::agent_completes_mfa().await;
@@ -487,40 +491,6 @@ mod agent {
         let error = peer.connect(Credentials::Agent).await.err().unwrap();
         assert!(error.to_string().contains(expected), "{error}");
         let _ = peer.server_finished().await;
-    }
-
-    async fn continues_after_a_refused_agent_signature(
-        agent: &mut AgentClient<tokio::net::UnixStream>,
-    ) {
-        use russh::keys::agent::Constraint;
-
-        let refused = fixture_key(3);
-        let accepted = fixture_key(2);
-        agent.remove_identity(refused.public_key()).await.unwrap();
-        agent.remove_identity(accepted.public_key()).await.unwrap();
-        agent
-            .add_identity(&refused, &[Constraint::Confirm])
-            .await
-            .unwrap();
-        agent.add_identity(&accepted, &[]).await.unwrap();
-        assert!(matches!(
-            agent
-                .sign_request(
-                    &refused.public_key().clone().into(),
-                    None,
-                    b"fixture probe".to_vec()
-                )
-                .await,
-            Err(russh::keys::Error::AgentFailure)
-        ));
-        super::sftp::browser::interactive::continues_after_refused_agent_signature(
-            &refused, &accepted,
-        )
-        .await;
-        agent.remove_identity(refused.public_key()).await.unwrap();
-        agent.remove_identity(accepted.public_key()).await.unwrap();
-        agent.add_identity(&refused, &[]).await.unwrap();
-        agent.add_identity(&accepted, &[]).await.unwrap();
     }
 
     async fn open_fixture_agent(

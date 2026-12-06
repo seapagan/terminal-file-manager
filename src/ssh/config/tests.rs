@@ -2,6 +2,7 @@ use super::*;
 
 mod compatibility;
 mod discovery;
+mod final_pass;
 mod route_compatibility;
 mod security;
 #[cfg(windows)]
