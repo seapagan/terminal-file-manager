@@ -12,6 +12,7 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
     let changed = collect_retired(controller, pool) | recovery::collect(controller, pool);
     let Some(dialog) = &mut controller.app.ssh_dialog else {
         pool.cancel_ssh();
+        pool.cancel_ssh_scans();
         return changed;
     };
     if !dialog.connecting {
@@ -26,6 +27,7 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool) -> bool {
             | updated;
     }
     if let Some(request) = controller.ssh_request.take() {
+        pool.cancel_ssh_scans();
         pool.connect_ssh(request, dialog.reconnect.then_some(dialog.pane));
     }
     if let Some(offer) = pool.ssh_offer() {

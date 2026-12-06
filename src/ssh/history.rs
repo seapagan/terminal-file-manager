@@ -102,11 +102,8 @@ impl History {
     }
 
     pub(crate) fn load(path: &Path) -> io::Result<Self> {
-        crate::settings::regular_or_missing(path)?;
-        let file = match fs::File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(error),
+        let Some(file) = super::files::read_without_links(path)? else {
+            return Ok(Self::default());
         };
         let mut text = String::new();
         file.take(MAX_BYTES + 1).read_to_string(&mut text)?;
@@ -131,13 +128,7 @@ impl History {
             .parent()
             .ok_or_else(|| io::Error::other("history has no directory"))?;
         fs::create_dir_all(parent)?;
-        crate::settings::regular_or_missing(&lock_path)?;
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)?;
+        let lock = super::files::lock_file(&lock_path)?;
         with_lock(lock, || {
             let mut history = Self::load(path)?;
             history.apply(change)?;

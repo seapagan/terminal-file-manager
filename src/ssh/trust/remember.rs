@@ -58,12 +58,7 @@ impl Files {
             create.mode(0o700);
         }
         create.create(directory)?;
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(directory.join("tfm-known-hosts.lock"))?;
+        let lock = super::files::lock_file(&directory.join("tfm-known-hosts.lock"))?;
         // Avoid indefinitely blocking a connection behind another writer.
         if lock.try_lock().is_err() {
             return Err(io::Error::other("Could not lock known_hosts for writing"));
@@ -179,19 +174,20 @@ fn append(path: &Path, line: &[u8], expected_len: Option<u64>) -> io::Result<()>
             file.write_all(line)?;
             file.sync_data()
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if expected_len.is_some() {
-                return Err(changed_target());
-            }
-            let mut file =
-                tempfile::NamedTempFile::new_in(path.parent().expect("user SSH directory"))?;
-            file.write_all(line)?;
-            file.as_file().sync_data()?;
-            file.persist_noclobber(path)?;
-            Ok(())
+        Err(error) if error.kind() == io::ErrorKind::NotFound && expected_len.is_none() => {
+            create(path, line)
         }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(changed_target()),
         Err(error) => Err(error),
     }
+}
+
+fn create(path: &Path, line: &[u8]) -> io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().expect("user SSH directory"))?;
+    file.write_all(line)?;
+    file.as_file().sync_data()?;
+    file.persist_noclobber(path)?;
+    Ok(())
 }
 
 fn changed_target() -> io::Error {
@@ -218,5 +214,28 @@ fn single_file_len(file: &fs::File) -> io::Result<u64> {
         Err(io::Error::other(
             "User known_hosts must be a regular file without links",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verifies_the_size_seen_under_the_lock_before_appending() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("known_hosts");
+        fs::write(&path, b"new data").unwrap();
+        for size in [Some(1), None] {
+            let error = append(&path, b"addition", size).unwrap_err();
+            assert!(
+                error.to_string().contains("changed during verification"),
+                "{error}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), b"new data");
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(append(&path, b"addition", Some(8)).is_err());
+        assert!(!path.exists());
     }
 }

@@ -52,3 +52,38 @@ fn rejects_fifo_and_dangling_symlink() {
     assert!(regular(&missing).unwrap().is_none());
     assert_eq!(regular(&link).unwrap_err().kind(), io::ErrorKind::NotFound);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_replacement_after_metadata_is_rejected_by_the_opened_handle() {
+    use nix::{sys::stat::Mode, unistd::mkfifo};
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("identity");
+    fs::write(&path, "old file").unwrap();
+    check_regular(&fs::metadata(&path).unwrap()).unwrap();
+    fs::remove_file(&path).unwrap();
+    mkfifo(&path, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+
+    let (complete, opened) = mpsc::channel();
+    std::thread::spawn(move || {
+        complete.send(open_regular(&path)).unwrap();
+    });
+    let result = opened.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+}
+
+#[cfg(unix)]
+#[test]
+fn lock_files_never_open_a_symbolic_link() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let lock = temp.path().join("lock");
+    let target = temp.path().join("target");
+    fs::write(&target, b"untouched").unwrap();
+    symlink(&target, &lock).unwrap();
+    assert!(lock_file(&lock).is_err());
+    assert!(read_without_links(&lock).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"untouched");
+}

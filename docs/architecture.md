@@ -269,6 +269,10 @@ That fits over 100,000 typical Ed25519 entries. Identity files have a 256 KiB
 limit per file. TFM reads only regular files and stops waiting for these
 reads after 30 seconds. If a filesystem call stalls, it holds one of four
 file-worker slots until the operating system returns it.
+OpenSSH resolution, alias discovery and duplication, and private-key discovery
+share that worker and deadline. A worker reads files synchronously within its
+own slot. It releases the slot before authentication or other SSH work can
+request another one.
 
 Automatic authentication respects `PreferredAuthentications` and
 `KbdInteractiveAuthentication` and tries eligible agent identities before

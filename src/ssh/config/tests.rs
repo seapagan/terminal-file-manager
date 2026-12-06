@@ -461,3 +461,26 @@ fn discovery_rechecks_aliases_from_token_expanded_includes() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn config_resolution_discovery_and_duplication_refuse_a_link_to_a_fifo() {
+    use nix::{sys::stat::Mode, unistd::mkfifo};
+    use std::os::unix::fs::symlink;
+
+    let (root, config) = fixture("Host service\n Include unsafe.conf\n");
+    let fifo = root.path().join("pipe");
+    mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+    symlink(fifo, root.path().join(".ssh/unsafe.conf")).unwrap();
+    for error in [
+        config.resolve_route("service", &Auth::Automatic).err(),
+        config.aliases().err(),
+        config.duplicate("service").err(),
+    ] {
+        let error = error.unwrap().to_string();
+        assert!(
+            error.contains("unsafe.conf") && error.contains("regular file"),
+            "{error}"
+        );
+    }
+}

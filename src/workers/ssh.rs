@@ -1,5 +1,6 @@
 //! Connect and fetch the first directory on the existing worker runtime.
 mod connection;
+mod files;
 mod login;
 mod recovery;
 mod reuse;
@@ -12,7 +13,7 @@ use crate::ssh::{
     DISCONNECT_TIMEOUT, Session, config,
     dialog::{Auth, Connect, Exchange, Offer, Target},
     endpoint::Endpoint,
-    key_picker, trust,
+    file_work, key_picker, trust,
 };
 pub(crate) use connection::Connection;
 pub(super) use connection::{Retire, Retirements};
@@ -81,73 +82,6 @@ impl Pool {
 
     pub(crate) fn ssh_offer(&mut self) -> Option<Offer> {
         self.ssh_attempt.as_mut()?.offers.try_recv().ok()
-    }
-
-    pub(crate) fn duplicate_ssh_host(&mut self, alias: String) {
-        let runtime = self.runtime.as_ref().expect("live runtime");
-        self.ssh_duplicate = Some(runtime.spawn_blocking(move || {
-            config::Config::local(&key_picker::home()?)?.duplicate(&alias)
-        }));
-    }
-
-    pub(crate) fn ssh_duplicate(&mut self) -> Option<io::Result<config::Draft>> {
-        if !self.ssh_duplicate.as_ref()?.is_finished() {
-            return None;
-        }
-        let done = self.ssh_duplicate.take().expect("finished OpenSSH copy");
-        Some(
-            self.runtime
-                .as_ref()
-                .expect("live runtime")
-                .block_on(done)
-                .map_err(io::Error::other)
-                .and_then(|result| result),
-        )
-    }
-
-    pub(crate) fn scan_ssh_hosts(&mut self) {
-        let runtime = self.runtime.as_ref().expect("live runtime");
-        self.ssh_hosts =
-            Some(runtime.spawn_blocking(|| config::Config::local(&key_picker::home()?)?.aliases()));
-    }
-
-    pub(crate) fn ssh_hosts(&mut self) -> Option<io::Result<Vec<String>>> {
-        if !self.ssh_hosts.as_ref()?.is_finished() {
-            return None;
-        }
-        let finished = self.ssh_hosts.take().expect("finished host scan");
-        Some(
-            self.runtime
-                .as_ref()
-                .expect("live runtime")
-                .block_on(finished)
-                .map_err(io::Error::other)
-                .and_then(|result| result),
-        )
-    }
-
-    pub(crate) fn scan_ssh_keys(&mut self) {
-        self.ssh_keys = Some(
-            self.runtime
-                .as_ref()
-                .expect("live runtime")
-                .spawn_blocking(|| key_picker::scan(&key_picker::home()?.join(".ssh"))),
-        );
-    }
-
-    pub(crate) fn ssh_keys(&mut self) -> Option<io::Result<Vec<PathBuf>>> {
-        if !self.ssh_keys.as_ref()?.is_finished() {
-            return None;
-        }
-        let done = self.ssh_keys.take().expect("finished key scan");
-        Some(
-            self.runtime
-                .as_ref()
-                .expect("live runtime")
-                .block_on(done)
-                .map_err(io::Error::other)
-                .and_then(|result| result),
-        )
     }
 
     pub(crate) fn cancel_ssh(&mut self) {
@@ -264,6 +198,7 @@ impl Pool {
 
     pub(crate) fn shutdown_ssh(&mut self) -> io::Result<()> {
         self.cancel_ssh();
+        self.cancel_ssh_scans();
         self.ssh_recoveries.clear();
         for pane in 0..self.sftp.len() {
             self.release_ssh(pane);
@@ -379,9 +314,8 @@ async fn authenticate(
     candidates: Candidates,
     retirement: Retire,
 ) -> Result<(Arc<Connection>, Endpoint), String> {
-    let (host, home, auth) = tokio::task::spawn_blocking(move || resolve(request))
+    let (host, home, auth) = file_work(move || resolve(request))
         .await
-        .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     let endpoint = host.destination.endpoint.clone();
     if let Some(session) = reuse::find(candidates, &host, &home, &auth).await {

@@ -1,6 +1,6 @@
 //! Search local SSH identities without loading or decrypting private keys.
 use std::{
-    fs::{self, File},
+    fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -32,7 +32,7 @@ pub(crate) fn scan(directory: &Path) -> io::Result<Vec<PathBuf>> {
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-        if regular_target(&entry, &path)? && has_key_header(&path) {
+        if has_key_header(&path) {
             keys.push(path);
         }
     }
@@ -40,19 +40,12 @@ pub(crate) fn scan(directory: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(keys)
 }
 
-fn regular_target(entry: &fs::DirEntry, path: &Path) -> io::Result<bool> {
-    let kind = entry.file_type()?;
-    if kind.is_symlink() {
-        return Ok(fs::metadata(path).is_ok_and(|target| target.is_file()));
-    }
-    Ok(kind.is_file())
-}
-
 fn has_key_header(path: &Path) -> bool {
-    let mut header = [0_u8; 37];
-    File::open(path)
-        .and_then(|mut file| file.read_exact(&mut header))
-        .is_ok()
+    let Ok(Some(mut file)) = super::files::regular(path) else {
+        return false;
+    };
+    let mut header = russh::CryptoVec::new_zeroed(37);
+    file.read_exact(&mut header).is_ok()
         && [
             b"-----BEGIN OPENSSH PRIVATE KEY-----".as_slice(),
             b"-----BEGIN RSA PRIVATE KEY-----",
@@ -92,6 +85,11 @@ mod tests {
         symlink(non_key, ssh.join("text")).unwrap();
         symlink(root.path().join("missing"), ssh.join("broken")).unwrap();
         symlink(root.path(), ssh.join("directory")).unwrap();
+        nix::unistd::mkfifo(
+            &ssh.join("pipe"),
+            nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+        )
+        .unwrap();
 
         assert_eq!(scan(&ssh).unwrap(), vec![link]);
     }

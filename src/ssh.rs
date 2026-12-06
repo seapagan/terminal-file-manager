@@ -8,6 +8,7 @@ pub(crate) mod dialog;
 pub(crate) mod endpoint;
 mod factor;
 mod files;
+pub(crate) use files::blocking as file_work;
 mod handshake;
 pub(crate) mod history;
 mod identity;

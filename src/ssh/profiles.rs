@@ -47,9 +47,10 @@ struct Definitions {
 }
 
 pub(crate) fn load(path: &Path) -> io::Result<Vec<Profile>> {
-    let Some(text) = crate::settings::config_text(path)? else {
+    let Some(file) = super::files::regular(path)? else {
         return Ok(Vec::new());
     };
+    let text = super::files::text(file, 1_048_576, "SSH hosts file exceeds 1 MiB")?;
     // TOML diagnostics can echo rejected fields, including accidentally pasted secrets.
     let mut definitions: Definitions = toml::from_str(&text).map_err(|_| {
         io::Error::other("Invalid ssh-hosts.toml. Use supported connection fields only")
@@ -85,13 +86,7 @@ pub(crate) fn change(path: &Path, change: Change) -> io::Result<Vec<Profile>> {
         .parent()
         .ok_or_else(|| io::Error::other("SSH hosts file has no directory"))?;
     std::fs::create_dir_all(parent)?;
-    crate::settings::regular_or_missing(&lock_path)?;
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_path)?;
+    let lock = super::files::lock_file(&lock_path)?;
     lock.try_lock().map_err(io::Error::other)?;
     let result = write_locked(path, change);
     let unlocked = lock.unlock();

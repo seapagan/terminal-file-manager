@@ -13,7 +13,7 @@ const MAX_FILE_WORKERS: usize = 4;
 static FILE_WORKERS: Semaphore = Semaphore::const_new(MAX_FILE_WORKERS);
 const KEY_BYTES: usize = 256 * 1024;
 
-pub(super) async fn blocking<T, E>(
+pub(crate) async fn blocking<T, E>(
     work: impl FnOnce() -> Result<T, E> + Send + 'static,
 ) -> Result<T, E>
 where
@@ -53,6 +53,10 @@ pub(super) fn regular(path: &Path) -> io::Result<Option<File>> {
         Err(error) if genuinely_missing(path, &error) => return Ok(None),
         Err(error) => return Err(error),
     }
+    open_regular(path).map(Some)
+}
+
+fn open_regular(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -63,7 +67,46 @@ pub(super) fn regular(path: &Path) -> io::Result<Option<File>> {
     }
     let file = options.open(path)?;
     check_regular(&file.metadata()?)?;
-    Ok(Some(file))
+    Ok(file)
+}
+
+pub(super) fn read_without_links(path: &Path) -> io::Result<Option<File>> {
+    match open_without_links(OpenOptions::new().read(true), path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
+    }
+}
+
+pub(super) fn lock_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    open_without_links(&mut options, path)
+}
+
+fn open_without_links(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    crate::settings::regular_or_missing(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOCTTY | nix::libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    check_regular(&metadata)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::other("SSH file must not be a reparse point"));
+        }
+    }
+    Ok(file)
 }
 
 fn genuinely_missing(path: &Path, error: &io::Error) -> bool {
