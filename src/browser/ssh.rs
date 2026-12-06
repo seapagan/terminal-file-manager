@@ -1,9 +1,11 @@
 use super::{Controller, Pool};
 mod recovery;
+#[cfg(test)]
+mod tests;
 use crate::{
     notifications::Severity,
     ssh::{
-        dialog::{EditSource, Search, hosts},
+        dialog::{EditSource, Field, Search, hosts},
         key_picker::Picker,
     },
 };
@@ -211,15 +213,22 @@ fn complete(
             controller.app.status = "Connected over SSH".into();
         }
         Err(error) => {
-            let dialog = controller.app.ssh_dialog.as_mut().expect("SSH dialogue");
-            dialog.connecting = false;
-            dialog.trust = None;
-            dialog.confirm = None;
-            dialog.round = None;
+            reset_failed_prompt(controller.app.ssh_dialog.as_mut().expect("SSH dialogue"));
             controller
                 .app
                 .notify(Severity::Error, crate::ui::clean(&error));
         }
     }
     true
+}
+
+fn reset_failed_prompt(dialog: &mut crate::ssh::dialog::Dialog) {
+    dialog.connecting = false;
+    dialog.trust = None;
+    dialog.confirm = None;
+    dialog.round = None;
+    dialog.input_stage = Default::default();
+    if matches!(dialog.focus, Field::Answer(_)) {
+        dialog.focus = dialog.fields().first().copied().unwrap_or(Field::Button(0));
+    }
 }
