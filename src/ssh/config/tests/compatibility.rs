@@ -1,6 +1,110 @@
 use super::*;
 
 #[test]
+fn open_ssh_hashes_in_identity_values_and_comments() {
+    for (value, file) in [
+        ("key#raw # comment with an unclosed \"", "key#raw"),
+        ("\"#quoted\"", "#quoted"),
+        ("'#single-quoted'", "#single-quoted"),
+        (r"\#escaped", r"\#escaped"),
+        (r"key\#escaped", r"key\#escaped"),
+        ("\"key\\#quoted-escape\"", r"key\#quoted-escape"),
+        (r"key\ with\ spaces#raw", "key with spaces#raw"),
+        (
+            "\"key\\ with\\ spaces#quoted\"",
+            r"key\ with\ spaces#quoted",
+        ),
+        ("\"\"#after-empty-quote", "#after-empty-quote"),
+    ] {
+        let (root, config) = fixture(&format!("Host lab\nIdentityFile {value}\n"));
+        let direct = config
+            .resolve_route("lab", &Auth::Agent)
+            .unwrap_or_else(|error| panic!("{value}: {error}"))
+            .destination;
+        assert_eq!(
+            direct.identities.as_deref().unwrap(),
+            [root.path().join(file)],
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn open_ssh_hashes_in_include_paths() {
+    let (root, config) = fixture("Include keys/raw#tag \"#quoted\" # comment\nHost lab\n");
+    let base = root.path().join(".ssh");
+    fs::create_dir(base.join("keys")).unwrap();
+    for (path, setting) in [
+        ("keys/raw", "User truncated\n"),
+        ("keys/raw#tag", "User included\n"),
+        ("#quoted", "Port 2222\n"),
+    ] {
+        write_config(base.join(path), setting).unwrap();
+    }
+    let direct = config
+        .resolve_route("lab", &Auth::Agent)
+        .unwrap()
+        .destination;
+    assert_eq!(direct.endpoint.to_string(), "included@lab:2222");
+}
+
+#[cfg(unix)]
+#[test]
+fn open_ssh_escaped_hashes_in_include_paths() {
+    for (value, user) in [
+        (r"raw\#tag", "literal"),
+        ("\"raw\\#tag\"", "literal"),
+        (r"raw\\\#tag", "backslash"),
+        (r"raw\\\\#tag", "backslash"),
+        (r".raw\#tag*", "hidden"),
+    ] {
+        let (root, config) = fixture(&format!("Include {value} # comment\nHost lab\n"));
+        let base = root.path().join(".ssh");
+        for (file, user) in [
+            ("raw#tag", "literal"),
+            (r"raw\#tag", "backslash"),
+            (".raw#tag.conf", "hidden"),
+        ] {
+            write_config(base.join(file), format!("User {user}\n")).unwrap();
+        }
+        let direct = config
+            .resolve_route("lab", &Auth::Agent)
+            .unwrap()
+            .destination;
+        assert_eq!(direct.endpoint.user, user, "{value}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_include_keeps_native_separator_before_hash() {
+    let (root, config) = fixture("Include keys\\#tag\nHost lab\n");
+    let keys = root.path().join(".ssh/keys");
+    fs::create_dir(&keys).unwrap();
+    write_config(keys.join("#tag"), "User included\n").unwrap();
+    let direct = config
+        .resolve_route("lab", &Auth::Agent)
+        .unwrap()
+        .destination;
+    assert_eq!(direct.endpoint.user, "included");
+}
+
+#[test]
+fn open_ssh_hashes_do_not_hide_invalid_arguments() {
+    for (value, message) in [
+        ("Port 2222#suffix", "Invalid HostName, User or Port"),
+        ("IdentityFile key#suffix extra", "identityfile"),
+        ("IdentityFile key#suffix \"\"", "identityfile"),
+        ("IdentityFile # comment", "needs a value"),
+        ("IdentityFile \"\" # comment", "Empty SSH filename"),
+    ] {
+        let (_root, config) = fixture(&format!("Host lab\n{value}\n"));
+        let error = config.resolve_route("lab", &Auth::Agent).err().unwrap();
+        assert!(error.to_string().contains(message), "{value}: {error}");
+    }
+}
+
+#[test]
 fn keeps_open_ssh_alias_case_through_selection_and_jump_resolution() {
     let (root, config) = fixture(
         "Host LAB\n User Upper\n ProxyJump Jump\n IdentityFile ~/.ssh/%n\n\

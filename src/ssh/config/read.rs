@@ -482,9 +482,9 @@ fn words(input: &str) -> io::Result<Vec<String>> {
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            '#' if quote.is_none() => break,
+            '#' if word.is_none() => break,
             '"' | '\'' => quote_character(ch, &mut word, &mut quote),
-            '\\' if chars.peek().is_some_and(|&ch| escapable(ch)) => {
+            '\\' if chars.peek().is_some_and(|&ch| escapable(ch, quote)) => {
                 word.get_or_insert_with(String::new)
                     .push(chars.next().expect("escaped character was peeked"));
             }
@@ -500,11 +500,11 @@ fn words(input: &str) -> io::Result<Vec<String>> {
 }
 
 fn separates_word(ch: char, quote: Option<char>) -> bool {
-    ch.is_ascii_whitespace() && quote.is_none()
+    matches!(ch, ' ' | '\t') && quote.is_none()
 }
 
-fn escapable(ch: char) -> bool {
-    matches!(ch, '\\' | '"' | '\'' | '#') || ch.is_whitespace()
+fn escapable(ch: char, quote: Option<char>) -> bool {
+    matches!(ch, '\\' | '"' | '\'') || (ch == ' ' && quote.is_none())
 }
 
 fn quote_character(ch: char, word: &mut Option<String>, quote: &mut Option<char>) {

@@ -8,6 +8,30 @@ use std::{
 
 const HOST_TOKEN_GLOB: &str = "{*,.*}";
 
+#[cfg(unix)]
+fn unescape_include_hashes(pattern: String) -> String {
+    if !pattern.contains("\\#") {
+        return pattern;
+    }
+    // OpenSSH's Unix glob consumes escapes after the config lexer. Decode
+    // only the backslash runs before hashes, which are literal glob characters.
+    let mut decoded = String::with_capacity(pattern.len());
+    for part in pattern.split_inclusive('#') {
+        if let Some(prefix) = part.strip_suffix('#') {
+            let literal = prefix.trim_end_matches('\\');
+            decoded.push_str(literal);
+            decoded.extend(std::iter::repeat_n(
+                '\\',
+                (prefix.len() - literal.len()) / 2,
+            ));
+            decoded.push('#');
+        } else {
+            decoded.push_str(part);
+        }
+    }
+    decoded
+}
+
 impl Reader<'_> {
     pub(super) fn include(
         &mut self,
@@ -73,6 +97,8 @@ impl Reader<'_> {
             return Err(invalid("Unsupported SSH Include path expansion"));
         }
         let (value, speculative) = self.expand_include(pattern)?;
+        #[cfg(unix)]
+        let value = unescape_include_hashes(value);
         if value.starts_with('~')
             && (!value.starts_with("~/") || matches!(source, Source::System(_)))
         {
