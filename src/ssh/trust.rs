@@ -194,9 +194,7 @@ fn entry_for(line: &str, identity: &str) -> Result<Option<Entry>, String> {
     if hosts.starts_with('@') {
         hosts = words.next().ok_or("missing host pattern")?;
     }
-    let patterns: HostPatterns = hosts
-        .parse()
-        .map_err(|error| format!("invalid host pattern: {error}"))?;
+    let patterns = parse_patterns(hosts)?;
     if !matches(&patterns, identity) {
         return Ok(None);
     }
@@ -212,6 +210,18 @@ fn entry_for(line: &str, identity: &str) -> Result<Option<Entry>, String> {
         .parse()
         .map(Some)
         .map_err(|error| format!("invalid host key entry: {error}"))
+}
+
+fn parse_patterns(hosts: &str) -> Result<HostPatterns, String> {
+    let patterns = hosts
+        .parse()
+        .map_err(|error| format!("invalid host pattern: {error}"))?;
+    if hosts.starts_with('|')
+        && !matches!(&patterns, HostPatterns::HashedName { salt, .. } if salt.len() == 20)
+    {
+        return Err("invalid hashed host pattern".into());
+    }
+    Ok(patterns)
 }
 
 fn matches(patterns: &HostPatterns, identity: &str) -> bool {

@@ -2,7 +2,7 @@ use super::{Budget, Files, LIMIT_MESSAGE, Verdict, refusal};
 use russh::keys::PublicKey;
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -31,7 +31,7 @@ impl Files {
     fn remember_key(&self, identity: &str, key: &PublicKey, budget: Budget) -> io::Result<()> {
         let target = self.write_target()?;
         let line = format!(
-            "\n{} {}\n",
+            "{} {}\n",
             if self.hash {
                 hashed_name(identity)?
             } else {
@@ -39,10 +39,7 @@ impl Files {
             },
             key.to_openssh().map_err(io::Error::other)?
         );
-        if line.len() > budget.remaining {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, LIMIT_MESSAGE));
-        }
-        append(&target, line.as_bytes(), budget.first_bytes)
+        append(&target, line, budget)
     }
 
     fn lock_writer(&self) -> io::Result<fs::File> {
@@ -153,9 +150,9 @@ fn aliases(path: &Path, target: &Path, object: Option<(u64, u64)>) -> io::Result
     Ok(path == target || object.is_some() && object == other)
 }
 
-fn append(path: &Path, line: &[u8], expected_len: Option<u64>) -> io::Result<()> {
+fn append(path: &Path, line: String, budget: Budget) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
-    options.append(true);
+    options.read(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -167,19 +164,39 @@ fn append(path: &Path, line: &[u8], expected_len: Option<u64>) -> io::Result<()>
         options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
     match options.open(path) {
-        Ok(mut file) => {
-            if Some(single_file_len(&file)?) != expected_len {
-                return Err(changed_target());
-            }
-            file.write_all(line)?;
-            file.sync_data()
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound && expected_len.is_none() => {
-            create(path, line)
+        Ok(file) => append_opened(file, line, budget),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && budget.first_bytes.is_none() => {
+            check_size(&line, budget.remaining)?;
+            create(path, line.as_bytes())
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Err(changed_target()),
         Err(error) => Err(error),
     }
+}
+
+fn append_opened(mut file: fs::File, mut line: String, budget: Budget) -> io::Result<()> {
+    let len = single_file_len(&file)?;
+    if Some(len) != budget.first_bytes {
+        return Err(changed_target());
+    }
+    if len > 0 {
+        let mut last = [0];
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            line.insert(0, '\n');
+        }
+    }
+    check_size(&line, budget.remaining)?;
+    file.write_all(line.as_bytes())?;
+    file.sync_data()
+}
+
+fn check_size(line: &str, remaining: usize) -> io::Result<()> {
+    if line.len() > remaining {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, LIMIT_MESSAGE));
+    }
+    Ok(())
 }
 
 fn create(path: &Path, line: &[u8]) -> io::Result<()> {
@@ -227,7 +244,11 @@ mod tests {
         let path = temp.path().join("known_hosts");
         fs::write(&path, b"new data").unwrap();
         for size in [Some(1), None] {
-            let error = append(&path, b"addition", size).unwrap_err();
+            let budget = Budget {
+                first_bytes: size,
+                remaining: 1024,
+            };
+            let error = append(&path, "addition".into(), budget).unwrap_err();
             assert!(
                 error.to_string().contains("changed during verification"),
                 "{error}"
@@ -235,7 +256,11 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), b"new data");
         }
         fs::remove_file(&path).unwrap();
-        assert!(append(&path, b"addition", Some(8)).is_err());
+        let budget = Budget {
+            first_bytes: Some(8),
+            remaining: 1024,
+        };
+        assert!(append(&path, "addition".into(), budget).is_err());
         assert!(!path.exists());
     }
 }

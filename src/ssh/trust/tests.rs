@@ -93,6 +93,20 @@ fn remembers_only_after_consent_without_overwriting_or_replacing_existing_trust(
     assert!(!files.user.as_ref().unwrap().exists());
     files.confirm(host, &accepted, true).unwrap();
     assert_eq!(files.load(host).unwrap().verify(&accepted), Verdict::Known);
+    let path = files.user.as_ref().unwrap();
+    assert!(fs::read_to_string(path).unwrap().starts_with(host));
+    files
+        .confirm("another.example.com", &accepted, true)
+        .unwrap();
+    let contents = fs::read_to_string(path).unwrap();
+    assert_eq!(contents.lines().count(), 2);
+    assert!(
+        contents
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("another.example.com ")
+    );
     assert!(files.confirm(host, &key(2), true).is_err());
     assert_eq!(files.load(host).unwrap().verify(&accepted), Verdict::Known);
     assert!(!files.paths[1].exists());
@@ -158,4 +172,31 @@ fn malformed_matching_key_is_reported_and_never_treated_as_unknown() {
         fs::read_to_string(files.user.as_ref().unwrap()).unwrap(),
         contents
     );
+}
+
+#[test]
+fn irrelevant_malformed_records_do_not_mask_matching_revocation() {
+    let root = tempfile::tempdir().unwrap();
+    let files = owned_files(root.path());
+    let path = files.user.as_ref().unwrap();
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    let trusted = key(1);
+    let encoded = trusted.to_openssh().unwrap();
+    let valid = format!(
+        "@unexpected unrelated.example bad\ntest.example {encoded}\n@revoked test.example {encoded}\n"
+    );
+    fs::write(path, &valid).unwrap();
+    assert_eq!(
+        files.load("test.example").unwrap().verify(&trusted),
+        Verdict::Revoked
+    );
+    for malformed in [
+        "@unexpected test.example bad",
+        "@revoked |1|broken bad",
+        "@revoked |2|unsupported-format bad",
+        "@revoked",
+    ] {
+        fs::write(path, format!("{valid}{malformed}\n")).unwrap();
+        assert!(files.load("test.example").is_err(), "{malformed}");
+    }
 }
