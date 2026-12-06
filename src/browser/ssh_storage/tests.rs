@@ -88,6 +88,57 @@ fn a_stalled_write_allows_escape_and_its_result_does_not_replace_the_new_dialogu
     assert_eq!(replacement.endpoint, "replacement@example.org");
 }
 
+#[test]
+fn a_full_storage_queue_reports_the_unscheduled_edit_and_keeps_the_form_open() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (mut worker, started, release) = stalled_worker(&runtime);
+    assert!(worker.submit(Command::Load).is_ok());
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let admitted = (0..64)
+        .take_while(|_| worker.submit(Command::Load).is_ok())
+        .count();
+    assert!(
+        (1..64).contains(&admitted),
+        "storage admission must be bounded"
+    );
+
+    let mut pool = Pool::new(IgnoreContext::isolated()).unwrap();
+    pool.ssh_storage = Some(worker);
+    let mut controller = Controller::new(
+        App::new(".".into()),
+        Bindings::new(&Default::default()).unwrap(),
+        Default::default(),
+    );
+    let receipt = Arc::new(());
+    let mut dialog = Dialog::default();
+    dialog.endpoint = "edit@example.org".into();
+    dialog.save_pending = Some(receipt.clone());
+    controller.app.ssh_dialog = Some(dialog);
+    controller.ssh_profile_change = Some(Command::Edit(
+        Box::new(crate::ssh::dialog::HostChange::History(
+            crate::ssh::history::Change::Use(Recent::Manual(
+                Endpoint::parse("edit@example.org").unwrap(),
+            )),
+        )),
+        receipt,
+    ));
+    assert!(collect(&mut controller, &mut pool));
+    let dialog = controller.app.ssh_dialog.as_ref().unwrap();
+    assert!(dialog.save_pending.is_none());
+    assert!(dialog.hosts.is_none());
+    assert_eq!(dialog.endpoint, "edit@example.org");
+    assert!(controller.app.ssh_history.entries().is_empty());
+    assert_eq!(controller.app.notifications.history.len(), 1);
+    assert!(
+        controller.app.notifications.history[0]
+            .text
+            .contains("This change was not started")
+    );
+    assert!(!collect(&mut controller, &mut pool));
+    pool.finish_ssh_storage().unwrap();
+    release.send(()).unwrap();
+}
+
 fn stalled_worker(
     runtime: &tokio::runtime::Runtime,
 ) -> (Worker, mpsc::Receiver<()>, mpsc::Sender<()>) {
