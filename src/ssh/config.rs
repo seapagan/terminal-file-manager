@@ -108,6 +108,7 @@ fn transport(preferred: &russh::Preferred) -> impl Eq + use<'_> {
 
 pub(crate) struct Config {
     home: PathBuf,
+    cwd: PathBuf,
     system: Option<PathBuf>,
     vendor: Option<PathBuf>,
     local_user: String,
@@ -129,6 +130,7 @@ impl Config {
         let local_user = std::env::var("USERNAME").map_err(io::Error::other)?;
         Ok(Self {
             home: home.into(),
+            cwd: std::env::current_dir()?,
             system: trust::system_directory(),
             vendor: cfg!(target_os = "linux").then(|| PathBuf::from("/usr/etc/ssh")),
             local_user,
@@ -248,7 +250,7 @@ impl Config {
         opts: read::Options,
     ) -> io::Result<Direct> {
         let trust_name = trust_name(&endpoint, opts.value("hostkeyalias"))?;
-        let paths = |key, defaults| self.paths(key, &opts, defaults, alias, &endpoint, &trust_name);
+        let paths = |key, defaults| self.paths(key, &opts, defaults, alias, &endpoint);
         let (user, global) = trust::file_defaults(&self.home, self.system.as_deref());
         let files = trust::Files::new(
             paths("userknownhostsfile", user)?,
@@ -281,7 +283,6 @@ impl Config {
         defaults: Vec<PathBuf>,
         alias: &str,
         endpoint: &Endpoint,
-        trust: &str,
     ) -> io::Result<Vec<PathBuf>> {
         let Some(values) = options.values(key) else {
             return Ok(defaults);
@@ -298,13 +299,18 @@ impl Config {
         values
             .iter()
             .map(|path| {
-                let path = self.expand_path(path, alias, endpoint, trust)?;
+                let path = self.expand_path(
+                    path,
+                    alias,
+                    endpoint,
+                    options.value("hostkeyalias").unwrap_or(alias),
+                )?;
                 if matches!(key, "userknownhostsfile" | "globalknownhostsfile")
                     && trust::is_null_source(&path)
                 {
                     return Ok(path);
                 }
-                Ok(self.home.join(path))
+                Ok(self.cwd.join(path))
             })
             .collect()
     }

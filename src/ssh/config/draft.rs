@@ -32,7 +32,7 @@ impl Config {
                 omitted.insert(key.into());
             }
         }
-        let identity_file = self.draft_identity(opts, alias, &endpoint, &trust_name);
+        let identity_file = self.draft_identity(opts, alias, &endpoint);
         let authentication = method(opts, identity_file.is_some());
         let copy_identity = authentication == Method::Key;
         record_auth_changes(&mut omitted, opts, authentication, identity_file.is_some());
@@ -65,7 +65,7 @@ impl Config {
         ] {
             if opts.value(key).is_some()
                 && self
-                    .paths(key, opts, Vec::new(), alias, endpoint, name)
+                    .paths(key, opts, Vec::new(), alias, endpoint)
                     .as_ref()
                     .ok()
                     != Some(&defaults)
@@ -80,19 +80,20 @@ impl Config {
         }
     }
 
-    fn draft_identity(
-        &self,
-        opts: &Options,
-        alias: &str,
-        endpoint: &Endpoint,
-        trust: &str,
-    ) -> Option<String> {
+    fn draft_identity(&self, opts: &Options, alias: &str, endpoint: &Endpoint) -> Option<String> {
         let value = opts
             .values("identityfile")?
             .iter()
             .find(|value| !value.eq_ignore_ascii_case("none"))?;
-        let path = self.expand_path(value, alias, endpoint, trust).ok()?;
-        self.home.join(path).into_os_string().into_string().ok()
+        let path = self
+            .expand_path(
+                value,
+                alias,
+                endpoint,
+                opts.value("hostkeyalias").unwrap_or(alias),
+            )
+            .ok()?;
+        self.cwd.join(path).into_os_string().into_string().ok()
     }
 }
 

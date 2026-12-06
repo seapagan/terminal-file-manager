@@ -4,6 +4,7 @@ mod compatibility;
 mod discovery;
 mod final_pass;
 mod null_trust;
+mod paths;
 mod route_compatibility;
 mod security;
 #[cfg(windows)]
@@ -28,6 +29,7 @@ fn fixture(body: &str) -> (tempfile::TempDir, Config) {
     write_config(root.path().join(".ssh/config"), body).unwrap();
     let config = Config {
         home: root.path().into(),
+        cwd: root.path().into(),
         system: None,
         vendor: None,
         local_user: "local".into(),
