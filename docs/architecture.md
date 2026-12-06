@@ -253,9 +253,21 @@ A literal `user@host[:port]` connects directly. An alias resolves through user
 and system OpenSSH configuration, including matching `Include` files. TFM
 honours `HostKeyAlias`, `UserKnownHostsFile` and `GlobalKnownHostsFile`.
 `ProxyJump` accepts up to eight hops in order as aliases or `[user@]host[:port]`.
-Each hop verifies trust and authenticates independently. TFM refuses executable
-`ProxyCommand` and settings that require unsupported routing, authentication
-or trust.
+Each hop verifies trust and authenticates independently. TFM supports `Match all`
+and unconditional `Match final` rules. On Linux it reads the vendor configuration
+under `/usr/etc/ssh` when `/etc/ssh/ssh_config` is absent. Enabled configuration
+must use settings TFM can apply or safely treat as inactive. Executable
+`ProxyCommand`, port forwarding, GSSAPI key exchange and automatic credential
+management through `AddKeysToAgent` or `UseKeychain` are refused when enabled.
+`IPQoS` controls packet marking and does not affect TFM's connection policy.
+
+Explicit transport algorithm lists retain the configured order within TFM's
+approved set. An empty intersection is an error. `PubkeyAcceptedAlgorithms`
+restricts offered user keys and RSA signature algorithms. `RequiredRSASize`
+constrains both server and user RSA keys before trust or authentication. CA
+signature and GSSAPI algorithm lists are inactive when those mechanisms are
+unavailable. Windows uses the local OpenSSH agent pipe by default and accepts
+an explicit local named pipe in `SSH_AUTH_SOCK`.
 
 The host picker probes Include paths whose tokens depend on the destination.
 It lists a candidate only if resolving that candidate reaches its declaration.
@@ -762,8 +774,9 @@ uses that path, with the first restored pane as the fallback for older sessions.
 Ordinary exit does not save it.
 
 Each SSH pane starts with its initial server directory as its base and keeps it
-until disconnect or replacement. SSH Other base requires a matching endpoint,
-verified host key and authentication identity. The clipboard worker validates
+through connection recovery, until the pane disconnects or connects to another
+host. SSH Other base requires a matching endpoint, verified host key and
+authentication identity. The clipboard worker validates
 the base by listing it over the active SSH connection. The calculation compares
 raw slash-delimited components before producing clipboard text. SFTP URL
 preserves exact bytes when plain text cannot carry them.

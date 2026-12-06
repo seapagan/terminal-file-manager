@@ -1,4 +1,4 @@
-//! Read-only local file browsing with a testable application and terminal boundary.
+//! Local file management and read-only SSH browsing in the terminal.
 
 use std::ffi::OsString;
 
@@ -25,9 +25,9 @@ pub mod watch;
 pub mod workers;
 pub mod workflow;
 
-/// Help for the implemented local browsing contract.
-pub const HELP: &str =
-    "Manage local files in one or two panes. The current directory is the default.
+/// Command-line usage and entry points for interactive help.
+pub const HELP: &str = "Manage local files and browse over SSH in one or two panes.
+SSH browsing is read-only. The current directory is the default.
 
 Usage: tfm [OPTIONS] [DIRECTORY [OTHER_DIRECTORY]]
        tfm --help | --version

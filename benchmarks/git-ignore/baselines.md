@@ -7,12 +7,11 @@ delivered in `9ff28b4`. The tables show medians. The table uses listed entry
 counts, including the leaf `.gitignore`. The workloads used 27, 139 and 523
 rules in total at depths 1, 4 and 8.
 
-For a direct comparison of subsequent shared-engine changes, run the current
-harness twice on the same host. First use `--revision e8d56d0` to measure
-the accepted pre-review tree, then use the candidate revision. Compare the
-two `medians.csv` files and keep their corresponding manifests and raw
-samples. Generate both with the same harness. The historical matcher table
-used a separate matching loop and measured pattern compilation alone.
+For a direct comparison of two shared-engine revisions, run the same harness
+on the same host with `--revision` for each commit. Keep each `medians.csv`,
+manifest and raw samples together. Use `e8d56d0` to reproduce the recorded
+pre-review reference. The historical matcher table used a separate matching
+loop and measured pattern compilation alone.
 
 | Entries | Engine | Prepare, ms | Match, M paths/s | Peak RSS, MiB |
 |---:|---|---:|---:|---:|

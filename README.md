@@ -53,8 +53,9 @@ shortcuts.
 3. Leave authentication on **Automatic** to use eligible agent identities,
    private keys and supported server prompts. This includes encrypted keys,
    passwords and keyboard-interactive MFA. Use Left/Right on the Authentication
-   row to choose a method. In Private key mode, use **F4** to search `~/.ssh`
-   or type a key path. Use Tab and Shift+Tab to move between fields and buttons.
+   row to choose a method. **SSH agent** uses agent identities only. In
+   **Private key** mode, use **F4** to search `~/.ssh` or type a key path.
+   Use Tab and Shift+Tab to move between fields and buttons.
 
 In the **F3 host picker**, use F3 to create a saved host, F4 to save a manual
 entry, F5 to edit, F6 to duplicate, or F8 to remove an eligible entry. F1
@@ -62,10 +63,10 @@ explains the available actions. Edit OpenSSH aliases in their configuration
 files. Removing a saved host from **Recently used** keeps its definition.
 
 TFM supports independent trust and login at each OpenSSH `ProxyJump` hop.
-Edit jump routes in OpenSSH configuration. Connections that require an
-executable `ProxyCommand` or unsupported authentication or trust settings
-are refused. TFM saves host definitions without passwords, passphrases or
-MFA answers.
+Edit jump routes in OpenSSH configuration. TFM refuses aliases that rely
+on settings it cannot apply, including executable `ProxyCommand` and
+port forwarding. TFM saves host definitions without passwords,
+passphrases or MFA answers.
 
 **SSH session capacity.** Allow at least four sessions per connection for
 full concurrency (`MaxSessions 4` or higher on OpenSSH). With fewer slots,
@@ -110,7 +111,8 @@ Wait for confirmation before copying. The base must be accessible and stays
 fixed as you browse. **Other base** requires compatible panes: for SSH, both
 must use the same endpoint, verified host key and authentication identity.
 Each SSH pane starts with its initial remote directory as its base. Press F1
-in Copy Path for base selection and clipboard limits.
+in Copy Path for base selection and clipboard limits. Reconnecting to recover
+an existing pane keeps its chosen base.
 
 In an SSH pane, **SFTP URL** includes the endpoint and preserves paths whose
 bytes require escaping. On Linux, clipboard copying uses `wl-copy` on Wayland
@@ -225,9 +227,10 @@ when changing directories. Use
 colours.
 
 With local panes, Shift+q saves their locations, layout and relative-path base.
-Run `tfm --restore-session` or set `restore_session = true` to restore them.
-Explicit command-line paths take precedence. To save locations without
-opening the interface, use `tfm --save-session -2 /path/to/left /path/to/right`.
+Use `tfm --restore-session` by itself or with `-2`. Set `restore_session = true`
+to restore automatically when you launch TFM without directory arguments.
+To save locations without opening the interface, use
+`tfm --save-session -2 /path/to/left /path/to/right`.
 Remote sessions, marks, filters, directory history and Jobs stay in the
 current run.
 
