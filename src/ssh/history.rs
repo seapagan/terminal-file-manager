@@ -149,7 +149,13 @@ fn with_lock<T>(lock: fs::File, write: impl FnOnce() -> io::Result<T>) -> io::Re
     let result = write();
     // A forked child can retain the descriptor until exec.
     let released = lock.unlock();
-    result.and_then(|result| released.map(|()| result))
+    result.and_then(|result| {
+        released
+            .map_err(|error| {
+                io::Error::other(format!("SSH history saved, but unlocking failed: {error}"))
+            })
+            .map(|()| result)
+    })
 }
 
 #[cfg(test)]

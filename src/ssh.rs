@@ -15,6 +15,7 @@ mod identity;
 mod interactive;
 pub(crate) use factor::Factor;
 pub(crate) mod key_picker;
+pub(crate) mod persistence;
 mod private_key;
 pub(crate) use private_key::{key_load_error, read_private_key};
 use private_key::{private_key, rsa_hash};

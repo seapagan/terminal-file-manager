@@ -5,6 +5,7 @@ mod refresh;
 mod requests;
 mod sftp_preview;
 mod ssh;
+mod ssh_storage;
 use crate::{
     app::{App, Request, RequestKind},
     color::Theme,
@@ -72,8 +73,9 @@ fn browse(
     let mut jobs = crate::operations::Queue::new().map_err(|error| error.to_string())?;
     requests::initialize(&mut controller, &mut pool, config, sftp);
     let result = run_terminal(&mut controller, &mut pool, &mut jobs, &theme, config);
+    let persisted = pool.finish_ssh_storage().map_err(|error| error.to_string());
     let closed = pool.shutdown_ssh().map_err(|error| error.to_string());
-    result.and(closed)?;
+    result.and(persisted).and(closed)?;
     save_state(controller)
 }
 
@@ -130,7 +132,7 @@ fn drive(
         dirty |= controller.app.notifications.advance(started.elapsed());
         dirty |= tick(&mut controller.app, renderer.geometry.footer.width);
         dirty |= ui::animate_preview(&mut controller.app, started.elapsed());
-        dirty |= collect_io(controller, pool, config);
+        dirty |= collect_io(controller, pool);
         dirty |= operations::collect(controller, jobs, pool);
         dirty |= watches.poll(&mut controller.app, pool, started.elapsed());
         dirty |= controller.reconcile_footer();
@@ -162,10 +164,8 @@ fn drive(
     clipboard::shutdown(controller, &mut clipboard)
 }
 
-fn collect_io(controller: &mut Controller, pool: &mut Pool, config: &Configuration) -> bool {
-    collect(controller, pool)
-        | config.synchronize_ssh_history(controller)
-        | config.synchronize_ssh_profiles(controller)
+fn collect_io(controller: &mut Controller, pool: &mut Pool) -> bool {
+    collect(controller, pool) | ssh_storage::collect(controller, pool)
 }
 
 fn schedule_metadata(

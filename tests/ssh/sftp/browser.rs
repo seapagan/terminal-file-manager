@@ -127,7 +127,7 @@ fn manages_ssh_hosts_and_keeps_changes_across_restarts() {
         ("Remove SSH host", "\r"),
         ("office-new ·", "\x1b[19~"),
         ("Remove SSH host", "\x1b[D\r"),
-        ("SSH hosts", "\x1b"),
+        ("[F3 New]", "\x1b"),
         ("Authentication", "\x1b"),
         ("local-marker", "q"),
     ]);

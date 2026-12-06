@@ -204,7 +204,6 @@ fn complete(
                 identity,
             );
             pool.discover_ssh(pane);
-            controller.app.ssh_history.record(connected.recent.clone());
             controller.ssh_history_update = Some(connected.recent);
             controller.app.ssh_dialog = None;
             controller.app.context_help = None;

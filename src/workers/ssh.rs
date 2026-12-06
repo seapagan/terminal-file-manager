@@ -26,6 +26,31 @@ use tokio::{
     time::timeout,
 };
 
+impl Pool {
+    pub(crate) fn start_ssh_storage(&mut self, config: Option<PathBuf>) {
+        let mut worker = crate::ssh::persistence::Worker::new(
+            self.runtime.as_ref().expect("live runtime"),
+            config,
+        );
+        assert!(
+            worker
+                .submit(crate::ssh::persistence::Command::Load)
+                .is_ok()
+        );
+        self.ssh_storage = Some(worker);
+    }
+
+    pub(crate) fn finish_ssh_storage(&mut self) -> io::Result<()> {
+        let Some(worker) = self.ssh_storage.take() else {
+            return Ok(());
+        };
+        worker.shutdown(
+            self.runtime.as_ref().expect("live runtime"),
+            DISCONNECT_TIMEOUT,
+        )
+    }
+}
+
 pub(crate) struct Connected {
     pub session: Arc<Connection>,
     pub endpoint: Endpoint,

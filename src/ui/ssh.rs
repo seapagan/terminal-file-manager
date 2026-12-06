@@ -159,6 +159,13 @@ fn action_group(dialog: &Dialog) -> ActionGroup {
     if let Some(actions) = interactive::actions(dialog, &cancel) {
         return actions;
     }
+    if dialog.save_pending.is_some() {
+        return (
+            "Saving SSH hosts",
+            vec![Action::custom("Close", Intent::Cancel, KeyCode::Esc)],
+            None,
+        );
+    }
     if dialog.hosts.is_some() {
         return host_actions(dialog, cancel);
     }
@@ -265,6 +272,13 @@ fn rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
 }
 
 fn connection_rows(dialog: &Dialog, width: u16) -> Vec<Row<Field>> {
+    if dialog.save_pending.is_some() {
+        return prose(
+            "The save may finish after you close this dialogue.",
+            Role::Muted,
+            width,
+        );
+    }
     if dialog.duplicate_pending {
         return prose("Reading OpenSSH connection settings…", Role::Muted, width);
     }

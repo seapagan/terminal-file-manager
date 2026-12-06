@@ -93,7 +93,14 @@ fn apply_dialog(controller: &mut Controller, intent: Intent) {
         Intent::Browse => dialog.picker = Some(Picker::Requested),
         Intent::Manage(action) => manage(dialog, action),
         Intent::SaveHost => match dialog.change() {
-            Ok(change) => controller.ssh_profile_change = Some(change),
+            Ok(change) => {
+                let receipt = std::sync::Arc::new(());
+                dialog.save_pending = Some(receipt.clone());
+                controller.ssh_profile_change = Some(crate::ssh::persistence::Command::Edit(
+                    Box::new(change),
+                    receipt,
+                ));
+            }
             Err(error) => dialog.error = Some(error),
         },
         Intent::Trust(_) | Intent::Answer => submit_offer(dialog, intent),
@@ -181,6 +188,7 @@ impl Controller {
             return;
         };
         dialog.end_management();
+        dialog.save_pending = None;
         dialog.error = None;
         dialog.duplicate_pending = false;
         dialog.duplicate_alias = None;
@@ -244,6 +252,9 @@ fn submit(controller: &mut Controller) {
 }
 
 fn response(dialog: &mut Dialog, event: &Event, geometry: &Geometry) -> Option<Intent> {
+    if dialog.save_pending.is_some() {
+        return saving_response(dialog, event, geometry);
+    }
     match event {
         Event::Key(key) => key_input(dialog, *key, geometry),
         Event::Paste(text) => {
@@ -254,6 +265,20 @@ fn response(dialog: &mut Dialog, event: &Event, geometry: &Geometry) -> Option<I
             .ssh
             .as_ref()
             .and_then(|layout| layout.click(dialog, mouse.column, mouse.row)),
+        _ => None,
+    }
+}
+
+fn saving_response(dialog: &mut Dialog, event: &Event, geometry: &Geometry) -> Option<Intent> {
+    match event {
+        Event::Key(key) if key.kind == KeyEventKind::Press && key.code == KeyCode::Esc => {
+            Some(Intent::Cancel)
+        }
+        Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => geometry
+            .ssh
+            .as_ref()
+            .and_then(|layout| layout.click(dialog, mouse.column, mouse.row))
+            .filter(|intent| matches!(intent, Intent::Cancel)),
         _ => None,
     }
 }

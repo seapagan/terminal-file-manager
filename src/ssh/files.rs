@@ -13,6 +13,23 @@ const MAX_FILE_WORKERS: usize = 4;
 static FILE_WORKERS: Semaphore = Semaphore::const_new(MAX_FILE_WORKERS);
 const KEY_BYTES: usize = 256 * 1024;
 
+pub(super) async fn ordered<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<T> {
+    let permit = timeout(super::CONNECT_TIMEOUT, FILE_WORKERS.acquire())
+        .await
+        .map_err(|_| super::timed_out("Could not start SSH storage work before the deadline"))?
+        .map_err(io::Error::other)?;
+    // Once dispatched, wait for the actual result. Releasing the serial lane
+    // on timeout could let a later edit overtake a still-running write.
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|error| io::Error::other(format!("SSH storage work may have completed: {error}")))
+}
+
 pub(crate) async fn blocking<T, E>(
     work: impl FnOnce() -> Result<T, E> + Send + 'static,
 ) -> Result<T, E>

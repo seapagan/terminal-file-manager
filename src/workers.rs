@@ -108,6 +108,7 @@ pub struct ListingMetrics {
 /// Each lane holds at most one replaceable pending request.
 pub struct Pool {
     runtime: Option<tokio::runtime::Runtime>,
+    pub(crate) ssh_storage: Option<crate::ssh::persistence::Worker>,
     lanes: [Lane; LANE_COUNT],
     sender: mpsc::SyncSender<Finished>,
     receiver: mpsc::Receiver<Finished>,
@@ -145,6 +146,7 @@ impl Pool {
         let (retire, retirements) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
             runtime: Some(runtime),
+            ssh_storage: None,
             lanes: std::array::from_fn(|_| Lane::default()),
             sender,
             receiver,

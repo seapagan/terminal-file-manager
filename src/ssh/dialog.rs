@@ -94,6 +94,7 @@ pub(crate) struct Dialog {
     pub draft_note: Option<String>,
     pub discover_hosts: bool,
     pub management: Option<Management>,
+    pub save_pending: Option<std::sync::Arc<()>>,
     pub focus: Field,
     pub method: Method,
     pub endpoint: String,

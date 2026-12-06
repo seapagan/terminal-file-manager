@@ -90,7 +90,13 @@ pub(crate) fn change(path: &Path, change: Change) -> io::Result<Vec<Profile>> {
     lock.try_lock().map_err(io::Error::other)?;
     let result = write_locked(path, change);
     let unlocked = lock.unlock();
-    result.and_then(|profiles| unlocked.map(|()| profiles))
+    result.and_then(|profiles| {
+        unlocked
+            .map_err(|error| {
+                io::Error::other(format!("SSH hosts saved, but unlocking failed: {error}"))
+            })
+            .map(|()| profiles)
+    })
 }
 
 fn write_locked(path: &Path, change: Change) -> io::Result<Vec<Profile>> {
