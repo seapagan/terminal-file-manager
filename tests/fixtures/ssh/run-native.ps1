@@ -352,43 +352,6 @@ function Test-FixtureListenerClosed {
     throw "A fixture listener is still open on port $($Ports -join ', ')."
 }
 
-function Remove-FixtureWindowsProfile {
-    [CmdletBinding(SupportsShouldProcess)]
-    param([string] $Sid, [string] $Name)
-    if (-not $PSCmdlet.ShouldProcess($Sid, 'Remove disposable SSH user profile')) { return }
-    $filter = "SID = '$Sid'"
-    $account = "$env:COMPUTERNAME\$Name"
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    $last = 'profile is still unloading'
-    $profilePath = $null
-    do {
-        $processes = @(Get-Process -IncludeUserName | Where-Object UserName -IEQ $account)
-        $userProfile = Get-CimInstance -ClassName Win32_UserProfile -Filter $filter -OperationTimeoutSec 5
-        if ($userProfile) { $profilePath = $userProfile.LocalPath }
-        if ($processes) {
-            $last = "fixture processes still running: $($processes.Id -join ', ')"
-        }
-        elseif ($userProfile.Loaded -or $userProfile.RefCount -gt 0) {
-            $last = "profile loaded: $($userProfile.Loaded), references: $($userProfile.RefCount)"
-        }
-        elseif (-not $userProfile) {
-            if (-not [IO.Directory]::Exists($profilePath)) { return }
-            $last = 'profile directory still exists'
-        }
-        else {
-            try {
-                Remove-CimInstance -InputObject $userProfile -OperationTimeoutSec 5
-                if (-not (Get-CimInstance -ClassName Win32_UserProfile -Filter $filter -OperationTimeoutSec 5) -and
-                    -not [IO.Directory]::Exists($profilePath)) { return }
-                $last = 'profile or its directory still exists after deletion'
-            }
-            catch { $last = $_.ToString() }
-        }
-        Start-Sleep -Milliseconds 250
-    } while ($watch.Elapsed.TotalSeconds -lt 25)
-    throw "Timed out removing SSH fixture profile $Sid ($last)."
-}
-
 $sshKeygen = (Get-Command -Name ssh-keygen -CommandType Application | Select-Object -First 1).Source
 $user = [Environment]::UserName
 if ($IsolatedPassword -and -not $IsLinux) { throw 'Isolated password authentication requires Linux Bubblewrap namespaces.' }
@@ -446,6 +409,10 @@ $macAccount = $null
 $macMembershipOwned = $false
 $accountHome = $null
 $windowsAccount = $null
+$windowsProfileScope = $null
+$windowsTaskRetired = $false
+$windowsListenersClosed = $false
+if ($IsWindows -and $HostedPassword) { . (Join-Path $PSScriptRoot 'windows-profile.ps1') }
 $started = Get-Date
 $port = $null
 $restrictedPort = $null
@@ -486,6 +453,7 @@ try {
         [IO.File]::WriteAllText("$fixture/password", $password)
         if ($IsWindows) {
             $windowsAccount = New-WindowsFixtureAccount -Name $user -Secret $password
+            $windowsProfileScope = Get-FixtureWindowsProfileScope -Account $windowsAccount
             Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $windowsAccount
             [IO.Directory]::CreateDirectory($remote) | Out-Null
             foreach ($path in @($rootPath, $fixture, "$fixture/authorized_keys", $remote)) {
@@ -684,18 +652,27 @@ finally {
         catch { [Console]::Error.WriteLine("SSH diagnostic log could not be read: $_") }
     }
     if ($task) {
-        Invoke-FixtureCleanup 'Windows scheduled task' { Stop-FixtureWindowsTask $task }
-        Invoke-FixtureCleanup 'Windows fixture listeners' { Test-FixtureListenerClosed @($port, $restrictedPort) }
+        Invoke-FixtureCleanup 'Windows scheduled task' {
+            Stop-FixtureWindowsTask $task
+            $script:windowsTaskRetired = $true
+        }
+        Invoke-FixtureCleanup 'Windows fixture listeners' {
+            Test-FixtureListenerClosed @($port, $restrictedPort)
+            $script:windowsListenersClosed = $true
+        }
     }
     if ($macDaemon) {
         Invoke-FixtureCleanup 'macOS daemon' { Invoke-FixtureSudo @('/bin/launchctl', 'bootout', "system/$macDaemon") }
     }
     if ($daemon) { Invoke-FixtureCleanup 'OpenSSH daemon' { Close-FixtureProcess -Process $daemon } }
     if ($agent) { Invoke-FixtureCleanup 'SSH agent' { Close-FixtureProcess -Process $agent } }
-    if ($windowsAccount) {
+    if ($windowsProfileScope) {
         Invoke-FixtureCleanup 'Windows user profile' {
-            Remove-FixtureWindowsProfile -Sid $windowsAccount.SID.Value -Name $windowsAccount.Name
+            $retired = -not $task -or ($windowsTaskRetired -and $windowsListenersClosed)
+            Remove-FixtureWindowsProfile -Scope $windowsProfileScope -Config $config -DaemonRetired $retired
         }
+    }
+    if ($windowsAccount) {
         Invoke-FixtureCleanup 'Windows account' {
             Remove-LocalUser -SID $windowsAccount.SID
             if (Get-LocalUser | Where-Object SID -EQ $windowsAccount.SID) {

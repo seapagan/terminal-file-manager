@@ -442,7 +442,9 @@ args = ["-NoProfile", "-NonInteractive", "-Command", '''
 $ErrorActionPreference = 'Stop'
 Import-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0
 Write-Output "PSScriptAnalyzer $((Get-Module -Name PSScriptAnalyzer).Version)"
-$findings = @(foreach ($launcher in @('run.ps1', 'run-native.ps1', 'verify-console-restoration.ps1')) {
+$findings = @(foreach ($launcher in @(
+    'run.ps1', 'run-native.ps1', 'verify-console-restoration.ps1', 'windows-profile.ps1', 'windows-profile.tests.ps1'
+)) {
     Invoke-ScriptAnalyzer -Path "tests/fixtures/ssh/$launcher"
 })
 if ($findings.Count) {
@@ -450,6 +452,11 @@ if ($findings.Count) {
     exit 1
 }
 ''']
+
+[tasks.ssh-fixture-windows-profile-test]
+description = "Exercise Windows SSH fixture profile cleanup with isolated test doubles"
+command = "pwsh"
+args = ["-NoProfile", "-NonInteractive", "-File", "tests/fixtures/ssh/windows-profile.tests.ps1"]
 
 [tasks.release-shellcheck]
 description = "Lint the ELF verifier and ELF/Mach-O regression harnesses"
@@ -643,7 +650,7 @@ end
 
 [tasks.verify-infra]
 description = "Preflight then run all applicable tooling self-tests; foreign-host suites are explicitly not applicable"
-dependencies = ["_infra-prerequisites", "ssh-fixture-psscriptanalyzer", "python-format", "python-lint", "python-type", "python-test"]
+dependencies = ["_infra-prerequisites", "ssh-fixture-psscriptanalyzer", "ssh-fixture-windows-profile-test", "python-format", "python-lint", "python-type", "python-test"]
 script_runner = "@duckscript"
 script = '''
 if equals ${CARGO_MAKE_RUST_TARGET_OS} linux

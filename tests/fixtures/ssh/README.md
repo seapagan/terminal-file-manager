@@ -69,8 +69,11 @@ an account. Each job runs the same six scenarios with a fresh password and
 requires OpenSSH to record both the successful login and the incorrect-password
 rejection for that account. Windows reads the OpenSSH Operational event log
 for the fixture account and checks that teardown removes its profile, account,
-scheduled task, listeners and temporary directory. Ordinary macOS and Windows
-jobs use the key-only fixture.
+scheduled task, listeners and temporary directory. If an older Windows
+OpenSSH daemon leaves the disposable profile loaded, teardown checks the
+profile SID and hive files before requesting an ordinary unload. A hive
+with open handles cannot be forcibly unloaded by the fixture. Ordinary
+macOS and Windows jobs use the key-only fixture.
 
 On macOS, the password fixture probes the private daemon with stock OpenSSH
 SFTP before running TFM. If PAM denies the key-authenticated account and a
