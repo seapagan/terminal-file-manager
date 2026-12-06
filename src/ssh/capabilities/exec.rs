@@ -9,13 +9,10 @@ use crate::ssh::sftp::{cancellation, close_channel};
 // Only fixed names enter the lookup. Paths come from the remote shell and
 // remain quoted data when tested, executed, or written to the NUL-delimited reply.
 const COMMAND: &str = r#"
-cwd=$(pwd -P && printf .) || exit 1
-cwd=${cwd%??}
-
 executable() {
     case $1 in
         /*) candidate=${1%/}/$2 ;;
-        *) candidate=${cwd%/}/${1:+$1/}$2 ;;
+        *) return 1 ;;
     esac
     [ -f "$candidate" ] && [ -x "$candidate" ]
 }

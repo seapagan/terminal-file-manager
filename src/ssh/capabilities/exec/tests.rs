@@ -58,12 +58,16 @@ mod shell {
         }
 
         fn probe(&self, path: &str, cargo_home: Option<&Path>) -> Tools {
+            self.probe_at_home(path, &self.path("home"), cargo_home)
+        }
+
+        fn probe_at_home(&self, path: &str, home: &Path, cargo_home: Option<&Path>) -> Tools {
             let mut probe = Command::new("/bin/sh");
             probe
                 .args(["-c", COMMAND])
                 .current_dir(self.0.path())
                 .env_clear()
-                .env("HOME", self.path("home"))
+                .env("HOME", home)
                 .env("PATH", path);
             if let Some(cargo_home) = cargo_home {
                 probe.env("CARGO_HOME", cargo_home);
@@ -88,7 +92,8 @@ mod shell {
         fixture.tool("home/.local/bin/trash-put", VERSION);
         fixture.tool("home/.cargo/bin/gio", VERSION);
 
-        let tools = fixture.probe("empty:bin with spaces", None);
+        let path = format!("empty:{}", fixture.path("bin with spaces").display());
+        let tools = fixture.probe(&path, None);
         assert_eq!(tools.zoxide, runs(&preferred.canonicalize().unwrap()));
         assert!(tools.trash_put && tools.gio);
     }
@@ -123,13 +128,36 @@ mod shell {
     }
 
     #[test]
-    fn an_empty_path_component_uses_the_working_directory() {
+    fn skips_empty_and_relative_path_entries_before_an_absolute_match() {
         let fixture = Fixture::new();
-        let path = fixture.tool("zoxide", VERSION);
-        assert_eq!(
-            fixture.probe("missing:", None).zoxide,
-            runs(&path.canonicalize().unwrap())
-        );
+        let trap = b"#!/bin/sh\n: > probe-ran\n";
+        fixture.tool("zoxide", trap);
+        fixture.tool("relative/zoxide", trap);
+        fixture.tool("relative/trash-put", trap);
+        let tool = fixture.tool("absolute/zoxide", VERSION);
+        let path = format!(":relative:{}", fixture.path("absolute").display());
+        let tools = fixture.probe(&path, None);
+        assert_eq!(tools.zoxide, runs(&tool));
+        assert!(!tools.trash_put);
+        assert!(!fixture.path("probe-ran").exists());
+    }
+
+    #[test]
+    fn skips_relative_home_and_cargo_directories() {
+        let fixture = Fixture::new();
+        let trap = b"#!/bin/sh\n: > probe-ran\n";
+        for path in [
+            "relative/.local/bin/zoxide",
+            "relative/.cargo/bin/zoxide",
+            "cargo/bin/zoxide",
+        ] {
+            fixture.tool(path, trap);
+        }
+        for cargo in [None, Some(Path::new("cargo"))] {
+            let tools = fixture.probe_at_home("missing", Path::new("relative"), cargo);
+            assert_eq!(tools.zoxide, Zoxide::NotFound);
+        }
+        assert!(!fixture.path("probe-ran").exists());
     }
 
     #[test]
@@ -137,10 +165,12 @@ mod shell {
         let fixture = Fixture::new();
         let broken = fixture.tool("bin/zoxide", b"#!/bin/sh\nexit 1\n");
         let fallback = fixture.tool("home/.local/bin/zoxide", VERSION);
-        assert_eq!(fixture.probe("bin", None).zoxide, Zoxide::Failed);
+        let bin = fixture.path("bin");
+        let bin = bin.to_str().unwrap();
+        assert_eq!(fixture.probe(bin, None).zoxide, Zoxide::Failed);
         fs::set_permissions(broken, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(fixture.probe("bin", None).zoxide, runs(&fallback));
+        assert_eq!(fixture.probe(bin, None).zoxide, runs(&fallback));
         fs::remove_file(fallback).unwrap();
-        assert_eq!(fixture.probe("bin", None).zoxide, Zoxide::NotFound);
+        assert_eq!(fixture.probe(bin, None).zoxide, Zoxide::NotFound);
     }
 }

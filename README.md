@@ -73,6 +73,13 @@ full concurrency (`MaxSessions 4` or higher on OpenSSH). With fewer slots,
 TFM gives browsing priority and queues work. One slot can serve both panes
 in turn. Optional capability checks may remain unverified.
 
+After the first listing on a new SSH connection, TFM can run an optional
+remote executable check when another session slot is available. It looks
+for zoxide and potential Trash tools in absolute directories, then runs
+`zoxide --version` if it finds zoxide. Panes sharing the connection share
+the result. Recovery checks the replacement connection. Servers that
+offer only SFTP or deny remote commands still support browsing.
+
 In an SSH pane, **Alt+s** shows the current host and its capabilities.
 Press **F1** for Help while editing the connection form. The form treats
 `?` as text in the endpoint field.
