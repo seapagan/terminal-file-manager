@@ -1,9 +1,9 @@
 //! Exclusive SFTP staging and acknowledgement tracking.
-use super::{Session, Work, sftp_error};
+use super::{DISCONNECT_TIMEOUT, Session, Work, sftp_error, timeout};
 use russh_sftp::{
     client::{Config, RawSftpSession, error::Error, rawsession::Limits},
     extensions,
-    protocol::{FileAttributes, FileType, OpenFlags, SftpString, StatusCode, Version},
+    protocol::{FileAttributes, FileType, OpenFlags, SftpHandle, SftpString, StatusCode, Version},
 };
 use std::io;
 use tokio::sync::oneshot;
@@ -93,6 +93,10 @@ impl Session {
                     .map_err(|e| sftp_error("SFTP initialization", e))?;
                 let limits = mutation_limits(&mut sftp, &version).await?;
                 receipt = Some(work(&sftp, &version, limits, &mut pending).await);
+                if let Some(handle) = pending.stage_to_close.take() {
+                    // Cancellation or failure during cleanup must preserve the receipt.
+                    let _ = timeout(DISCONNECT_TIMEOUT, sftp.close(handle)).await;
+                }
                 let _ = sftp.close_session();
                 Ok(())
             })
@@ -206,26 +210,34 @@ async fn stage(
         )
         .await?
         .handle;
+    if let Err(error) = write_stage(sftp, &handle, bytes, limits, pending).await {
+        pending.stage_to_close = Some(handle);
+        return Err(error);
+    }
+    pending
+        .request("SFTP file close", sftp.close(handle))
+        .await?;
+    Ok(())
+}
+
+async fn write_stage(
+    sftp: &RawSftpSession,
+    handle: &SftpHandle,
+    bytes: &[u8],
+    limits: Limits,
+    pending: &mut Pending,
+) -> Result<(), SftpMutation> {
     let chunk_len = write_chunk(limits, handle.as_bytes().len());
     if chunk_len == 0 && !bytes.is_empty() {
-        pending
-            .request("SFTP file close", sftp.close(handle))
-            .await?;
         return Err(invalid("SFTP packet limit leaves no room for write data"));
     }
     let mut offset = 0;
     for chunk in bytes.chunks(chunk_len.max(1)) {
         pending
-            .request(
-                "SFTP write",
-                sftp.write(handle.clone(), offset, chunk.to_vec()),
-            )
+            .request("SFTP write", sftp.write(handle, offset, chunk.to_vec()))
             .await?;
         offset += chunk.len() as u64;
     }
-    pending
-        .request("SFTP file close", sftp.close(handle))
-        .await?;
     Ok(())
 }
 
@@ -259,7 +271,10 @@ fn invalid(message: &'static str) -> SftpMutation {
 }
 
 #[derive(Default)]
-struct Pending(Option<&'static str>);
+struct Pending {
+    operation: Option<&'static str>,
+    stage_to_close: Option<SftpHandle>,
+}
 
 impl Pending {
     async fn request<T>(
@@ -267,15 +282,15 @@ impl Pending {
         operation: &'static str,
         request: impl Future<Output = Result<T, Error>>,
     ) -> Result<T, SftpMutation> {
-        self.0 = Some(operation);
+        self.operation = Some(operation);
         match request.await {
             Ok(value) => {
-                self.0 = None;
+                self.operation = None;
                 Ok(value)
             }
             Err(error) => {
                 if rejected(&error) {
-                    self.0 = None;
+                    self.operation = None;
                 }
                 Err(self.failure(sftp_error(operation, error)))
             }
@@ -283,7 +298,7 @@ impl Pending {
     }
 
     fn failure(&self, error: io::Error) -> SftpMutation {
-        match self.0 {
+        match self.operation {
             Some(operation) => SftpMutation::OutcomeUnknown { operation, error },
             None => SftpMutation::Failed(error),
         }

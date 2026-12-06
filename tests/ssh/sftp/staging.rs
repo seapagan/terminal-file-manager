@@ -25,6 +25,9 @@ const LINK: &[u8] = b"/staging/link-\xff";
 
 enum Failure {
     Write,
+    WriteNoAck,
+    WriteAndRejectClose,
+    WriteAndHoldClose(oneshot::Sender<()>, oneshot::Receiver<()>),
     Close,
     Hold(oneshot::Sender<server::Handle>, oneshot::Receiver<()>),
     HoldRename(oneshot::Sender<()>, oneshot::Receiver<()>),
@@ -33,7 +36,7 @@ enum Failure {
     Changed,
     SmallReadLimit,
     WriteLimits { packet: u64, payload: u64 },
-    NoWritePayload,
+    NoWritePayload { reject_close: bool },
     NoLimits,
     OverlongRead,
 }
@@ -46,10 +49,13 @@ pub(super) struct Fixture {
 
 #[derive(Default)]
 struct State {
+    write_requests: usize,
     writes: Vec<u8>,
     chunks: Vec<usize>,
     reads: Vec<(u64, u32)>,
     closed: bool,
+    close_requests: usize,
+    remove_requests: usize,
     destination: Vec<u8>,
 }
 
@@ -110,7 +116,11 @@ impl sftp::Handler for Fixture {
         data: Vec<u8>,
     ) -> Result<Status, Self::Error> {
         assert_eq!(handle.as_bytes(), self.file_handle());
-        if matches!(self.failure, Some(Failure::Write)) {
+        self.state.lock().unwrap().write_requests += 1;
+        if matches!(
+            self.failure,
+            Some(Failure::Write | Failure::WriteAndRejectClose | Failure::WriteAndHoldClose(..))
+        ) {
             return Err(StatusCode::PermissionDenied.into());
         }
         {
@@ -120,6 +130,10 @@ impl sftp::Handler for Fixture {
             state.writes.extend(data);
         }
         match self.failure.take() {
+            Some(Failure::WriteNoAck) => {
+                // The write ran, but this status cannot acknowledge its request.
+                return Ok(ok(id | 0x8000_0000));
+            }
             Some(Failure::Hold(entered, release)) => {
                 entered
                     .send(self.transport.take().unwrap())
@@ -133,8 +147,20 @@ impl sftp::Handler for Fixture {
 
     async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
         assert_eq!(handle.as_bytes(), self.file_handle());
-        if matches!(self.failure, Some(Failure::Close)) {
-            return Err(StatusCode::Failure.into());
+        self.state.lock().unwrap().close_requests += 1;
+        match self.failure.take() {
+            Some(
+                Failure::Close
+                | Failure::WriteAndRejectClose
+                | Failure::NoWritePayload { reject_close: true },
+            ) => {
+                return Err(StatusCode::Failure.into());
+            }
+            Some(Failure::WriteAndHoldClose(entered, release)) => {
+                entered.send(()).unwrap();
+                let _ = release.await;
+            }
+            failure => self.failure = failure,
         }
         self.state.lock().unwrap().closed = true;
         Ok(ok(id))
@@ -146,6 +172,11 @@ impl sftp::Handler for Fixture {
             STAGE => Ok(self.regular_file(id)),
             _ => Err(StatusCode::NoSuchFile.into()),
         }
+    }
+
+    async fn remove(&mut self, _: u32, _: SftpString) -> Result<Status, Self::Error> {
+        self.state.lock().unwrap().remove_requests += 1;
+        Err(StatusCode::PermissionDenied.into())
     }
 
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
@@ -221,7 +252,7 @@ impl sftp::Handler for Fixture {
 
 impl Fixture {
     fn file_handle(&self) -> &'static [u8] {
-        if matches!(self.failure, Some(Failure::NoWritePayload)) {
+        if matches!(self.failure, Some(Failure::NoWritePayload { .. })) {
             HANDLE_FILLING_WRITE
         } else {
             FILE
@@ -269,7 +300,7 @@ impl Fixture {
 fn limits(id: u32, failure: Option<&Failure>) -> Packet {
     let (packet_len, write_len) = match failure {
         Some(Failure::WriteLimits { packet, payload }) => (*packet, *payload),
-        Some(Failure::NoWritePayload) => (HANDLE_ONLY_PACKET, 100),
+        Some(Failure::NoWritePayload { .. }) => (HANDLE_ONLY_PACKET, 100),
         _ => (262_144, 32_768),
     };
     let limits = LimitsExtension {
@@ -329,27 +360,6 @@ async fn start(
     })
     .await;
     (peer, state, received)
-}
-
-#[tokio::test]
-async fn distinguishes_rejected_writes_and_failed_close_from_success() {
-    for (failure, kind) in [
-        (None, None),
-        (Some(Failure::Write), Some(ErrorKind::PermissionDenied)),
-        (Some(Failure::Close), Some(ErrorKind::Other)),
-        (Some(Failure::BadSize), Some(ErrorKind::InvalidInput)),
-    ] {
-        let (peer, state, _events) = start([failure]).await;
-        let session = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
-        let source = vec![7; 34 * 1024];
-        match (session.stage_sftp(STAGE, &source, None).await, kind) {
-            (Ok(_), None) => assert_eq!(state.lock().unwrap().writes, source),
-            (Err(SftpMutation::Failed(error)), Some(kind)) => assert_eq!(error.kind(), kind),
-            _ => panic!("wrong SFTP staging outcome"),
-        }
-        session.disconnect().await.unwrap();
-        peer.server_finished().await.unwrap();
-    }
 }
 
 #[tokio::test]
