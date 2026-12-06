@@ -168,6 +168,7 @@ impl Subsystem {
         id: ChannelId,
         session: &mut server::Session,
     ) -> Result<(), russh::Error> {
+        self.exec.eof(id, session)?;
         if self.handoff_skip == 0
             && let Some(handoff) = self.handoff.take()
         {

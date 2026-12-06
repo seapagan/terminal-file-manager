@@ -29,15 +29,26 @@ impl ExecProbe {
         if let Some(opened) = &self.opened {
             opened.send(id).unwrap();
         }
-        let output = match self.reply {
-            Reply::Restricted => return connection.channel_failure(id),
-            Reply::Stall => return connection.channel_success(id),
-            Reply::Output(output) => output.to_vec(),
-            Reply::Oversized => return connection.extended_data(id, 1, vec![b'x'; 1025]),
+        match self.reply {
+            Reply::Restricted => connection.channel_failure(id),
+            Reply::Stall | Reply::Output(_) => connection.channel_success(id),
+            Reply::Oversized => connection.extended_data(id, 1, vec![b'x'; 1025]),
+        }
+    }
+
+    pub(super) fn eof(
+        &self,
+        id: ChannelId,
+        connection: &mut server::Session,
+    ) -> Result<(), russh::Error> {
+        let Reply::Output(output) = self.reply else {
+            return Ok(());
         };
-        connection.channel_success(id)?;
+        if self.active != Some(id) {
+            return Ok(());
+        }
         connection.extended_data(id, 1, b"fixture stderr".as_slice())?;
-        connection.data(id, output)?;
+        connection.data(id, output.to_vec())?;
         connection.exit_status_request(id, 0)?;
         connection.close(id)
     }

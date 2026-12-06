@@ -89,7 +89,7 @@ pub(super) async fn probe(
 }
 
 async fn collect(channel: &mut Channel<client::Msg>) -> (Exec, bool) {
-    if channel.exec(true, COMMAND).await.is_err() {
+    if channel.exec(true, COMMAND).await.is_err() || channel.eof().await.is_err() {
         return (Exec::Unavailable, false);
     }
     response(channel).await

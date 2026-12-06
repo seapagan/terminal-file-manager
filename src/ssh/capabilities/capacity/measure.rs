@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tokio::{
     sync::oneshot,
-    time::{Instant, timeout_at},
+    time::{Instant, sleep_until, timeout_at},
 };
 
 use super::{Evidence, Slot, Work};
@@ -52,10 +52,14 @@ async fn admission(
     cancelled: &mut Option<oneshot::Receiver<()>>,
     deadline: Instant,
 ) -> Option<Arc<Slot>> {
+    if Instant::now() >= deadline {
+        return None;
+    }
     tokio::select! {
         biased;
         () = cancellation(cancelled) => None,
-        result = timeout_at(deadline, session.capacity.acquire(Work::Measure)) => result.ok(),
+        () = sleep_until(deadline) => None,
+        slot = session.capacity.acquire(Work::Measure) => Some(slot),
     }
 }
 

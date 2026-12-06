@@ -5,7 +5,7 @@ use russh::{
     keys::{PrivateKey, ssh_key::private::Ed25519Keypair},
     server,
 };
-use std::{future::Future, sync::Arc};
+use std::{future::Future, sync::Arc, time::Duration};
 use tokio::{io::duplex, sync::mpsc, time::timeout};
 
 struct OneSlot {
@@ -14,6 +14,7 @@ struct OneSlot {
     delay: Option<oneshot::Receiver<()>>,
     active: Option<ChannelId>,
     eof: Option<oneshot::Sender<ChannelId>>,
+    eof_seen: bool,
 }
 
 impl server::Handler for OneSlot {
@@ -27,8 +28,17 @@ impl server::Handler for OneSlot {
         &mut self,
         channel: Channel<server::Msg>,
         reply: server::ChannelOpenHandle,
-        _: &mut server::Session,
+        session: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        // A server-initiated CLOSE removes the channel before the reciprocal CLOSE arrives.
+        if self.eof_seen
+            && self
+                .active
+                .is_some_and(|id| session.max_packet_size(&id) == 0)
+        {
+            self.active = None;
+            self.eof_seen = false;
+        }
         if self.active.is_some() {
             reply.reject(ChannelOpenFailure::ResourceShortage).await;
         } else {
@@ -52,6 +62,7 @@ impl server::Handler for OneSlot {
         id: ChannelId,
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        self.eof_seen = true;
         self.eof.take().unwrap().send(id).unwrap();
         Ok(())
     }
@@ -62,6 +73,7 @@ impl server::Handler for OneSlot {
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
         assert_eq!(self.active.take(), Some(id));
+        self.eof_seen = false;
         self.closed.send(id).unwrap();
         Ok(())
     }
@@ -78,6 +90,25 @@ async fn polls_pending<T>(future: impl Future<Output = T>) {
 #[tokio::test]
 async fn a_browse_waits_for_the_interrupted_measurements_late_open_to_close() {
     timeout(PROBE_TIMEOUT, verify_handoff()).await.unwrap();
+}
+
+#[tokio::test]
+async fn expired_measurement_does_not_readmit_on_an_idle_transport() {
+    let (opened, _opens) = mpsc::unbounded_channel();
+    let (closed, _closes) = mpsc::unbounded_channel();
+    let (client, peer) = start(OneSlot {
+        opened,
+        closed,
+        delay: None,
+        active: None,
+        eof: None,
+        eof_seen: false,
+    })
+    .await;
+    let earlier = Instant::now() - std::time::Duration::from_secs(1);
+    assert!(admission(&client, &mut None, earlier).await.is_none());
+    client.disconnect().await.unwrap();
+    peer.await.unwrap();
 }
 
 #[tokio::test]
@@ -99,22 +130,15 @@ async fn verify_unanswered_measurement(late: bool) {
         delay: Some(delay),
         active: None,
         eof: None,
+        eof_seen: false,
     })
     .await;
     let measured_channel = unanswered_listing(&client, &mut opens).await;
     if late {
         confirm.send(()).unwrap();
         assert_eq!(closes.recv().await, Some(measured_channel));
-        let slot = client.capacity.acquire(Work::Browse).await;
-        let (channel, _slot) = client
-            .opens
-            .open(&client.handle, Priority::Foreground, Some(slot))
-            .await
-            .unwrap();
-        let admitted = opens.recv().await;
-        assert_ne!(admitted, Some(measured_channel));
-        close_channel(channel).await.unwrap();
-        assert_eq!(closes.recv().await, admitted);
+        let admitted = browse_after_release(&client, &mut opens, measured_channel).await;
+        assert_eq!(closes.recv().await, Some(admitted));
     } else {
         assert!(!confirm.is_closed());
     }
@@ -159,6 +183,7 @@ async fn verify_handoff() {
         delay: Some(delay),
         active: None,
         eof: None,
+        eof_seen: false,
     })
     .await;
     {
@@ -192,24 +217,34 @@ async fn verify_handoff() {
         confirm.send(()).unwrap();
         let (channel, _slot) = (&mut listing).await.unwrap();
         assert_eq!(closes.recv().await.unwrap(), measuring_channel);
-        let browse_channel = opens.recv().await.unwrap();
-        close_channel(channel).await.unwrap();
-        assert_eq!(closes.recv().await.unwrap(), browse_channel);
+        assert_peer_closed(channel, &mut opens, &mut closes).await;
     }
     client.disconnect().await.unwrap();
     peer.await.unwrap();
 }
 
-#[tokio::test]
-async fn a_stalled_yield_reports_busy_without_releasing_the_slot_or_transport() {
-    timeout(PROBE_TIMEOUT, verify_stalled_yield())
-        .await
-        .unwrap();
+async fn assert_peer_closed(
+    channel: Channel<client::Msg>,
+    opens: &mut mpsc::UnboundedReceiver<ChannelId>,
+    closes: &mut mpsc::UnboundedReceiver<ChannelId>,
+) {
+    let browse_channel = opens.recv().await.unwrap();
+    close_channel(channel).await.unwrap();
+    assert_eq!(closes.recv().await.unwrap(), browse_channel);
 }
 
-async fn verify_stalled_yield() {
+#[tokio::test]
+async fn a_stalled_yield_reports_busy_without_releasing_the_slot_or_transport() {
+    for late_close in [true, false] {
+        timeout(PROBE_TIMEOUT, verify_stalled_yield(late_close))
+            .await
+            .unwrap();
+    }
+}
+
+async fn verify_stalled_yield(late_close: bool) {
     let (opened, mut opens) = mpsc::unbounded_channel();
-    let (closed, _closes) = mpsc::unbounded_channel();
+    let (closed, mut closes) = mpsc::unbounded_channel();
     let (observe, eof) = oneshot::channel();
     let (client, peer) = start(OneSlot {
         opened,
@@ -217,19 +252,20 @@ async fn verify_stalled_yield() {
         delay: None,
         active: None,
         eof: Some(observe),
+        eof_seen: false,
     })
     .await;
     let slot = client.capacity.acquire(Work::Ignore).await;
+    let reservation = Arc::downgrade(&slot);
     let (channel, slot) = client
         .opens
         .open(&client.handle, Priority::Foreground, Some(slot))
         .await
         .unwrap();
     let server_channel = opens.recv().await.unwrap();
-    let handoff =
-        client
-            .opens
-            .finish_release(channel, slot.unwrap(), false, std::time::Duration::ZERO);
+    let handoff = client
+        .opens
+        .finish_release(channel, slot.unwrap(), false, Duration::ZERO);
     let error = handoff.await.unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     assert_eq!(eof.await.unwrap(), server_channel);
@@ -244,10 +280,34 @@ async fn verify_stalled_yield() {
         "foreground sent an OPEN before release"
     );
     assert!(!client.is_closed());
-    peer.handle().close(server_channel).await.unwrap();
-    drop(client.capacity.acquire(Work::Browse).await);
+    assert!(reservation.upgrade().is_some());
+    if late_close {
+        peer.handle().close(server_channel).await.unwrap();
+        let admitted = browse_after_release(&client, &mut opens, server_channel).await;
+        assert_eq!(closes.recv().await, Some(admitted));
+    }
+    let capacity = client.capacity.clone();
     client.disconnect().await.unwrap();
     peer.await.unwrap();
+    drop(capacity.acquire(Work::Browse).await);
+    assert!(reservation.upgrade().is_none());
+}
+
+async fn browse_after_release(
+    client: &Session,
+    opens: &mut mpsc::UnboundedReceiver<ChannelId>,
+    previous: ChannelId,
+) -> ChannelId {
+    let browse = client.capacity.acquire(Work::Browse).await;
+    let (channel, _browse) = client
+        .opens
+        .open(&client.handle, Priority::Foreground, Some(browse))
+        .await
+        .unwrap();
+    let admitted = opens.recv().await.unwrap();
+    assert_ne!(admitted, previous);
+    close_channel(channel).await.unwrap();
+    admitted
 }
 
 async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {

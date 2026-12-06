@@ -126,6 +126,8 @@ pub struct Pool {
     ssh_keys: Option<tokio::task::JoinHandle<io::Result<Vec<PathBuf>>>>,
     #[cfg(test)]
     pub(crate) before_execute: Option<BeforeExecute>,
+    #[cfg(test)]
+    before_sftp: Option<fn(&Request)>,
 }
 
 #[cfg(test)]
@@ -164,10 +166,12 @@ impl Pool {
             ssh_keys: None,
             #[cfg(test)]
             before_execute: None,
+            #[cfg(test)]
+            before_sftp: None,
         })
     }
 
-    /// Attach the example or test session to the preview pane on the right.
+    /// Attach a borrowed session for integration tests that also inspect the same session.
     pub fn attach_sftp(&mut self, session: Arc<crate::ssh::Session>) {
         self.install_connection(1, ssh::Connection::borrowed(session));
     }
@@ -272,8 +276,19 @@ impl Pool {
                 let (signal, cancelled) = oneshot::channel();
                 lane.running[slot] = Some(Cancellation::Sftp(Some(signal)));
                 let sftp = self.sftp[request.pane].clone();
+                #[cfg(test)]
+                let before_sftp = self.before_sftp;
                 runtime.spawn(async move {
-                    let value = ssh::execute_sftp(sftp, &request.kind, cancelled).await;
+                    let work = request.clone();
+                    let result = tokio::spawn(async move {
+                        #[cfg(test)]
+                        if let Some(before_sftp) = before_sftp {
+                            before_sftp(&work);
+                        }
+                        ssh::execute_sftp(sftp, &work.kind, cancelled).await
+                    })
+                    .await;
+                    let value = worker_result(&request.kind, result);
                     let _ = sender.send(finished(index, slot, request, value));
                 });
             } else {
@@ -285,25 +300,26 @@ impl Pool {
                 let before_execute = self.before_execute.clone();
                 runtime.spawn(async move {
                     let work = request.clone();
-                    let value = tokio::task::spawn_blocking(move || {
+                    let result = tokio::task::spawn_blocking(move || {
                         #[cfg(test)]
                         if let Some(before_execute) = before_execute {
                             before_execute(&work, &cancelled);
                         }
                         execute_work(&work, &context, &cancelled, refresh, &metrics)
                     })
-                    .await
-                    .unwrap_or_else(|error| {
-                        Value::Failed(format!(
-                            "{} worker failed: {error}",
-                            request.kind.worker_name()
-                        ))
-                    });
+                    .await;
+                    let value = worker_result(&request.kind, result);
                     let _ = sender.send(finished(index, slot, request, value));
                 });
             }
         }
     }
+}
+
+fn worker_result(kind: &RequestKind, result: Result<Value, tokio::task::JoinError>) -> Value {
+    result.unwrap_or_else(|error| {
+        Value::Failed(format!("{} worker failed: {error}", kind.worker_name()))
+    })
 }
 
 fn finished(lane: usize, slot: usize, request: Request, value: Value) -> Finished {
