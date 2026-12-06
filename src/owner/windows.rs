@@ -3,7 +3,7 @@ use super::OwnerDisplay;
 
 #[allow(unsafe_code, reason = "Audited read-only opened-file SSH ACL adapter")]
 mod ssh_config;
-pub(crate) use ssh_config::check_ssh_config;
+pub(crate) use ssh_config::{check_private_key, check_ssh_config};
 
 pub mod runtime;
 

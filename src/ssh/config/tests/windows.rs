@@ -1,5 +1,8 @@
 use super::{fixture, write_config};
-use crate::{owner::windows::check_ssh_config, ssh::dialog::Auth};
+use crate::{
+    owner::windows::{check_private_key, check_ssh_config},
+    ssh::dialog::Auth,
+};
 use std::{fs, io, path::Path, process::Command};
 
 fn powershell(script: &str) -> Command {
@@ -22,7 +25,8 @@ pub(super) fn set_acl(path: &Path, untrusted_access: &str, set_user_owner: bool)
         $ErrorActionPreference = 'Stop'
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         $acl = Get-Acl -LiteralPath $env:TFM_ACL_FIXTURE
-        $sddl = \"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${sid})(A;;$($env:TFM_ACL_ACCESS);;;WD)\"
+        $sddl = \"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${sid})\"
+        if ($env:TFM_ACL_ACCESS) { $sddl += \"(A;;$($env:TFM_ACL_ACCESS);;;WD)\" }
         $acl.SetSecurityDescriptorSddlForm($sddl, [Security.AccessControl.AccessControlSections]::Access)
         if ($env:TFM_ACL_SET_OWNER -eq 'true') {
             $acl.SetOwner([Security.Principal.SecurityIdentifier]::new($sid))
@@ -33,6 +37,28 @@ pub(super) fn set_acl(path: &Path, untrusted_access: &str, set_user_owner: bool)
         .env("TFM_ACL_FIXTURE", path)
         .env("TFM_ACL_ACCESS", untrusted_access)
         .env("TFM_ACL_SET_OWNER", set_user_owner.to_string()));
+}
+
+#[test]
+fn private_key_permissions_follow_the_opened_file() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("identity");
+    fs::write(&path, "key").unwrap();
+    set_acl(&path, "FR", true);
+    let opened = fs::File::open(&path).unwrap();
+    check_ssh_config(&opened, true).unwrap();
+    assert_eq!(
+        check_private_key(&opened).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    fs::rename(&path, root.path().join("old-identity")).unwrap();
+    fs::write(&path, "key").unwrap();
+    set_acl(&path, "", true);
+    check_private_key(&fs::File::open(&path).unwrap()).unwrap();
+    assert_eq!(
+        check_private_key(&opened).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
 }
 
 #[test]

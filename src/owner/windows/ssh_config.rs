@@ -8,7 +8,7 @@ use std::{
     ptr,
 };
 use windows_sys::Win32::{
-    Foundation::{GENERIC_ALL, GENERIC_WRITE},
+    Foundation::{GENERIC_ALL, GENERIC_READ, GENERIC_WRITE},
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
         Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
@@ -18,8 +18,8 @@ use windows_sys::Win32::{
         WinLocalSystemSid,
     },
     Storage::FileSystem::{
-        DELETE, FILE_APPEND_DATA, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, WRITE_DAC,
-        WRITE_OWNER,
+        DELETE, FILE_APPEND_DATA, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_READ_EA,
+        FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
     },
     System::{
         SystemServices::{
@@ -61,8 +61,17 @@ const WRITE_ACCESS: u32 = FILE_WRITE_DATA
     | GENERIC_WRITE
     | GENERIC_ALL
     | MAXIMUM_ALLOWED;
+const READ_ACCESS: u32 = FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_READ_EA | GENERIC_READ;
 
 pub(crate) fn check_ssh_config(file: &File, user_config: bool) -> io::Result<()> {
+    check_file(file, user_config, WRITE_ACCESS)
+}
+
+pub(crate) fn check_private_key(file: &File) -> io::Result<()> {
+    check_file(file, true, WRITE_ACCESS | READ_ACCESS)
+}
+
+fn check_file(file: &File, user_config: bool, forbidden_access: u32) -> io::Result<()> {
     let (mut owner, mut acl, mut descriptor) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
     // SAFETY: the open File keeps the handle alive, and every non-null output
     // points to writable storage. The returned owner and ACL borrow descriptor.
@@ -98,7 +107,7 @@ pub(crate) fn check_ssh_config(file: &File, user_config: bool) -> io::Result<()>
         if owner.is_null() || IsValidSid(owner) == 0 || !trusted(owner, user) {
             return Err(denied("Untrusted SSH configuration file owner"));
         }
-        check_acl(acl, user)
+        check_acl(acl, user, forbidden_access)
     }
 }
 
@@ -140,7 +149,7 @@ fn current_user(buffer: &mut MaybeUninit<TokenBuffer>) -> io::Result<PSID> {
 }
 
 /// The caller keeps the file's descriptor and optional user SID alive.
-unsafe fn check_acl(acl: *const ACL, user: PSID) -> io::Result<()> {
+unsafe fn check_acl(acl: *const ACL, user: PSID, forbidden_access: u32) -> io::Result<()> {
     // SAFETY: a non-null ACL comes from the live security descriptor.
     // IsValidAcl checks that the ACEs fit in the ACL before we read AceCount.
     // GetAce receives an in-range index and writable output and, on success,
@@ -155,14 +164,14 @@ unsafe fn check_acl(acl: *const ACL, user: PSID) -> io::Result<()> {
             if GetAce(acl, index, &mut ace) == 0 {
                 return Err(io::Error::last_os_error());
             }
-            check_ace(ace.cast(), user)?;
+            check_ace(ace.cast(), user, forbidden_access)?;
         }
     }
     Ok(())
 }
 
 /// The caller supplies an ACE from the validated ACL and optional user SID.
-unsafe fn check_ace(ace: *const ACE_HEADER, user: PSID) -> io::Result<()> {
+unsafe fn check_ace(ace: *const ACE_HEADER, user: PSID, forbidden_access: u32) -> io::Result<()> {
     // SAFETY: GetAce supplies an aligned header inside the validated ACL.
     // The descriptor outlives this borrow. Only the supported allow layouts
     // reach check_allow, which checks their size before reading the body.
@@ -177,16 +186,24 @@ unsafe fn check_ace(ace: *const ACE_HEADER, user: PSID) -> io::Result<()> {
             | ACCESS_DENIED_CALLBACK_ACE_TYPE
             | ACCESS_DENIED_OBJECT_ACE_TYPE
             | ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE => Ok(()),
-            ACCESS_ALLOWED_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_ACE_TYPE => {
-                check_allow(ace.cast(), usize::from(header.AceSize), user)
-            }
+            ACCESS_ALLOWED_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_ACE_TYPE => check_allow(
+                ace.cast(),
+                usize::from(header.AceSize),
+                user,
+                forbidden_access,
+            ),
             _ => Err(denied("Unsupported SSH configuration file access rule")),
         }
     }
 }
 
 /// The caller supplies the ACE and its validated byte extent.
-unsafe fn check_allow(ace: *const ACCESS_ALLOWED_ACE, size: usize, user: PSID) -> io::Result<()> {
+unsafe fn check_allow(
+    ace: *const ACCESS_ALLOWED_ACE,
+    size: usize,
+    user: PSID,
+    forbidden_access: u32,
+) -> io::Result<()> {
     const SID_OFFSET: usize = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
     // SAFETY: the ACE's checked extent covers the aligned mask and the SID
     // header before either is read. The subauthority count is one byte.
@@ -203,8 +220,13 @@ unsafe fn check_allow(ace: *const ACCESS_ALLOWED_ACE, size: usize, user: PSID) -
         if size < SID_OFFSET + sid_size || IsValidSid(sid) == 0 {
             return Err(denied("Invalid SSH configuration file trustee"));
         }
-        if (*ace).Mask & WRITE_ACCESS != 0 && !trusted(sid, user) {
-            return Err(denied("Unsafe SSH configuration file write permissions"));
+        if (*ace).Mask & forbidden_access != 0 && !trusted(sid, user) {
+            let reason = if forbidden_access & READ_ACCESS != 0 {
+                "Unsafe SSH private key access permissions"
+            } else {
+                "Unsafe SSH configuration file write permissions"
+            };
+            return Err(denied(reason));
         }
     }
     Ok(())

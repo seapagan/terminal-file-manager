@@ -162,9 +162,20 @@ pub(super) fn bytes(file: File, limit: usize, exceeded: &str) -> io::Result<Vec<
 }
 
 pub(super) fn key_bytes(path: &Path) -> io::Result<Option<CryptoVec>> {
+    read_key_bytes(path, false)
+}
+
+pub(super) fn private_key_bytes(path: &Path) -> io::Result<Option<CryptoVec>> {
+    read_key_bytes(path, true)
+}
+
+fn read_key_bytes(path: &Path, private: bool) -> io::Result<Option<CryptoVec>> {
     let Some(mut file) = regular(path)? else {
         return Ok(None);
     };
+    if private {
+        check_private_key(&file)?;
+    }
     let size = checked_size(&file, KEY_BYTES, "SSH key file exceeds 256 KiB")?;
     // Read directly into zeroizing storage, including the final EOF check.
     let mut bytes = CryptoVec::new_zeroed(size + 1);
@@ -174,6 +185,24 @@ pub(super) fn key_bytes(path: &Path) -> io::Result<Option<CryptoVec>> {
     }
     bytes.resize(size);
     Ok(Some(bytes))
+}
+
+#[cfg(unix)]
+fn check_private_key(file: &File) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    if metadata.uid() == nix::unistd::getuid().as_raw() && metadata.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "SSH private key permissions are too open",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn check_private_key(file: &File) -> io::Result<()> {
+    crate::owner::windows::check_private_key(file)
 }
 
 fn checked_size(file: &File, limit: usize, exceeded: &str) -> io::Result<usize> {

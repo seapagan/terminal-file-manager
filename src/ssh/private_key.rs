@@ -88,7 +88,7 @@ pub(crate) async fn read_private_key(
     let path = path.to_path_buf();
     let passphrase = passphrase.map(CryptoVec::from);
     files::blocking(move || {
-        let bytes = files::key_bytes(&path)?
+        let bytes = files::private_key_bytes(&path)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "SSH private key not found"))?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -158,5 +158,30 @@ mod tests {
 
         let error = read_private_key(&path, None).await.err().unwrap();
         assert!(error.to_string().contains("256 KiB"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rejects_exposed_private_key_but_allows_a_public_sidecar() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("identity");
+        let key = PrivateKey::from(Ed25519Keypair::from_seed(&[14; 32]));
+        key.write_openssh_file(&path, LineEnding::LF).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let error = read_private_key(&path, None).await.err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "SSH private key permissions are too open"
+        );
+        key.public_key()
+            .write_openssh_file(path.with_extension("pub"))
+            .unwrap();
+        let allowed = super::super::identity::keys(std::slice::from_ref(&path))
+            .await
+            .unwrap();
+        assert_eq!(allowed[0].key_data(), key.public_key().key_data());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(read_private_key(&path, None).await.is_ok());
     }
 }
