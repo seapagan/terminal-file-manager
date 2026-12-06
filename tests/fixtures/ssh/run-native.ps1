@@ -351,7 +351,7 @@ finally {
         }
         else {
             # Native rm preserves filenames that PowerShell cannot decode.
-            & rm -rf -- $root
+            & /bin/rm -rf -- $root
             if ($LASTEXITCODE -ne 0) { throw 'Could not remove the native fixture directory.' }
         }
     }

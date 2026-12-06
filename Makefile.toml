@@ -446,7 +446,7 @@ $findings = @(foreach ($launcher in @('run.ps1', 'run-native.ps1', 'verify-conso
     Invoke-ScriptAnalyzer -Path "tests/fixtures/ssh/$launcher"
 })
 if ($findings.Count) {
-    $findings | Format-List RuleName, Severity, Line, Message
+    $findings | Format-List RuleName, Severity, ScriptName, Line, Message
     exit 1
 }
 ''']
