@@ -427,3 +427,37 @@ fn rejects_system_config_owned_by_an_unprivileged_user() {
         .unwrap();
     assert!(error.to_string().contains("owner"), "{error}");
 }
+
+#[test]
+fn discovery_rechecks_aliases_from_token_expanded_includes() {
+    let (root, config) = fixture("Host *\n Port 2222\n Include conf.d/%p.conf by-name/%n.conf\n");
+    let ssh = root.path().join(".ssh");
+    fs::create_dir_all(ssh.join("conf.d")).unwrap();
+    fs::create_dir(ssh.join("by-name")).unwrap();
+    write_config(
+        ssh.join("conf.d/22.conf"),
+        "Host wrong-port\n HostName wrong.invalid\n",
+    )
+    .unwrap();
+    write_config(
+        ssh.join("conf.d/2222.conf"),
+        "Host service\n HostName chosen.invalid\n",
+    )
+    .unwrap();
+    write_config(
+        ssh.join("by-name/named.conf"),
+        "Host named wrong-name\n HostName named.invalid\n",
+    )
+    .unwrap();
+    assert_eq!(config.aliases().unwrap(), ["named", "service"]);
+    for (alias, host) in [("named", "named.invalid"), ("service", "chosen.invalid")] {
+        let resolved = config.resolve_route(alias, &Auth::Automatic).unwrap();
+        assert_eq!(
+            (
+                resolved.destination.endpoint.host.as_str(),
+                resolved.destination.endpoint.port
+            ),
+            (host, 2222)
+        );
+    }
+}

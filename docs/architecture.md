@@ -257,6 +257,13 @@ Each hop verifies trust and authenticates independently. TFM refuses executable
 `ProxyCommand` and settings that require unsupported routing, authentication
 or trust.
 
+The host picker probes Include paths whose tokens depend on the destination.
+It lists a candidate only if resolving that candidate reaches its declaration.
+An alias that cannot be inferred from a literal `Host` entry within the bounded
+Include scan can still be entered directly. Candidate discovery works within
+individual path components, so a token whose value introduces directory
+separators may require entering the alias directly.
+
 Host verification reads up to 16 MiB across the configured known-hosts files.
 That fits over 100,000 typical Ed25519 entries. Identity files have a 256 KiB
 limit per file. TFM reads only regular files and stops waiting for these

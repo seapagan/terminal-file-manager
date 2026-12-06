@@ -21,56 +21,56 @@ impl Reader<'_> {
 
     fn include_files(&mut self, patterns: Vec<String>, source: Source<'_>) -> io::Result<()> {
         for pattern in patterns {
-            let path = match self.include_path(&pattern, source) {
+            let (path, speculative) = match self.include_path(&pattern, source) {
                 Err(_) if self.host.is_none() && self.conditional_depth != 0 => continue,
                 result => result?,
             };
-            if let Some(path) = path {
-                for file in expand_glob(&path)? {
-                    self.file(&file, source)?;
-                }
-            }
+            let paths = expand_glob(&path)?;
+            self.conditional_depth += usize::from(speculative);
+            let result = paths.iter().try_for_each(|file| self.file(file, source));
+            self.conditional_depth -= usize::from(speculative);
+            result?;
         }
         Ok(())
     }
 
-    fn include_path(&self, pattern: &str, source: Source<'_>) -> io::Result<Option<PathBuf>> {
+    fn include_path(&self, pattern: &str, source: Source<'_>) -> io::Result<(PathBuf, bool)> {
         if pattern.is_empty() || pattern.contains("${") {
             return Err(invalid("Unsupported SSH Include path expansion"));
         }
-        let Some(value) = self.expand_include(pattern)? else {
-            return Ok(None);
-        };
+        let (value, speculative) = self.expand_include(pattern)?;
         if value.starts_with('~')
             && (!value.starts_with("~/") || matches!(source, Source::System(_)))
         {
             return Err(invalid("Unsupported SSH Include path expansion"));
         }
-        Ok(Some(
+        Ok((
             source
                 .base()
                 .join(key_picker::expand(Path::new(&value), self.home)),
+            speculative,
         ))
     }
 
-    fn expand_include(&self, pattern: &str) -> io::Result<Option<String>> {
+    fn expand_include(&self, pattern: &str) -> io::Result<(String, bool)> {
         let hostname = self
             .host
             .as_deref()
             .map(|alias| self.include_hostname(alias))
             .transpose()?;
-        let mut unresolved = false;
+        let mut speculative = false;
         let value = super::super::expand(pattern, |token| {
-            let value = self.include_token(token, hostname.as_deref());
-            if value.is_none() && self.host.is_none() && matches!(token, 'h' | 'n' | 'k') {
-                unresolved = true;
-                Some("")
+            if self.host.is_none() && matches!(token, 'h' | 'n' | 'k' | 'p' | 'r') {
+                // Values selected by conditional settings are only known when
+                // resolving a host. Collect candidates and resolve each by name.
+                speculative = true;
+                Some(if token == 'p' { "[0-9]*" } else { "*" })
             } else {
-                value
+                self.include_token(token, hostname.as_deref())
             }
         })
         .map_err(|_| invalid("Unsupported SSH Include path expansion"))?;
-        Ok((!unresolved).then_some(value))
+        Ok((value, speculative))
     }
 
     fn include_hostname(&self, alias: &str) -> io::Result<String> {

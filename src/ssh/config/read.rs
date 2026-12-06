@@ -152,16 +152,6 @@ impl<'a> Reader<'a> {
             return self.include(words, source, conditional);
         }
         if self.host.is_none() {
-            if self.conditional_depth == 0
-                && !conditional
-                && words.len() == 1
-                && matches!(
-                    keyword.as_str(),
-                    "user" | "port" | "hostname" | "hostkeyalias"
-                )
-            {
-                self.options.0.entry(keyword).or_insert(words);
-            }
             return Ok(());
         }
         let result = self.options.apply(keyword.clone(), words);
