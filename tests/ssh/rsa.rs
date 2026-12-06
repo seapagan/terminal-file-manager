@@ -117,7 +117,7 @@ async fn connect_to_rsa_server(
     (attempt, events, server)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rsa_signs_with_the_server_sha2_algorithm_and_never_offers_sha1() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("rsa-fixture");
@@ -153,4 +153,32 @@ async fn rsa_signs_with_the_server_sha2_algorithm_and_never_offers_sha1() {
         events.try_recv(),
         Err(mpsc::error::TryRecvError::Disconnected)
     );
+    rsa_host_size_is_checked_before_trust(key).await;
+}
+
+async fn rsa_host_size_is_checked_before_trust(host: PrivateKey) {
+    let config = Arc::new(server::Config {
+        keys: vec![host],
+        ..Default::default()
+    });
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (observed, mut offers) = mpsc::unbounded_channel();
+    let peer = PeerKey {
+        key: fixture_key(2).public_key().clone(),
+        observed,
+    };
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        server::run_stream(config, socket, peer).await?.await
+    });
+    crate::sftp::browser::hosts::denied_key_policy(
+        port,
+        "RequiredRSASize 8192",
+        "",
+        "SSH host key does not satisfy",
+        None,
+    );
+    assert!(timeout(LIMIT, server).await.unwrap().unwrap().is_err());
+    assert!(offers.try_recv().is_err());
 }

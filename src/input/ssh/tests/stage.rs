@@ -117,6 +117,26 @@ async fn adjacent_authentication_rounds_require_fresh_input() {
     assert_eq!(second.await.unwrap()[0].as_ref(), b"second");
 }
 
+#[tokio::test]
+async fn held_enter_cannot_answer_a_new_round_before_release() {
+    let mut controller = password_form();
+    press(&mut controller, KeyCode::Enter, KeyModifiers::NONE);
+    let reply = authentication_round(&mut controller).await;
+    for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
+        input(
+            &mut controller,
+            Event::Key(KeyEvent::new_with_kind(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+                kind,
+            )),
+        );
+        assert!(controller.app.ssh_dialog.as_ref().unwrap().round.is_some());
+    }
+    press(&mut controller, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(reply.await.unwrap()[0].is_empty());
+}
+
 #[test]
 fn enter_on_new_host_verification_keeps_cancel_selected() {
     let mut controller = password_form();

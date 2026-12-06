@@ -117,10 +117,17 @@ pub(super) async fn rsa_hash(
         .best_supported_rsa_hash()
         .await
         .map_err(|e| io::Error::other(format!("Could not determine SSH RSA algorithms: {e}")))?;
+    Ok(select_rsa_hash(policy, supported))
+}
+
+pub(super) fn select_rsa_hash(
+    policy: &KeyPolicy,
+    supported: Option<Option<HashAlg>>,
+) -> Option<HashAlg> {
     // Russh exposes the strongest advertised RSA hash. If policy excludes
     // SHA-512, let the unsigned public-key offer negotiate allowed SHA-256.
     // Some(None) is an explicit legacy SHA-1-only offer and is never used.
-    Ok(match supported {
+    match supported {
         Some(Some(best)) if policy.permits_rsa_hash(best) => Some(best),
         Some(Some(HashAlg::Sha512)) if policy.permits_rsa_hash(HashAlg::Sha256) => {
             Some(HashAlg::Sha256)
@@ -128,7 +135,7 @@ pub(super) async fn rsa_hash(
         None if policy.permits_rsa_hash(HashAlg::Sha256) => Some(HashAlg::Sha256),
         None => policy.rsa_hashes().next(),
         _ => None,
-    })
+    }
 }
 
 #[cfg(test)]

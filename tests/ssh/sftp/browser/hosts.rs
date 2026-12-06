@@ -1,5 +1,72 @@
 use super::*;
 
+pub(crate) fn denied_key_policy(
+    port: u16,
+    settings: &str,
+    method: &str,
+    notice: &str,
+    trusted: Option<&russh::keys::PublicKey>,
+) {
+    let home = Home::new(port);
+    fs::write(
+        home.root.path().join(".ssh/config"),
+        format!("Host lab\nHostName 127.0.0.1\nPort {port}\nUser {USER}\n{settings}\n"),
+    )
+    .unwrap();
+    let form = format!("lab{method}\r");
+    let known_hosts = home.known_hosts();
+    if let Some(key) = trusted {
+        write_hashed_host(&known_hosts, &format!("[127.0.0.1]:{port}"), key);
+    }
+    let original = fs::read(&known_hosts).ok();
+    let output = home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", form.as_str()),
+        (notice, "\x1b"),
+        ("local-marker", "q"),
+    ]);
+    assert!(!output.contains("Verify SSH host"));
+    assert_eq!(fs::read(known_hosts).ok(), original);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn public_key_policy_rejects_an_explicit_key_before_an_offer() {
+    let (send, mut offers) = mpsc::unbounded_channel();
+    let peer = Peer::start_with(Subsystem {
+        key_offers: Some(send),
+        ..Default::default()
+    })
+    .await;
+    denied_key_policy(
+        peer.port,
+        "PubkeyAcceptedAlgorithms rsa-sha2-256",
+        "\t\x1b[C\t~/.ssh/fixture-identity",
+        "SSH private key is excluded",
+        Some(&peer.host_key),
+    );
+    let _ = peer.server_finished().await;
+    assert!(offers.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_agent_respects_the_configured_disablement() {
+    let (send, mut offers) = mpsc::unbounded_channel();
+    let peer = Peer::start_with(Subsystem {
+        key_offers: Some(send),
+        ..Default::default()
+    })
+    .await;
+    denied_key_policy(
+        peer.port,
+        "IdentityAgent none\nIdentityFile ~/.ssh/fixture-identity",
+        "\t\x1b[C\x1b[C\x1b[C",
+        "SSH config disables the agent",
+        Some(&peer.host_key),
+    );
+    let _ = peer.server_finished().await;
+    assert!(offers.try_recv().is_err());
+}
+
 #[test]
 fn partial_openssh_discovery_warns_and_keeps_a_valid_alias_selectable() {
     let home = Home::new(2222);

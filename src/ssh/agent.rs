@@ -214,4 +214,19 @@ fn only_a_signer_refusal_on_a_live_transport_can_continue() {
         agent_inventory_error(Error::AgentProtocolError).kind(),
         io::ErrorKind::InvalidData
     );
+    assert_eq!(
+        agent_inventory_error(Error::AgentFailure).kind(),
+        io::ErrorKind::Other
+    );
+    assert_eq!(
+        agent_factor(
+            Authentication::Password,
+            Ok(client::AuthResult::Success),
+            true
+        )
+        .err()
+        .unwrap()
+        .kind(),
+        io::ErrorKind::BrokenPipe
+    );
 }
