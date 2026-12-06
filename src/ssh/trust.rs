@@ -165,9 +165,9 @@ impl Records {
         let Some(file) = files::regular(path)? else {
             return Ok(None);
         };
-        let data = files::text(file, *remaining, LIMIT_MESSAGE)?;
+        let data = files::bytes(file, *remaining, LIMIT_MESSAGE)?;
         *remaining -= data.len();
-        for (index, line) in data.lines().enumerate() {
+        for (index, line) in data.split(|&byte| byte == b'\n').enumerate() {
             if let Some(entry) = entry_for(line, identity)
                 .map_err(|error| io::Error::other(format!("line {}: {error}", index + 1)))?
             {
@@ -186,26 +186,31 @@ impl Records {
     }
 }
 
-fn entry_for(line: &str, identity: &str) -> Result<Option<Entry>, String> {
-    let mut words = line.split_ascii_whitespace();
-    let Some(mut hosts) = words.next().filter(|word| !word.starts_with('#')) else {
+fn entry_for(line: &[u8], identity: &str) -> Result<Option<Entry>, String> {
+    let mut words = line
+        .split(u8::is_ascii_whitespace)
+        .filter(|word| !word.is_empty());
+    let Some(first) = words.next().filter(|word| !word.starts_with(b"#")) else {
         return Ok(None);
     };
-    if hosts.starts_with('@') {
-        hosts = words.next().ok_or("missing host pattern")?;
-    }
-    let patterns = parse_patterns(hosts)?;
+    let marker = first.starts_with(b"@").then_some(first);
+    let hosts = if marker.is_some() {
+        words.next().ok_or("missing host pattern")?
+    } else {
+        first
+    };
+    let patterns = parse_patterns(std::str::from_utf8(hosts).map_err(|_| "invalid host pattern")?)?;
     if !matches(&patterns, identity) {
         return Ok(None);
     }
-    // Normalize the field separators for ssh-key's OpenSSH parser.
-    line.split_ascii_whitespace()
-        .take(if line.trim_start().starts_with('@') {
-            4
-        } else {
-            3
-        })
-        .collect::<Vec<_>>()
+    // ssh-key needs text for the applicable record, excluding its optional comment.
+    marker
+        .into_iter()
+        .chain([hosts])
+        .chain(words.take(2))
+        .map(std::str::from_utf8)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("invalid host key entry: {error}"))?
         .join(" ")
         .parse()
         .map(Some)

@@ -37,12 +37,12 @@ fn rejects_oversized_trust_file_even_with_a_matching_key() {
 fn recognizes_an_openssh_hash_and_keeps_ports_separate() {
     let line = "|1|O33ESRMWPVkMYIwJ1Uw+n877jTo=|nuuC5vEqXlEZ/8BXQR7m619W6Ak= ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILIG2T/B0l0gaqj3puu510tu9N1OkQ4znY3LYuEm5zCF";
     assert!(
-        entry_for(line, &identity("EXAMPLE.COM", 22))
+        entry_for(line.as_bytes(), &identity("EXAMPLE.COM", 22))
             .unwrap()
             .is_some()
     );
     assert!(
-        entry_for(line, &identity("EXAMPLE.COM", 2222))
+        entry_for(line.as_bytes(), &identity("EXAMPLE.COM", 2222))
             .unwrap()
             .is_none()
     );
@@ -199,5 +199,65 @@ fn irrelevant_malformed_records_do_not_mask_matching_revocation() {
     ] {
         fs::write(path, format!("{valid}{malformed}\n")).unwrap();
         assert!(files.load("test.example").is_err(), "{malformed}");
+    }
+}
+
+#[test]
+fn trust_records_ignore_non_utf8_comments_and_unrelated_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("known_hosts");
+    let files = Files::new(vec![path.clone()], vec![], false);
+    let trusted = key(1);
+    let encoded = trusted.to_openssh().unwrap();
+    let mut original = b"# \xff\nunrelated.example \xfe\n".to_vec();
+    for (prefix, host) in [
+        ("", "lab"),
+        ("@revoked ", "revoked"),
+        ("@cert-authority ", "ca"),
+    ] {
+        original.extend(format!("{prefix}{host}\t{encoded} comment ").as_bytes());
+        original.extend(b"\xff\r\n");
+    }
+    fs::write(&path, &original).unwrap();
+    for (host, verdict) in [
+        ("lab", Verdict::Known),
+        ("unlisted", Verdict::Unknown),
+        ("revoked", Verdict::Revoked),
+        ("ca", Verdict::CertificateAuthority),
+    ] {
+        assert_eq!(
+            files.load(host).unwrap().verify(&trusted),
+            verdict,
+            "{host}"
+        );
+    }
+    files.confirm("new", &trusted, true).unwrap();
+    assert!(fs::read(&path).unwrap().starts_with(&original));
+    assert_eq!(files.load("new").unwrap().verify(&trusted), Verdict::Known);
+}
+
+#[test]
+fn non_utf8_in_security_fields_fails_closed() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("known_hosts");
+    let files = Files::new(vec![path.clone()], vec![], false);
+    for (line, diagnostic) in [
+        (b"*\xff ssh-ed25519 key".as_slice(), "invalid host pattern"),
+        (
+            b"lab ssh-ed25519 key\xff".as_slice(),
+            "invalid host key entry",
+        ),
+        (
+            b"@revoked\xff lab ssh-ed25519 key".as_slice(),
+            "invalid host key entry",
+        ),
+        (
+            b"@cert-authority lab ssh-ed25519 key\xff".as_slice(),
+            "invalid host key entry",
+        ),
+    ] {
+        fs::write(&path, line).unwrap();
+        let error = files.load("lab").err().unwrap();
+        assert!(error.to_string().contains(diagnostic), "{error}");
     }
 }

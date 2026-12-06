@@ -152,6 +152,15 @@ pub(super) fn text(file: File, limit: usize, exceeded: &str) -> io::Result<Strin
     Ok(text)
 }
 
+pub(super) fn bytes(file: File, limit: usize, exceeded: &str) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(checked_size(&file, limit, exceeded)?);
+    file.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(limit_error(exceeded));
+    }
+    Ok(bytes)
+}
+
 pub(super) fn key_bytes(path: &Path) -> io::Result<Option<CryptoVec>> {
     let Some(mut file) = regular(path)? else {
         return Ok(None);
