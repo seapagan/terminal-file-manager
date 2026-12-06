@@ -352,6 +352,38 @@ function Test-FixtureListenerClosed {
     throw "A fixture listener is still open on port $($Ports -join ', ')."
 }
 
+function Expand-FixtureWin32OpenSsh {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string] $Root)
+    if (-not $PSCmdlet.ShouldProcess($Root, 'Extract verified Win32 OpenSSH fixture')) { return }
+    $release = '10.4.0.0p1-Preview'
+    switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
+        'X64' {
+            $bundle = 'OpenSSH-Win64'
+            $sha256 = 'b67ff8becd203502190ec42ac7787c24c2cd3325ed7700485fe7a1c83d2a7957'
+        }
+        'Arm64' {
+            $bundle = 'OpenSSH-ARM64'
+            $sha256 = 'd2b1928225479fec9e0c938f527fdb5ed676446cca1bbcc5af84aca1f272842e'
+        }
+        default { throw 'Windows password testing requires an x64 or ARM64 runner.' }
+    }
+    $archive = Join-Path $Root "$bundle.zip"
+    $zipUrl = "https://github.com/PowerShell/Win32-OpenSSH/releases/download/$release/$bundle.zip"
+    Invoke-WebRequest -Uri $zipUrl -OutFile $archive -TimeoutSec 60
+    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $sha256) {
+        throw "Win32 OpenSSH $release $bundle archive failed SHA256 verification."
+    }
+    Expand-Archive -LiteralPath $archive -DestinationPath $Root
+    $directory = Join-Path $Root $bundle
+    foreach ($file in @('sshd.exe', 'sshd-session.exe', 'sshd-auth.exe', 'libcrypto.dll')) {
+        if (-not [IO.File]::Exists((Join-Path $directory $file))) {
+            throw "The verified Win32 OpenSSH archive is missing $file."
+        }
+    }
+    return $directory
+}
+
 $sshKeygen = (Get-Command -Name ssh-keygen -CommandType Application | Select-Object -First 1).Source
 $user = [Environment]::UserName
 if ($IsolatedPassword -and -not $IsLinux) { throw 'Isolated password authentication requires Linux Bubblewrap namespaces.' }
@@ -374,7 +406,9 @@ else {
     $sshAgent = (Get-Command -Name ssh-agent -CommandType Application | Select-Object -First 1).Source
     $sshAdd = (Get-Command -Name ssh-add -CommandType Application | Select-Object -First 1).Source
 }
-if (-not [IO.File]::Exists($sshd)) { throw "Install the native OpenSSH server at $sshd." }
+if (-not ($IsWindows -and $HostedPassword) -and -not [IO.File]::Exists($sshd)) {
+    throw "Install the native OpenSSH server at $sshd."
+}
 if ($user -cnotmatch '^[a-zA-Z0-9_.-]+$') { throw 'Use a simple local account name for the OpenSSH fixture.' }
 
 $contract = $IsolatedContract
@@ -410,6 +444,7 @@ $macMembershipOwned = $false
 $accountHome = $null
 $windowsAccount = $null
 $windowsProfileScope = $null
+$windowsPreview = $null
 $windowsTaskRetired = $false
 $windowsListenersClosed = $false
 if ($IsWindows -and $HostedPassword) { . (Join-Path $PSScriptRoot 'windows-profile.ps1') }
@@ -432,6 +467,10 @@ try {
         $acl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;$($identity.User.Value))",
             [Security.AccessControl.AccessControlSections]::Access)
         Set-Acl -LiteralPath $root -AclObject $acl
+        if ($HostedPassword) {
+            $windowsPreview = (Expand-FixtureWin32OpenSsh -Root $root).Replace('\', '/')
+            $sshd = "$windowsPreview/sshd.exe"
+        }
     }
     [IO.Directory]::CreateDirectory($fixture) | Out-Null
     [IO.Directory]::CreateDirectory($local) | Out-Null
@@ -456,9 +495,9 @@ try {
             $windowsProfileScope = Get-FixtureWindowsProfileScope -Account $windowsAccount
             Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $windowsAccount
             [IO.Directory]::CreateDirectory($remote) | Out-Null
-            foreach ($path in @($rootPath, $fixture, "$fixture/authorized_keys", $remote)) {
+            foreach ($path in @($rootPath, $fixture, "$fixture/authorized_keys", $remote, $windowsPreview)) {
                 $acl = Get-Acl -LiteralPath $path
-                $flags = if ($path -ceq $remote) { 'ContainerInherit, ObjectInherit' } else { 'None' }
+                $flags = if ($path -in @($remote, $windowsPreview)) { 'ContainerInherit, ObjectInherit' } else { 'None' }
                 $rule = [Security.AccessControl.FileSystemAccessRule]::new($windowsAccount.SID, 'ReadAndExecute', $flags, 'None', 'Allow')
                 $acl.AddAccessRule($rule)
                 Set-Acl -LiteralPath $path -AclObject $acl
@@ -544,6 +583,10 @@ ForceCommand internal-sftp -R -d $sftpDirectory
     }
     elseif ($HostedPassword) {
         Add-Content -LiteralPath $config -Value "SyslogFacility AUTH`nLogLevel INFO"
+        Add-Content -LiteralPath $config -Value @"
+SshdSessionPath "$windowsPreview/sshd-session.exe"
+SshdAuthPath "$windowsPreview/sshd-auth.exe"
+"@
     }
     # Keep the normal endpoint available for listings and pane navigation.
     Add-Content -LiteralPath $config -Value @"
@@ -602,7 +645,11 @@ Match LocalPort $restrictedPort
             $daemon.StandardInput.Close()
         }
     }
-    Wait-OpenSsh -Port $port -Server $daemon
+    $banner = Wait-OpenSsh -Port $port -Server $daemon
+    Write-Output $banner
+    if ($windowsPreview -and $banner -cnotmatch '^SSH-2\.0-OpenSSH_for_Windows_10\.4( |$)') {
+        throw "Unexpected Win32 OpenSSH preview banner: $banner"
+    }
     Wait-OpenSsh -Port $restrictedPort -Server $daemon | Out-Null
     if ($IsMacOS -and $HostedPassword) {
         $hostKey = [IO.File]::ReadAllText("$fixture/host.pub").Trim()
@@ -652,6 +699,11 @@ finally {
         catch { [Console]::Error.WriteLine("SSH diagnostic log could not be read: $_") }
     }
     if ($task) {
+        if ($windowsProfileScope) {
+            Invoke-FixtureCleanup 'Windows profile released by OpenSSH' {
+                Wait-FixtureWindowsProfileRelease -Scope $windowsProfileScope
+            }
+        }
         Invoke-FixtureCleanup 'Windows scheduled task' {
             Stop-FixtureWindowsTask $task
             $script:windowsTaskRetired = $true
@@ -669,7 +721,7 @@ finally {
     if ($windowsProfileScope) {
         Invoke-FixtureCleanup 'Windows user profile' {
             $retired = -not $task -or ($windowsTaskRetired -and $windowsListenersClosed)
-            Remove-FixtureWindowsProfile -Scope $windowsProfileScope -Config $config -DaemonRetired $retired
+            Remove-FixtureWindowsProfile -Scope $windowsProfileScope -ServerDirectory $windowsPreview -DaemonRetired $retired
         }
     }
     if ($windowsAccount) {

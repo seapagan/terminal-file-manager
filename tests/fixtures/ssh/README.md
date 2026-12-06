@@ -69,11 +69,18 @@ an account. Each job runs the same six scenarios with a fresh password and
 requires OpenSSH to record both the successful login and the incorrect-password
 rejection for that account. Windows reads the OpenSSH Operational event log
 for the fixture account and checks that teardown removes its profile, account,
-scheduled task, listeners and temporary directory. If an older Windows
-OpenSSH daemon leaves the disposable profile loaded, teardown checks the
-profile SID and hive files before requesting an ordinary unload. A hive
-with open handles cannot be forcibly unloaded by the fixture. Ordinary
-macOS and Windows jobs use the key-only fixture.
+scheduled task, listeners and temporary directory.
+
+Windows password jobs use the official Win32 OpenSSH
+[10.4.0.0p1-Preview](https://github.com/PowerShell/Win32-OpenSSH/releases/tag/10.4.0.0p1-Preview)
+ZIP for the runner's architecture. The fixture verifies the pinned SHA256
+before extracting and launching OpenSSH from its private directory.
+The preview includes [the upstream profile release fix](https://github.com/PowerShell/openssh-portable/pull/872).
+In [hosted run 47632711774](https://github.com/seapagan/terminal-file-manager/actions/runs/47632711774),
+inbox OpenSSH 8.1 and 9.5 passed all six password scenarios on each Windows
+runner and logged accepted and rejected password attempts. Those versions
+left the user's profile loaded after the session ended.
+Standard Windows key-only jobs continue to use inbox OpenSSH.
 
 On macOS, the password fixture probes the private daemon with stock OpenSSH
 SFTP before running TFM. If PAM denies the key-authenticated account and a

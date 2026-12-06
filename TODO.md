@@ -94,6 +94,16 @@ deletion, alter OS-wide settings or substitute keyboard/mouse dialog automation.
 If safe per-operation suppression cannot be proven, retain the Windows dialog
 and document why.
 
+## Future native interoperability infrastructure
+
+These approved improvements are deferred. They are neither M3 acceptance
+blockers nor M4 prerequisites.
+
+- Extend native-password testing to all eight hosted environments.
+- Provide safely isolated local native-password fixtures for Windows and
+  macOS developers.
+- Standardise cross-platform test invocation and verification.
+
 ## Post-v1 TODO
 
 These items are deferred contracts, without dormant implementations. Each needs
