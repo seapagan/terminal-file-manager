@@ -119,8 +119,11 @@ fn current_user(buffer: &mut MaybeUninit<TokenBuffer>) -> io::Result<PSID> {
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let token = unsafe { OwnedHandle::from_raw_handle(handle) };
     let mut length = 0;
-    // SAFETY: the aligned buffer has room for TOKEN_USER and a maximum-size SID.
-    // The SID that GetTokenInformation returns points into the caller's buffer.
+    // SAFETY: the live token has TOKEN_QUERY. Win32 receives the capacity of
+    // the aligned, writable buffer and a writable length. Only success
+    // permits reading TOKEN_USER. Its SID stays in the caller's buffer,
+    // which stays in place until the ACL and owner checks finish.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         if GetTokenInformation(
             token.as_raw_handle(),
@@ -138,7 +141,11 @@ fn current_user(buffer: &mut MaybeUninit<TokenBuffer>) -> io::Result<PSID> {
 
 /// The caller keeps the file's descriptor and optional user SID alive.
 unsafe fn check_acl(acl: *const ACL, user: PSID) -> io::Result<()> {
-    // SAFETY: the file query returned a readable ACL in the live descriptor.
+    // SAFETY: a non-null ACL comes from the live security descriptor.
+    // IsValidAcl checks that the ACEs fit in the ACL before we read AceCount.
+    // GetAce receives an in-range index and writable output and, on success,
+    // returns a borrowed ACE in that same descriptor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         if acl.is_null() || IsValidAcl(acl) == 0 {
             return Err(denied("Missing or invalid SSH configuration file DACL"));
@@ -156,8 +163,10 @@ unsafe fn check_acl(acl: *const ACL, user: PSID) -> io::Result<()> {
 
 /// The caller supplies an ACE from the validated ACL and optional user SID.
 unsafe fn check_ace(ace: *const ACE_HEADER, user: PSID) -> io::Result<()> {
-    // SAFETY: GetAce found the header in the validated ACL. Only the fixed
-    // prefix of supported allow ACEs is read, after checking its size.
+    // SAFETY: GetAce supplies an aligned header inside the validated ACL.
+    // The descriptor outlives this borrow. Only the supported allow layouts
+    // reach check_allow, which checks their size before reading the body.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         let header = &*ace;
         if u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 {
@@ -179,8 +188,11 @@ unsafe fn check_ace(ace: *const ACE_HEADER, user: PSID) -> io::Result<()> {
 /// The caller supplies the ACE and its validated byte extent.
 unsafe fn check_allow(ace: *const ACCESS_ALLOWED_ACE, size: usize, user: PSID) -> io::Result<()> {
     const SID_OFFSET: usize = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
-    // SAFETY: the validated extent bounds the SID header and each subauthority
-    // before Win32 validates or compares the SID. The ACE remains borrowed.
+    // SAFETY: the ACE's checked extent covers the aligned mask and the SID
+    // header before either is read. The subauthority count is one byte.
+    // Its full extent is checked before calling Win32 on the SID. The ACE
+    // remains borrowed from the live descriptor throughout.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         if size < SID_OFFSET + 8 {
             return Err(denied("Invalid SSH configuration file access rule"));
@@ -200,8 +212,10 @@ unsafe fn check_allow(ace: *const ACCESS_ALLOWED_ACE, size: usize, user: PSID) -
 
 /// The caller supplies valid live SIDs. Only the optional user may be null.
 unsafe fn trusted(sid: PSID, user: PSID) -> bool {
-    // SAFETY: EqualSid only reads its operands. The caller's SIDs and the
-    // aligned static TrustedInstaller SID are valid for the calls.
+    // SAFETY: the Win32 predicates read live, valid SIDs. The static
+    // TrustedInstaller SID has the C layout and storage for the six
+    // subauthorities declared in its header. We only compare a non-null user.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         IsWellKnownSid(sid, WinLocalSystemSid) != 0
             || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
