@@ -132,7 +132,7 @@ impl Screen {
         let command = *self.escape.last().unwrap();
         let moves = matches!(
             command,
-            b'H' | b'f' | b'G' | b'd' | b'A' | b'B' | b'C' | b'D' | b'J' | b'K'
+            b'H' | b'f' | b'G' | b'd' | b'A' | b'B' | b'C' | b'D' | b'J' | b'K' | b'X'
         );
         if moves {
             self.position.1 = self.position.1.min(self.columns - 1);
@@ -161,6 +161,7 @@ impl Screen {
             b'D' => self.position.1 = self.position.1.saturating_sub(amount),
             b'J' => self.erase_display(first),
             b'K' => self.erase_line(first),
+            b'X' => self.erase_characters(amount),
             _ => {}
         }
         if moves {
@@ -187,5 +188,12 @@ impl Screen {
                     _ => false,
                 }
         });
+    }
+
+    fn erase_characters(&mut self, count: usize) {
+        let (row, column) = self.position;
+        let end = column.saturating_add(count).min(self.columns);
+        self.cells
+            .retain(|&(y, x), _| y != row || !(column..end).contains(&x));
     }
 }
