@@ -137,6 +137,40 @@ fn provider_and_terminal_failures_return_errors_without_false_success() {
 }
 
 #[test]
+fn cancelled_ssh_base_validation_completes_without_copying_or_setting_a_base() {
+    let root = root();
+    let mut app = app(root.path());
+    app.install_sftp(
+        0,
+        "/remote".into(),
+        std::iter::empty(),
+        crate::ssh::endpoint::Endpoint::parse("user@host").unwrap(),
+        crate::ssh::FilesystemIdentity {
+            host_key: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                .parse()
+                .unwrap(),
+            authentication: crate::ssh::Authentication::Password,
+        },
+    );
+    let crate::path_copy::Outcome::BaseSet(request) = completion(&mut app, "current-base") else {
+        panic!("base request");
+    };
+    let pool = crate::workers::Pool::new(crate::fs::IgnoreContext::isolated()).unwrap();
+    let check = pool.sftp_directory_check(0);
+    pool.cancel_sftp_validations();
+    let mut runtime = Runtime::default();
+    runtime.start_base_checked(request, check).unwrap();
+    let mut terminal = Vec::new();
+    let outcome = runtime
+        .shutdown(&mut terminal, Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(outcome, Completion::Cancelled));
+    assert!(terminal.is_empty());
+    assert!(!runtime.busy());
+}
+
+#[test]
 fn slow_native_inspection_keeps_polling_responsive_and_blocks_duplicate_work() {
     let root = root();
     let mut runtime = Runtime::default();

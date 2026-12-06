@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_recovery_keeps_jump_password_when_a_key_becomes_available() {
-    let (target, mut events) = destination([(), ()]).await;
+    let (target, (_events, mut listings)) = traced_destination().await;
     let jump = gateway(3, Some(target.port), None, [(), ()]).await;
     let proxy = Proxy::start("127.0.0.1".into(), jump.port).await;
     let home = profile(
@@ -20,6 +20,7 @@ async fn manual_recovery_keeps_jump_password_when_a_key_becomes_available() {
         ("SSH password authentication", &password),
         ("SSH read-only", ""),
     ]);
+    completed_listing(&mut listings, "initial", HOME).await;
     fixture_key(3)
         .write_openssh_file(identity, LineEnding::LF)
         .unwrap();
@@ -28,22 +29,24 @@ async fn manual_recovery_keeps_jump_password_when_a_key_becomes_available() {
     assert_eq!(proxy.attempts(), 1);
 
     browser.send(b"\x1bs");
-    browser.finish(&[
+    browser.until(&[
         ("SSH connection", "\t\r"),
         ("Reconnect to SSH", "\r"),
         ("SSH password authentication", &password),
-        ("SSH connection restored", "q"),
+        ("SSH connection restored", ""),
     ]);
+    completed_listing(&mut listings, "recovered", HOME).await;
+    browser.send(b"q");
+    browser.finish(&[]);
     assert_eq!(proxy.attempts(), 2);
     assert_eq!(jump.attempts.load(std::sync::atomic::Ordering::Relaxed), 2);
-    expect_event(&mut events, Event::HandleClosed).await;
     target.server_finished().await.unwrap();
     jump.server_finished().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_recovery_unlocks_the_original_key_and_rejects_a_replacement() {
-    let (target, mut events) = destination([(), ()]).await;
+    let (target, (_events, mut listings)) = traced_destination().await;
     let jump = gateway(2, Some(target.port), None, [(), (), ()]).await;
     let proxy = Proxy::start("127.0.0.1".into(), jump.port).await;
     let home = profile(
@@ -55,12 +58,14 @@ async fn manual_recovery_unlocks_the_original_key_and_rejects_a_replacement() {
     let passphrase = ("SSH private key passphrase", "jump fixture passphrase\r");
     let mut browser = Browser::new(home.command(), b"\x1b[?1049l");
     browser.until(&[OPEN[0], OPEN[1], passphrase, ("SSH read-only", "")]);
+    completed_listing(&mut listings, "initial", HOME).await;
 
     fixture_key(2)
         .write_openssh_file(alternate, LineEnding::LF)
         .unwrap();
     reconnect(&mut browser, &proxy);
     browser.until(&[passphrase, ("SSH connection restored", "")]);
+    completed_listing(&mut listings, "recovered", HOME).await;
 
     fixture_key(3)
         .write_openssh_file(identity, LineEnding::LF)
@@ -68,7 +73,10 @@ async fn manual_recovery_unlocks_the_original_key_and_rejects_a_replacement() {
     reconnect(&mut browser, &proxy);
     browser.finish(&[("SSH private key changed", "\t\rq")]);
     assert_eq!(proxy.attempts(), 3);
-    expect_event(&mut events, Event::HandleClosed).await;
+    assert!(
+        listings.try_recv().is_err(),
+        "an extra listing reached the destination"
+    );
     // Both destination transports were cut by the proxy. The last jump
     // closes before authentication. Require the server tasks to terminate.
     let _ = target.server_finished().await;

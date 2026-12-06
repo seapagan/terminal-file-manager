@@ -83,13 +83,17 @@ async fn cancelling_recovery_leaves_the_local_pane_available() {
         ("SSH read-only", ""),
     ]);
     proxy.change(Route::Reject);
-    browser.finish(&[
+    browser.until(&[
         ("reconnecting", "\x1bs"),
         ("Cancel reconnect", "\t\r"),
-        ("SSH reconnect cancelled", "\t\x1bs"),
-        ("Connect to SSH · Right pane", "\t\t\t\t\rq"),
+        ("SSH reconnect cancelled", ""),
     ]);
-    assert!(proxy.attempts() < 4);
+    let attempts = proxy.attempts();
+    // Give any still-scheduled reconnect time to run while the TUI is open.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(proxy.attempts(), attempts, "retry ran after cancellation");
+    browser.send(b"\t\x1bs");
+    browser.finish(&[("Connect to SSH · Right pane", "\t\t\t\t\rq")]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -178,7 +182,7 @@ async fn navigate_restored_panes(
     completed_listing(listings, "recovered", b"/").await;
 }
 
-async fn both_panes_relisted(listings: &mut mpsc::UnboundedReceiver<ListingEvent>) {
+pub(super) async fn both_panes_relisted(listings: &mut mpsc::UnboundedReceiver<ListingEvent>) {
     let mut channels = std::collections::HashMap::new();
     for _ in 0..6 {
         let event = tokio::time::timeout(LIMIT, listings.recv())

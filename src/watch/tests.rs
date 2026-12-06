@@ -72,6 +72,35 @@ fn healthy_silent_watcher_reconciles_unconditionally_at_thirty_seconds() {
 }
 
 #[test]
+fn native_watcher_skips_remote_pane_hints_and_reconciles_the_local_pane() {
+    let (root, mut app, mut pool, mut runtime) = prepared();
+    app.install_sftp(
+        1,
+        "/remote".into(),
+        std::iter::empty(),
+        crate::ssh::endpoint::Endpoint::parse("user@host").unwrap(),
+        crate::ssh::FilesystemIdentity {
+            host_key: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                .parse()
+                .unwrap(),
+            authentication: crate::ssh::Authentication::Password,
+        },
+    );
+    let generation = app.panes[1].generation;
+    let stale_watch = runtime.slots[1].signals.clone();
+    stale_watch.publish(ERROR | DIRTY);
+    std::fs::write(root.path().join("local-change"), "data").unwrap();
+    assert!(!runtime.poll(&mut app, &mut pool, Duration::from_secs(30)));
+    assert_eq!(pool.active_count(), 1);
+    finish(&mut app, &mut pool);
+    assert_eq!(app.panes[0].entries[0].name, "local-change");
+    assert_eq!(app.panes[1].generation, generation);
+    assert!(app.panes[1].entries.is_empty());
+    assert!(app.notifications.history.is_empty());
+    assert_eq!(stale_watch.bits.load(Ordering::Acquire), ERROR | DIRTY);
+}
+
+#[test]
 fn dirty_during_scan_never_cancels_it_and_requires_a_final_follow_up() {
     let (_root, mut app, mut pool, mut runtime) = prepared();
     pool.submit(app.request_refresh(0).unwrap());

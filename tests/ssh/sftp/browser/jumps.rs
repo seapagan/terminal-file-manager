@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     PeerKeys,
     proxy::{Browser, Proxy, Route},
+    sftp::{HOME, ListingEvent, completed_listing},
 };
 use std::fmt::Write;
 
@@ -37,6 +38,23 @@ async fn destination<const N: usize>(count: [(); N]) -> (Peer, mpsc::UnboundedRe
     }))
     .await;
     (peer, received)
+}
+
+type DestinationTrace = (
+    mpsc::UnboundedReceiver<Event>,
+    mpsc::UnboundedReceiver<ListingEvent>,
+);
+
+async fn traced_destination() -> (Peer, DestinationTrace) {
+    let (events, received) = mpsc::unbounded_channel();
+    let (trace, listings) = mpsc::unbounded_channel();
+    let peer = Peer::start_sequence(["initial", "recovered"].map(|connection| Subsystem {
+        events: Some(events.clone()),
+        listing_trace: Some((connection, trace.clone())),
+        ..Subsystem::default()
+    }))
+    .await;
+    (peer, (received, listings))
 }
 
 fn known(home: &Home, name: &str, key: &russh::keys::PublicKey) {
@@ -113,7 +131,7 @@ async fn multi_hop_authenticates_each_server_and_reuses_the_complete_route() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn single_hop_recovers_once_for_both_panes_using_the_original_route() {
-    let (target, mut events) = destination([(), ()]).await;
+    let (target, (_events, mut listings)) = traced_destination().await;
     let gateway = gateway(3, Some(target.port), None, [(), ()]).await;
     let proxy = Proxy::start("127.0.0.1".into(), gateway.port).await;
     let home = profile(
@@ -125,15 +143,22 @@ async fn single_hop_recovers_once_for_both_panes_using_the_original_route() {
     browser.until(&[
         OPEN[0],
         OPEN[1],
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH read-only", "\x1bl"),
+        ("Go to directory", "\x1b[H\r"),
+        ("root-marker", "\t\x1bs"),
         ("Authentication", "lab\r"),
         ("SSH read-only", ""),
     ]);
+    for path in [HOME, b"/", HOME] {
+        completed_listing(&mut listings, "initial", path).await;
+    }
     assert_eq!(proxy.attempts(), 1);
     proxy.change(Route::Relay);
-    browser.finish(&[("SSH connection restored", "q")]);
+    browser.until(&[("SSH connection restored", "")]);
+    super::recovery::both_panes_relisted(&mut listings).await;
+    browser.send(b"q");
+    browser.finish(&[]);
     assert_eq!(proxy.attempts(), 2);
-    expect_event(&mut events, Event::HandleClosed).await;
     target.server_finished().await.unwrap();
     gateway.server_finished().await.unwrap();
 }
@@ -336,7 +361,7 @@ async fn a_jump_mfa_challenge_requires_fresh_answers_on_manual_reconnect() {
 }
 
 async fn check_jump_challenge_recovery(key_required: bool) {
-    let (target, mut events) = destination([(), ()]).await;
+    let (target, (_events, mut listings)) = traced_destination().await;
     let jump = gateway(3, Some(target.port), Some(key_required), [(), ()]).await;
     let proxy = Proxy::start("127.0.0.1".into(), jump.port).await;
     let home = profile(
@@ -362,19 +387,22 @@ async fn check_jump_challenge_recovery(key_required: bool) {
         rounds[1],
         ("SSH read-only", ""),
     ]);
+    completed_listing(&mut listings, "initial", HOME).await;
     proxy.change(Route::Relay);
     browser.until(&[("disconnected", "")]);
     assert_eq!(proxy.attempts(), 1);
     browser.send(b"\x1bs");
-    browser.finish(&[
+    browser.until(&[
         ("SSH connection", "\t\r"),
         ("Reconnect to SSH", "\r"),
         rounds[0],
         rounds[1],
-        ("SSH connection restored", "q"),
+        ("SSH connection restored", ""),
     ]);
+    completed_listing(&mut listings, "recovered", HOME).await;
+    browser.send(b"q");
+    browser.finish(&[]);
     assert_eq!(proxy.attempts(), 2);
-    expect_event(&mut events, Event::HandleClosed).await;
     target.server_finished().await.unwrap();
     jump.server_finished().await.unwrap();
 }
