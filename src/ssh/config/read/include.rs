@@ -6,6 +6,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+const HOST_TOKEN_GLOB: &str = "{*,.*}";
+
 impl Reader<'_> {
     pub(super) fn include(
         &mut self,
@@ -25,7 +27,7 @@ impl Reader<'_> {
                 Err(_) if self.host.is_none() && self.conditional_depth != 0 => continue,
                 result => result?,
             };
-            let paths = expand_glob(&path)?;
+            let paths = expand_glob(&path, speculative)?;
             self.conditional_depth += usize::from(speculative);
             let result = paths.iter().try_for_each(|file| self.file(file, source));
             self.conditional_depth -= usize::from(speculative);
@@ -64,7 +66,11 @@ impl Reader<'_> {
                 // Values selected by conditional settings are only known when
                 // resolving a host. Collect candidates and resolve each by name.
                 speculative = true;
-                Some(if token == 'p' { "[0-9]*" } else { "*" })
+                Some(if token == 'p' {
+                    "[0-9]*"
+                } else {
+                    HOST_TOKEN_GLOB
+                })
             } else {
                 self.include_token(token, hostname.as_deref())
             }
@@ -110,7 +116,7 @@ impl Reader<'_> {
     }
 }
 
-fn expand_glob(pattern: &Path) -> io::Result<Vec<PathBuf>> {
+fn expand_glob(pattern: &Path, speculative: bool) -> io::Result<Vec<PathBuf>> {
     let mut paths = vec![PathBuf::new()];
     let mut visited = 0;
     for part in pattern.components() {
@@ -125,7 +131,10 @@ fn expand_glob(pattern: &Path) -> io::Result<Vec<PathBuf>> {
                 .build()
                 .map_err(io::Error::other)?
                 .compile_matcher();
-            paths = expand_component(paths, &matcher, text.starts_with('.'), &mut visited)?;
+            // A token can produce a literal leading dot during real resolution.
+            let allow_dot =
+                text.starts_with('.') || (speculative && text.starts_with(HOST_TOKEN_GLOB));
+            paths = expand_component(paths, &matcher, allow_dot, &mut visited)?;
         } else {
             for path in &mut paths {
                 path.push(part);

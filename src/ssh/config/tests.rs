@@ -449,8 +449,17 @@ fn discovery_rechecks_aliases_from_token_expanded_includes() {
         "Host named wrong-name\n HostName named.invalid\n",
     )
     .unwrap();
-    assert_eq!(config.aliases().unwrap(), ["named", "service"]);
-    for (alias, host) in [("named", "named.invalid"), ("service", "chosen.invalid")] {
+    write_config(
+        ssh.join("by-name/.hidden.conf"),
+        "Host .hidden\n HostName hidden.invalid\n",
+    )
+    .unwrap();
+    assert_eq!(config.aliases().unwrap(), [".hidden", "named", "service"]);
+    for (alias, host) in [
+        (".hidden", "hidden.invalid"),
+        ("named", "named.invalid"),
+        ("service", "chosen.invalid"),
+    ] {
         let resolved = config.resolve_route(alias, &Auth::Automatic).unwrap();
         assert_eq!(
             (
