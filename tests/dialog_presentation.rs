@@ -40,9 +40,33 @@ fn unedited_native_destination_remains_visible_without_a_duplicate_path() {
     }
     let display = ui::clean(&format!("{target:?}"));
     let width = ui::modal::width(&display) + 60;
-    let text = rendered(&app, width, 40).join("\n");
-    assert!(text.contains(&display));
-    assert!(!text.contains("Approved destination:"));
+    let theme = Theme::new(ColorLevel::TrueColor);
+    let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
+    terminal
+        .draw(|frame| {
+            ui::render(frame, &app, &theme);
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let rows: Vec<String> = (0..40)
+        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect();
+    let (column, row) = rows
+        .iter()
+        .enumerate()
+        .find_map(|(row, line)| {
+            line.find(&display)
+                .map(|start| (ui::modal::width(&line[..start]), row as u16))
+        })
+        .unwrap();
+    assert_eq!(
+        buffer[(column, row)].fg,
+        theme.style(Role::Value).fg.unwrap_or_default()
+    );
+    assert!(
+        rows.iter()
+            .all(|row| !row.contains("Approved destination:"))
+    );
     assert!(
         matches!(&app.operations.dialog,Some(Dialog::Operation(d)) if d.text.is_empty() && !d.edited && d.native_target == target)
     );

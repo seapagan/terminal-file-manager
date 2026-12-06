@@ -59,8 +59,38 @@ fn ssh_other_base_rejects_incompatible_filesystem_contexts() {
     let mut app = clipboard_app();
     let endpoint = app.panes[1].ssh_endpoint().unwrap().clone();
     assert!(!app.panes[1].shares_sftp_context(&app.panes[0]));
+    assert_other_base_requires_ssh(&app);
     app.install_remote_rows(0, "/other".into(), Vec::new());
     assert!(!app.panes[1].shares_sftp_context(&app.panes[0]));
+    reject_incompatible_bases(&mut app, endpoint);
+    let mut c = controller(app);
+    press(&mut c, "y");
+    assert!(
+        c.app
+            .footer_workflow
+            .as_ref()
+            .unwrap()
+            .stage()
+            .choices
+            .iter()
+            .any(|choice| { choice.id == "opposite-base" && choice.disabled.is_some() })
+    );
+}
+
+fn assert_other_base_requires_ssh(app: &App) {
+    let flow = crate::path_copy::open(
+        app,
+        crate::workflow::Input::Click(crate::workflow::Target::Choice("path-copy")),
+    )
+    .unwrap();
+    assert!(flow.stage().choices.iter().any(|choice| {
+        choice.id == "opposite-base"
+            && choice.disabled.as_deref()
+                == Some("Other base requires an SSH directory in the other pane")
+    }));
+}
+
+fn reject_incompatible_bases(app: &mut App, endpoint: crate::ssh::endpoint::Endpoint) {
     let different_key = russh::keys::PublicKey::from_openssh(
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     )
@@ -89,18 +119,6 @@ fn ssh_other_base_rejects_incompatible_filesystem_contexts() {
         app.identify_sftp(0, other, identity);
         assert!(!app.panes[1].shares_sftp_context(&app.panes[0]));
     }
-    let mut c = controller(app);
-    press(&mut c, "y");
-    assert!(
-        c.app
-            .footer_workflow
-            .as_ref()
-            .unwrap()
-            .stage()
-            .choices
-            .iter()
-            .any(|choice| choice.id == "opposite-base" && choice.disabled.is_some())
-    );
 }
 
 #[test]
@@ -116,7 +134,7 @@ fn ssh_relative_copy_validates_the_base_and_suggests_url_for_raw_output() {
                 |path| {
                     assert_eq!(path, REMOTE_PATH);
                     if denied {
-                        Err("Permission denied".into())
+                        Err("Permission denied.".into())
                     } else {
                         Ok(())
                     }
@@ -125,7 +143,7 @@ fn ssh_relative_copy_validates_the_base_and_suggests_url_for_raw_output() {
             .unwrap_err()
             .message();
         assert!(error.contains(if denied {
-            "Permission denied"
+            "Permission denied. Choose"
         } else {
             "Choose u (SFTP URL)"
         }));

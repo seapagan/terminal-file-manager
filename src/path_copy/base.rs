@@ -93,6 +93,9 @@ impl Reference {
             return Err(INVALID_OTHER.into());
         }
         let directory = if active.is_remote() {
+            if !pane.is_remote() {
+                return Err("Other base requires an SSH directory in the other pane".into());
+            }
             if !active.shares_sftp_context(pane) {
                 return Err("Other base requires the same SSH account, host key and authentication identity".into());
             }

@@ -52,6 +52,8 @@ fn has_key_header(path: &Path) -> bool {
             b"-----BEGIN EC PRIVATE KEY-----",
             b"-----BEGIN PRIVATE KEY-----",
             b"-----BEGIN ENCRYPTED PRIVATE KEY-----",
+            b"PuTTY-User-Key-File-2: ",
+            b"PuTTY-User-Key-File-3: ",
         ]
         .iter()
         .any(|prefix| header.starts_with(prefix))
@@ -93,4 +95,22 @@ mod tests {
 
         assert_eq!(scan(&ssh).unwrap(), vec![link]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn discovers_supported_putty_headers_without_relying_on_the_extension() {
+    let root = tempfile::tempdir().unwrap();
+    for (version, name) in [(2, "first"), (3, "second.ppk"), (4, "unsupported.ppk")] {
+        fs::write(
+            root.path().join(name),
+            format!("PuTTY-User-Key-File-{version}: ssh-ed25519\nEncryption: none\n"),
+        )
+        .unwrap();
+    }
+    fs::write(root.path().join("not-a-key.ppk"), "ordinary text").unwrap();
+    assert_eq!(
+        scan(root.path()).unwrap(),
+        [root.path().join("first"), root.path().join("second.ppk")]
+    );
 }

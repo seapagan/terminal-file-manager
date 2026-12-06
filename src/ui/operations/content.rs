@@ -194,7 +194,7 @@ fn primary_field(dialog: &OperationDialog) -> Row {
         dialog.field == 0,
     );
     let field = if native_destination(dialog) {
-        field.placeholder()
+        field.placeholder(Role::Value)
     } else {
         field.editor(&dialog.editors[0])
     };

@@ -119,6 +119,43 @@ fn click_dialogue(c: &mut crate::input::Controller, area: Rect, column: u16, row
 }
 
 #[test]
+fn scrolled_host_and_key_lists_show_results_on_both_sides_of_selection() {
+    let mut dialog = Dialog::default();
+    let area = Rect::new(0, 0, 80, 14);
+    let mut keys = Search::new(
+        (0..40).map(|key| format!("key {key}").into()).collect(),
+        |path: &std::path::PathBuf| path.display().to_string(),
+    );
+    keys.selected = 20;
+    dialog.picker = Some(Picker::Search(keys));
+    assert_surrounding_results(&layout(&dialog, area));
+
+    dialog.picker = None;
+    dialog.hosts = Some(Search::new(
+        (0..40)
+            .map(|index| Entry {
+                section: Section::OpenSsh,
+                host: crate::ssh::dialog::Host::OpenSsh(format!("host-{index}")),
+            })
+            .collect(),
+        Entry::label,
+    ));
+    dialog.hosts.as_mut().unwrap().selected = 20;
+    assert_surrounding_results(&layout(&dialog, area));
+}
+
+fn assert_surrounding_results(layout: &Layout) {
+    for index in [19, 20, 21] {
+        assert!(
+            layout
+                .rows
+                .iter()
+                .any(|row| row.field == Some(Field::Result(index)))
+        );
+    }
+}
+
+#[test]
 fn fingerprints_remain_complete_and_hidden_confirmation_cannot_be_used() {
     let fingerprint = "SHA256:0123456789012345678901234567890123456789012";
     let challenge = crate::ssh::dialog::Challenge {

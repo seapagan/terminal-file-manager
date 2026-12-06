@@ -81,9 +81,9 @@ impl<T: Clone> Row<T> {
         self
     }
 
-    /// Display a native preview at the start of an otherwise empty editable field.
-    pub(crate) fn placeholder(mut self) -> Self {
-        self.role = Role::Muted;
+    /// Display a preview at the start of an otherwise empty editable field.
+    pub(crate) fn placeholder(mut self, role: Role) -> Self {
+        self.role = role;
         self.text = super::super::clean(&self.text);
         self.editor = Some((0, false));
         self

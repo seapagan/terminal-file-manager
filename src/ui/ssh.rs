@@ -424,6 +424,11 @@ fn start(
             .unwrap_or_else(|| focus.saturating_sub(visible))
             .min(limit);
     }
+    if dialog.hosts.is_some() || matches!(dialog.picker, Some(Picker::Search(_))) {
+        return focus
+            .saturating_sub(usize::from(shell.body.height / 2))
+            .min(limit);
+    }
     focus.min(limit)
 }
 
@@ -435,7 +440,7 @@ fn row(dialog: &Dialog, field: Field, width: u16) -> Row<Field> {
             field_row("Name", name).editor(editor)
         }
         Field::Endpoint if dialog.endpoint.is_empty() => {
-            field_row("SSH host", "user@host[:port]").placeholder()
+            field_row("SSH host", "user@host[:port]").placeholder(Role::Muted)
         }
         Field::Endpoint => field_row("SSH host", &dialog.endpoint).editor(&dialog.editors[0]),
         Field::Method => field_row("Authentication", &format!("‹ {} ›", dialog.method.label())),

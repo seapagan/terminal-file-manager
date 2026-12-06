@@ -306,7 +306,7 @@ impl Store {
     }
 }
 
-pub(crate) fn config_text(path: &Path) -> io::Result<Option<String>> {
+fn config_text(path: &Path) -> io::Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),

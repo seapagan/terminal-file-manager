@@ -233,7 +233,10 @@ fn validate_sftp_base(
             PreparationError::Message(error) => {
                 let shown = crate::ui::clean(&String::from_utf8_lossy(path.as_bytes()));
                 let error = crate::ui::clean(&error);
-                format!("Cannot read SSH relative-path base '{shown}': {error}. Choose an accessible directory with Set base or Other base").into()
+                format!(
+                    "Cannot read SSH relative-path base '{shown}': {}. Choose an accessible directory with Set base or Other base",
+                    error.trim_end_matches('.')
+                ).into()
             }
             PreparationError::Cancelled => PreparationError::Cancelled,
         }
