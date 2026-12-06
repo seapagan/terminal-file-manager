@@ -42,11 +42,23 @@ separate agent on Unix.
 The native run uses a second loopback listener with `internal-sftp -P opendir`
 to verify permission-denied handling. It runs six scenarios and verifies that
 the private daemon rejects password authentication while it is disabled.
-Successful password authentication and wrong-password rejection against a
-password-enabled daemon run in Docker with disposable accounts and credentials.
 Linux checks a non-UTF-8 filename.
 macOS and Windows check the exact bytes of a Unicode filename. The Windows
 pane test uses the console API to verify restoration.
+
+On Linux, use `-IsolatedPassword` to run the same six scenarios, including a
+successful password login and rejection of a wrong password by the same daemon.
+You need OpenSSH with shadow-password support, `bwrap`, OpenSSL, and permission
+to create unprivileged user and network namespaces.
+
+```sh
+pwsh -NoProfile -File tests/fixtures/ssh/run-native.ps1 -IsolatedPassword
+```
+
+The launcher runs the stock system `sshd` and TFM on private loopback with a
+temporary account database, random password, and separate agent. The standard
+macOS and Windows runs use key authentication. The Docker matrix also tests
+password authentication with disposable accounts.
 
 ## Manual SSH and TOTP fixture
 

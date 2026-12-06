@@ -1,6 +1,13 @@
 # Run the shared interoperability contract against a private native OpenSSH daemon.
+param(
+    [switch] $IsolatedPassword,
+    [Parameter(DontShow)] [string] $IsolatedContract
+)
+
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+$passwordUser = 'tfm-native-password'
+$passwordFile = '/run/tfm-native-password'
 
 function Get-CargoExecutable {
     param([string] $Target, [string[]] $CargoArguments)
@@ -84,8 +91,52 @@ function Wait-OpenSsh {
     throw 'The loopback OpenSSH fixture did not become ready.'
 }
 
+function Invoke-IsolatedPasswordFixture {
+    param([string] $Contract)
+    $bubblewrap = (Get-Command -Name bwrap -CommandType Application | Select-Object -First 1).Source
+    $openssl = (Get-Command -Name openssl -CommandType Application | Select-Object -First 1).Source
+    $fixtureUserId = & id -u
+    $fixtureGroupId = & id -g
+    $credentials = & mktemp -d /tmp/tfm-ssh-auth.XXXXXXXX
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the private credential directory.' }
+    try {
+        $password = [Guid]::NewGuid().ToString('N')
+        $hash = $password | & $openssl passwd -6 -stdin
+        if ($LASTEXITCODE -ne 0 -or $hash -cnotmatch '^\$6\$') { throw 'Could not hash the fixture password.' }
+        $etc = "$credentials/etc"
+        [IO.Directory]::CreateDirectory($etc) | Out-Null
+        [IO.File]::WriteAllText("$etc/passwd", "${passwordUser}:x:${fixtureUserId}:${fixtureGroupId}:Fixture:/tmp/home:/bin/sh`n")
+        [IO.File]::WriteAllText("$etc/group", "fixture:x:${fixtureGroupId}:`n")
+        [IO.File]::WriteAllText("$etc/shadow", "${passwordUser}:${hash}:20000:0:99999:7:::`n")
+        [IO.File]::WriteAllText("$etc/nsswitch.conf", "passwd: files`ngroup: files`nshadow: files`nhosts: files`n")
+        [IO.File]::WriteAllText("$credentials/password", $password)
+
+        # Include the built tfm binary used by the contract's terminal scenarios.
+        $build = Split-Path -Parent (Split-Path -Parent $Contract)
+        $arguments = @(
+            '--unshare-all', '--unshare-user', '--die-with-parent', '--new-session', '--clearenv',
+            '--uid', $fixtureUserId, '--gid', $fixtureGroupId,
+            '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin', '--ro-bind', '/sbin', '/sbin',
+            '--ro-bind', '/lib', '/lib', '--ro-bind-try', '/lib64', '/lib64',
+            '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--dir', '/tmp/home', '--dir', '/run/sshd',
+            '--ro-bind', $etc, '/etc', '--ro-bind', "$credentials/password", $passwordFile,
+            '--ro-bind', $PSHOME, $PSHOME, '--ro-bind', $PSScriptRoot, $PSScriptRoot, '--ro-bind', $build, $build,
+            '--chdir', '/tmp/home', '--setenv', 'HOME', '/tmp/home', '--setenv', 'PATH', '/usr/sbin:/usr/bin',
+            [Environment]::ProcessPath, '-NoProfile', '-File', $PSCommandPath, '-IsolatedPassword',
+            '-IsolatedContract', $Contract
+        )
+        Invoke-Bounded -Info (Get-ProcessInfo -Program $bubblewrap -Arguments $arguments) -Seconds 120
+    }
+    finally { Remove-Item -LiteralPath $credentials -Recurse -Force }
+}
+
 $sshKeygen = (Get-Command -Name ssh-keygen -CommandType Application | Select-Object -First 1).Source
 $user = [Environment]::UserName
+if ($IsolatedPassword -and -not $IsLinux) { throw 'Isolated password authentication requires Linux Bubblewrap namespaces.' }
+$passwordEnabled = [bool] $IsolatedContract
+if ($passwordEnabled -and (-not $IsolatedPassword -or $user -cne $passwordUser -or -not [IO.File]::Exists($passwordFile))) {
+    throw 'Isolated password authentication requires the private fixture account and credentials.'
+}
 if ($IsWindows) {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
@@ -104,12 +155,19 @@ else {
 if (-not [IO.File]::Exists($sshd)) { throw "Install the native OpenSSH server at $sshd." }
 if ($user -cnotmatch '^[a-zA-Z0-9_.-]+$') { throw 'Use a simple local account name for the OpenSSH fixture.' }
 
-$checkout = [IO.Path]::GetFullPath("$PSScriptRoot/../../..")
-Push-Location -LiteralPath $checkout
-try {
-    $contract = Get-CargoExecutable -Target ssh -CargoArguments @('test', '--no-run', '--test', 'ssh')
+$contract = $IsolatedContract
+if (-not $passwordEnabled) {
+    $checkout = [IO.Path]::GetFullPath("$PSScriptRoot/../../..")
+    Push-Location -LiteralPath $checkout
+    try {
+        $contract = Get-CargoExecutable -Target ssh -CargoArguments @('test', '--no-run', '--test', 'ssh')
+    }
+    finally { Pop-Location }
+    if ($IsolatedPassword) {
+        Invoke-IsolatedPasswordFixture -Contract $contract
+        exit 0
+    }
 }
-finally { Pop-Location }
 
 # A short Unix path also stays within the ssh-agent socket length limit.
 if ($IsWindows) {
@@ -185,6 +243,9 @@ try {
         $listener.Stop()
     }
     $config = "$rootPath/sshd_config"
+    $authentication = if ($passwordEnabled) { 'publickey password' } else { 'publickey' }
+    $allowPassword = if ($passwordEnabled) { 'yes' } else { 'no' }
+    if ($passwordEnabled) { [IO.File]::Copy($passwordFile, "$fixture/password") }
     # The keys file is in a private temporary directory, outside the user's real home.
     @"
 Port $port
@@ -194,8 +255,8 @@ PidFile "$rootPath/sshd.pid"
 HostKey "$fixture/host"
 AuthorizedKeysFile "$fixture/authorized_keys"
 StrictModes no
-AuthenticationMethods publickey
-PasswordAuthentication no
+AuthenticationMethods $authentication
+PasswordAuthentication $allowPassword
 KbdInteractiveAuthentication no
 AllowUsers $user
 DisableForwarding yes
@@ -218,7 +279,7 @@ Match LocalPort $restrictedPort
         TFM_SSH_INTEROP_USER = $user
         TFM_SSH_INTEROP_PASSPHRASE = $passphrase
         TFM_SSH_INTEROP_MISSING_METADATA = '0'
-        TFM_SSH_INTEROP_PASSWORD = '0'
+        TFM_SSH_INTEROP_PASSWORD = ('0', '1')[$passwordEnabled]
         TFM_SSH_INTEROP_AGENT = ('1', '0')[$IsWindows]
         TFM_SSH_INTEROP_RAW_NAME = ('0', '1')[$IsLinux]
         TFM_SSH_INTEROP_POSIX_MODE = ('1', '0')[$IsWindows]
@@ -260,6 +321,14 @@ Match LocalPort $restrictedPort
     $arguments = @('--ignored', '--test-threads=1', '--show-output', '--exact') + $scenarios
     $info = Get-ProcessInfo -Program $contract -Arguments $arguments -Environment $environment
     Invoke-Bounded -Info $info -Seconds 90 -ExpectedTests $scenarios.Count
+    if ($passwordEnabled) {
+        $authLog = [IO.File]::ReadAllText($log)
+        if (-not $authLog.Contains("Accepted password for $user from 127.0.0.1 ") -or
+            -not $authLog.Contains("Failed password for $user from 127.0.0.1 ")) {
+            throw 'Expected native OpenSSH to accept the fixture password and reject a wrong password.'
+        }
+        Write-Output 'Native OpenSSH accepted the fixture password and rejected a wrong password.'
+    }
     $result = 0
 }
 catch {
