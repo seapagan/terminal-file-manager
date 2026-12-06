@@ -261,3 +261,76 @@ fn non_utf8_in_security_fields_fails_closed() {
         assert!(error.to_string().contains(diagnostic), "{error}");
     }
 }
+
+#[test]
+fn first_null_user_source_disables_remembering_without_hiding_other_trust() {
+    let root = tempfile::tempdir().unwrap();
+    let ordinary = root.path().join("user/known_hosts");
+    let global = root.path().join("system_known_hosts");
+    let files = Files::new(
+        vec![PathBuf::from("/dev/null"), ordinary.clone()],
+        vec![global.clone()],
+        false,
+    );
+    let trusted = key(1);
+    files.confirm("new", &trusted, false).unwrap();
+    let error = files.confirm("new", &trusted, true).unwrap_err();
+    assert!(error.to_string().contains("choose Trust once"), "{error}");
+    assert!(!ordinary.parent().unwrap().exists());
+    let encoded = trusted.to_openssh().unwrap();
+    fs::create_dir(ordinary.parent().unwrap()).unwrap();
+    fs::write(&ordinary, format!("lab {encoded}\n")).unwrap();
+    assert_eq!(files.load("lab").unwrap().verify(&trusted), Verdict::Known);
+    files.confirm("lab", &trusted, true).unwrap();
+    fs::write(&global, format!("@revoked lab {encoded}\n")).unwrap();
+    let error = files.confirm("lab", &trusted, true).unwrap_err();
+    assert!(error.to_string().contains("revoked"), "{error}");
+    assert!(
+        !ordinary
+            .parent()
+            .unwrap()
+            .join("tfm-known-hosts.lock")
+            .exists()
+    );
+}
+
+#[test]
+fn later_null_sources_leave_the_primary_writer_and_aggregate_trust_intact() {
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("known_hosts");
+    let global = root.path().join("global_known_hosts");
+    let null = PathBuf::from("/dev/null");
+    let files = Files::new(
+        vec![user.clone(), null.clone()],
+        vec![null, global.clone()],
+        false,
+    );
+    let trusted = key(1);
+    let encoded = trusted.to_openssh().unwrap();
+    fs::write(&global, format!("@revoked forbidden {encoded}\n")).unwrap();
+    assert!(files.confirm("forbidden", &trusted, true).is_err());
+    assert!(!user.exists());
+    files.confirm("new", &trusted, true).unwrap();
+    assert_eq!(
+        fs::read_to_string(&user).unwrap(),
+        format!("new {encoded}\n")
+    );
+    assert_eq!(files.load("new").unwrap().verify(&trusted), Verdict::Known);
+}
+
+#[cfg(unix)]
+#[test]
+fn null_trust_support_does_not_generalize_to_other_devices_or_names() {
+    let root = tempfile::tempdir().unwrap();
+    let ordinary = root.path().join("NUL");
+    let trusted = key(1);
+    fs::write(
+        &ordinary,
+        format!("lab {}\n", trusted.to_openssh().unwrap()),
+    )
+    .unwrap();
+    let files = Files::new(vec![ordinary], vec![], false);
+    assert_eq!(files.load("lab").unwrap().verify(&trusted), Verdict::Known);
+    let unsuitable = Files::new(vec![PathBuf::from("/dev/zero")], vec![], false);
+    assert!(unsuitable.load("lab").is_err());
+}

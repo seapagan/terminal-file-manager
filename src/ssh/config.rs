@@ -248,8 +248,7 @@ impl Config {
         opts: read::Options,
     ) -> io::Result<Direct> {
         let trust_name = trust_name(&endpoint, opts.value("hostkeyalias"))?;
-        let paths =
-            |key, defaults| self.paths(opts.values(key), defaults, alias, &endpoint, &trust_name);
+        let paths = |key, defaults| self.paths(key, &opts, defaults, alias, &endpoint, &trust_name);
         let (user, global) = trust::file_defaults(&self.home, self.system.as_deref());
         let files = trust::Files::new(
             paths("userknownhostsfile", user)?,
@@ -277,13 +276,14 @@ impl Config {
 
     fn paths(
         &self,
-        values: Option<&[String]>,
+        key: &str,
+        options: &read::Options,
         defaults: Vec<PathBuf>,
         alias: &str,
         endpoint: &Endpoint,
         trust: &str,
     ) -> io::Result<Vec<PathBuf>> {
-        let Some(values) = values else {
+        let Some(values) = options.values(key) else {
             return Ok(defaults);
         };
         if matches!(values, [only] if only.eq_ignore_ascii_case("none")) {
@@ -297,11 +297,19 @@ impl Config {
         }
         values
             .iter()
-            .map(|path| self.path(path, alias, endpoint, trust))
+            .map(|path| {
+                let path = self.expand_path(path, alias, endpoint, trust)?;
+                if matches!(key, "userknownhostsfile" | "globalknownhostsfile")
+                    && trust::is_null_source(&path)
+                {
+                    return Ok(path);
+                }
+                Ok(self.home.join(path))
+            })
             .collect()
     }
 
-    fn path(
+    fn expand_path(
         &self,
         value: &str,
         alias: &str,
@@ -319,7 +327,7 @@ impl Config {
         if path.as_os_str().is_empty() {
             return Err(invalid("Empty SSH filename"));
         }
-        Ok(self.home.join(path))
+        Ok(path)
     }
 
     fn filename_token<'a>(

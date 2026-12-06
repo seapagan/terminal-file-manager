@@ -41,8 +41,14 @@ impl Files {
     pub(crate) fn new(user: Vec<PathBuf>, global: Vec<PathBuf>, hash: bool) -> Self {
         Self {
             hash,
-            user: user.first().cloned(),
-            paths: user.into_iter().chain(global).collect(),
+            // A null first source opts out of remembering. Keep reading any
+            // other configured files without promoting one to be the writer.
+            user: user.first().filter(|path| !is_null_source(path)).cloned(),
+            paths: user
+                .into_iter()
+                .chain(global)
+                .filter(|path| !is_null_source(path))
+                .collect(),
         }
     }
 
@@ -85,6 +91,15 @@ impl Files {
             },
         ))
     }
+}
+
+pub(super) fn is_null_source(path: &Path) -> bool {
+    let spelling = path.as_os_str().as_encoded_bytes();
+    spelling == b"/dev/null"
+        || cfg!(windows)
+            && [b"NUL".as_slice(), b"NUL:", br"\\.\NUL"]
+                .iter()
+                .any(|name| spelling.eq_ignore_ascii_case(name))
 }
 
 struct Budget {

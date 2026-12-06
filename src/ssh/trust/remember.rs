@@ -13,8 +13,8 @@ impl Files {
         key: &PublicKey,
         remember: bool,
     ) -> io::Result<()> {
-        if !remember {
-            return approve(self.load(identity)?.verify(key), identity).map(|_| ());
+        if !remember || self.user.is_none() {
+            return self.confirm_without_writer(identity, key, remember);
         }
         let _lock = self.lock_writer()?;
         let (records, budget) = self.read_budget(identity)?;
@@ -25,6 +25,20 @@ impl Files {
         match self.load(identity)?.verify(key) {
             Verdict::Known => Ok(()),
             verdict => Err(refusal(verdict, identity)),
+        }
+    }
+
+    fn confirm_without_writer(
+        &self,
+        identity: &str,
+        key: &PublicKey,
+        remember: bool,
+    ) -> io::Result<()> {
+        let known = approve(self.load(identity)?.verify(key), identity)?;
+        if remember && !known {
+            Err(no_writer())
+        } else {
+            Ok(())
         }
     }
 
@@ -64,9 +78,7 @@ impl Files {
     }
 
     fn user_target(&self) -> io::Result<&Path> {
-        self.user.as_deref().ok_or_else(|| {
-            io::Error::other("SSH config has no writable UserKnownHostsFile; choose Trust once")
-        })
+        self.user.as_deref().ok_or_else(no_writer)
     }
 
     fn write_target(&self) -> io::Result<std::path::PathBuf> {
@@ -93,6 +105,10 @@ impl Files {
         }
         Ok(())
     }
+}
+
+fn no_writer() -> io::Error {
+    io::Error::other("SSH config has no writable UserKnownHostsFile; choose Trust once")
 }
 
 fn approve(verdict: Verdict, identity: &str) -> io::Result<bool> {

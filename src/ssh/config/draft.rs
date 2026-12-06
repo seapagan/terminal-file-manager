@@ -63,9 +63,9 @@ impl Config {
             ("userknownhostsfile", user),
             ("globalknownhostsfile", global),
         ] {
-            if let Some(values) = opts.values(key)
+            if opts.value(key).is_some()
                 && self
-                    .paths(Some(values), Vec::new(), alias, endpoint, name)
+                    .paths(key, opts, Vec::new(), alias, endpoint, name)
                     .as_ref()
                     .ok()
                     != Some(&defaults)
@@ -91,11 +91,8 @@ impl Config {
             .values("identityfile")?
             .iter()
             .find(|value| !value.eq_ignore_ascii_case("none"))?;
-        self.path(value, alias, endpoint, trust)
-            .ok()?
-            .into_os_string()
-            .into_string()
-            .ok()
+        let path = self.expand_path(value, alias, endpoint, trust).ok()?;
+        self.home.join(path).into_os_string().into_string().ok()
     }
 }
 

@@ -3,6 +3,7 @@ use super::*;
 mod compatibility;
 mod discovery;
 mod final_pass;
+mod null_trust;
 mod route_compatibility;
 mod security;
 #[cfg(windows)]
