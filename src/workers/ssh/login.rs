@@ -1,6 +1,6 @@
 mod keys;
 use super::recovery::Authentication as Recipe;
-use keys::{automatic_keys, configured_keys, file_factor, stop_search};
+use keys::{agent_factor, automatic_keys, file_factor, stop_search};
 
 use crate::ssh::{
     Authentication, Credentials, Factor, Session, config,
@@ -22,15 +22,7 @@ pub(super) async fn login(
         return automatic(session, host, home, exchange).await.map(Some);
     }
     if matches!(auth, Auth::Agent) {
-        let (factor, _) = configured_keys(
-            session,
-            host,
-            host.identity_files(),
-            None,
-            false,
-            expected.map(original_key),
-        )
-        .await?;
+        let factor = agent_factor(session, host, home, expected.map(original_key)).await?;
         finish_factor(session, host, factor, exchange).await?;
     } else {
         selected(session, host, home, auth, exchange, expected).await?;
@@ -44,6 +36,7 @@ pub(super) async fn resume_jump(
     recipe: &Recipe,
     identity: &Authentication,
     exchange: Option<&Exchange>,
+    home: &Path,
 ) -> io::Result<()> {
     let factor = match recipe {
         Recipe::Password => {
@@ -66,12 +59,7 @@ pub(super) async fn resume_jump(
                 .await?
                 .0
         }
-        Recipe::Agent => {
-            let allowed = host.identities_only.then_some(host.identity_files());
-            session
-                .agent_factor(&host.endpoint.user, allowed, Some(original_key(identity)))
-                .await?
-        }
+        Recipe::Agent => agent_factor(session, host, home, Some(original_key(identity))).await?,
     };
     finish_factor(session, host, factor, exchange).await
 }

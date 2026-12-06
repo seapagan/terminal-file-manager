@@ -10,7 +10,7 @@ use russh::{
 use tokio::time::timeout;
 
 use super::{
-    Authentication, CONNECT_TIMEOUT, Factor, PinnedHost, Session, dialog, files,
+    Authentication, CONNECT_TIMEOUT, Factor, PinnedHost, Session, config::KeyPolicy, dialog, files,
     rejected_credentials, timed_out,
 };
 
@@ -21,9 +21,10 @@ impl Session {
         key: PrivateKey,
         expected: Option<Fingerprint>,
     ) -> io::Result<Factor> {
+        let policy = self.key_policy.clone();
         timeout(
             CONNECT_TIMEOUT,
-            sign(self.authentication_handle(), user, key, expected),
+            sign(self.authentication_handle(), user, key, expected, &policy),
         )
         .await
         .map_err(|_| timed_out("SSH authentication timed out"))??
@@ -37,11 +38,12 @@ pub(super) async fn private_key(
     path: &Path,
     passphrase: Option<&str>,
     expected: Option<Fingerprint>,
+    policy: &KeyPolicy,
 ) -> io::Result<Option<Factor>> {
     let key = read_private_key(path, passphrase)
         .await
         .map_err(|error| key_load_error(path, error))?;
-    sign(handle, user, key, expected).await
+    sign(handle, user, key, expected, policy).await
 }
 
 async fn sign(
@@ -49,6 +51,7 @@ async fn sign(
     user: &str,
     key: PrivateKey,
     expected: Option<Fingerprint>,
+    policy: &KeyPolicy,
 ) -> io::Result<Option<Factor>> {
     let fingerprint = key.public_key().fingerprint(HashAlg::Sha256);
     if expected.is_some_and(|expected| expected != fingerprint) {
@@ -57,9 +60,15 @@ async fn sign(
             "SSH private key changed since the pane was connected",
         ));
     }
+    if !policy.permits(key.public_key()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "SSH private key is excluded by the configured key policy",
+        ));
+    }
     let hash = if key.algorithm().is_rsa() {
-        Some(rsa_hash(handle).await?.ok_or_else(|| {
-            io::Error::other("SSH server offers no RSA/SHA-2 signature algorithm")
+        Some(rsa_hash(handle, policy).await?.ok_or_else(|| {
+            io::Error::other("SSH server offers no permitted RSA/SHA-2 signature algorithm")
         })?)
     } else {
         None
@@ -100,14 +109,26 @@ pub(crate) fn key_load_error(path: &Path, error: KeyError) -> io::Error {
     )
 }
 
-pub(super) async fn rsa_hash(handle: &client::Handle<PinnedHost>) -> io::Result<Option<HashAlg>> {
+pub(super) async fn rsa_hash(
+    handle: &client::Handle<PinnedHost>,
+    policy: &KeyPolicy,
+) -> io::Result<Option<HashAlg>> {
     let supported = handle
         .best_supported_rsa_hash()
         .await
         .map_err(|e| io::Error::other(format!("Could not determine SSH RSA algorithms: {e}")))?;
-    // Some(None) is the legacy SHA-1 choice. When no list is available,
-    // try SHA-256 once. An authentication failure never selects SHA-1.
-    Ok(supported.unwrap_or(Some(HashAlg::Sha256)))
+    // Russh exposes the strongest advertised RSA hash. If policy excludes
+    // SHA-512, let the unsigned public-key offer negotiate allowed SHA-256.
+    // Some(None) is an explicit legacy SHA-1-only offer and is never used.
+    Ok(match supported {
+        Some(Some(best)) if policy.permits_rsa_hash(best) => Some(best),
+        Some(Some(HashAlg::Sha512)) if policy.permits_rsa_hash(HashAlg::Sha256) => {
+            Some(HashAlg::Sha256)
+        }
+        None if policy.permits_rsa_hash(HashAlg::Sha256) => Some(HashAlg::Sha256),
+        None => policy.rsa_hashes().next(),
+        _ => None,
+    })
 }
 
 #[cfg(test)]

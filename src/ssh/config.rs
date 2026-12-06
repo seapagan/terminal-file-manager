@@ -2,6 +2,8 @@
 mod algorithms;
 mod draft;
 pub(crate) use draft::Draft;
+mod keys;
+pub(crate) use keys::KeyPolicy;
 mod read;
 mod route;
 pub(crate) use route::Route;
@@ -12,6 +14,7 @@ use super::{
     key_picker, trust,
 };
 use std::{
+    borrow::Cow,
     io,
     path::{Path, PathBuf},
 };
@@ -27,6 +30,7 @@ pub(crate) struct Direct {
     pub agent: bool,
     pub identities_only: bool,
     pub auth_policy: AuthPolicy,
+    pub key_policy: KeyPolicy,
     pub preferred: russh::Preferred,
 }
 
@@ -39,8 +43,12 @@ impl Direct {
         }
     }
 
-    pub(crate) fn identity_files(&self) -> &[PathBuf] {
-        self.identities.as_deref().unwrap_or_default()
+    pub(crate) fn agent_identities(&self, home: &Path) -> Option<Cow<'_, [PathBuf]>> {
+        self.identities_only.then(|| {
+            self.identities
+                .as_deref()
+                .map_or_else(|| Cow::Owned(default_identities(home)), Cow::Borrowed)
+        })
     }
 
     pub(crate) fn compatible(&self, other: &Self) -> bool {
@@ -53,6 +61,7 @@ impl Direct {
             self.agent,
             self.identities_only,
             &self.auth_policy,
+            &self.key_policy,
         ) == (
             &other.endpoint,
             &other.trust_name,
@@ -62,6 +71,7 @@ impl Direct {
             other.agent,
             other.identities_only,
             &other.auth_policy,
+            &other.key_policy,
         ) && transport(&self.preferred) == transport(&other.preferred)
     }
 }
@@ -99,6 +109,7 @@ fn transport(preferred: &russh::Preferred) -> impl Eq + use<'_> {
 pub(crate) struct Config {
     home: PathBuf,
     system: Option<PathBuf>,
+    vendor: Option<PathBuf>,
     local_user: String,
 }
 
@@ -119,6 +130,7 @@ impl Config {
         Ok(Self {
             home: home.into(),
             system: trust::system_directory(),
+            vendor: cfg!(target_os = "linux").then(|| PathBuf::from("/usr/etc/ssh")),
             local_user,
         })
     }
@@ -143,12 +155,34 @@ impl Config {
         if routed {
             reader.options.suppress_nested_routing();
         }
-        let user = self.home.join(".ssh");
-        reader.file(&user.join("config"), read::Source::User(&user))?;
-        if let Some(system) = &self.system {
-            reader.file(&system.join("ssh_config"), read::Source::System(system))?;
+        let system = self.selected_system_config()?;
+        self.read_files(&mut reader, system)?;
+        if reader.begin_final_pass()? {
+            self.read_files(&mut reader, system)?;
         }
         Ok(reader)
+    }
+
+    fn selected_system_config(&self) -> io::Result<Option<&Path>> {
+        let system = self.system.as_deref();
+        let (Some(system), Some(vendor)) = (system, self.vendor.as_deref()) else {
+            return Ok(system);
+        };
+        match system.join("ssh_config").symlink_metadata() {
+            Ok(_) => Ok(Some(system)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(vendor)),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn read_files(&self, reader: &mut read::Reader<'_>, system: Option<&Path>) -> io::Result<()> {
+        let user = self.home.join(".ssh");
+        reader.file(&user.join("config"), read::Source::User(&user))?;
+        if let Some(system) = system {
+            let base = self.system.as_deref().unwrap_or(system);
+            reader.file(&system.join("ssh_config"), read::Source::System(base))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn aliases(&self) -> io::Result<HostDiscovery> {
@@ -237,6 +271,7 @@ impl Config {
             agent: opts.value("identityagent") != Some("none"),
             identities_only: opts.value("identitiesonly") == Some("yes"),
             auth_policy: opts.auth_policy(),
+            key_policy: KeyPolicy::read(&opts)?,
             preferred: algorithms::preferences(&opts)?,
             files,
             require_known: opts.value("stricthostkeychecking") == Some("yes"),
@@ -254,10 +289,13 @@ impl Config {
         let Some(values) = values else {
             return Ok(defaults);
         };
-        if values == ["none"] {
+        if matches!(values, [only] if only.eq_ignore_ascii_case("none")) {
             return Ok(Vec::new());
         }
-        if values.iter().any(|value| value == "none") {
+        if values
+            .iter()
+            .any(|value| value.eq_ignore_ascii_case("none"))
+        {
             return Err(invalid("SSH file list must contain only 'none' or paths"));
         }
         values

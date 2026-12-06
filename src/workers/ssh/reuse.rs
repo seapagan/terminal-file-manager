@@ -65,21 +65,20 @@ impl Reuse {
                 .await
             }
             (Auth::Agent, Authentication::Key(expected) | Authentication::KeyMfa(expected)) => {
-                self.agent_matches(*expected).await
+                self.agent_matches(*expected, home).await
             }
             _ => false,
         }
     }
 
-    async fn agent_matches(&self, expected: russh::keys::ssh_key::Fingerprint) -> bool {
+    async fn agent_matches(
+        &self,
+        expected: russh::keys::ssh_key::Fingerprint,
+        home: &Path,
+    ) -> bool {
         let host = &self.route.destination;
-        for path in host.identity_files() {
-            if key_matches(path, None, expected).await {
-                return true;
-            }
-        }
-        let allowed = host.identities_only.then_some(host.identity_files());
-        host.agent && agent_proves(expected, allowed).await
+        let allowed = host.agent_identities(home);
+        host.agent && agent_proves(expected, allowed.as_deref()).await
     }
 }
 

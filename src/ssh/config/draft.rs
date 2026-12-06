@@ -27,6 +27,11 @@ impl Config {
         );
         self.record_trust_changes(&mut omitted, opts, alias, &endpoint, &trust_name);
         record_transport_changes(&mut omitted, opts);
+        for key in ["pubkeyacceptedalgorithms", "requiredrsasize"] {
+            if opts.value(key).is_some() {
+                omitted.insert(key.into());
+            }
+        }
         let identity_file = self.draft_identity(opts, alias, &endpoint, &trust_name);
         let authentication = method(opts, identity_file.is_some());
         let copy_identity = authentication == Method::Key;
@@ -85,7 +90,7 @@ impl Config {
         let value = opts
             .values("identityfile")?
             .iter()
-            .find(|value| value.as_str() != "none")?;
+            .find(|value| !value.eq_ignore_ascii_case("none"))?;
         self.path(value, alias, endpoint, trust)
             .ok()?
             .into_os_string()
@@ -130,8 +135,11 @@ fn record_auth_changes(
         }
     }
     let policy = opts.auth_policy();
+    if policy.0.len() > 1 {
+        omitted.insert("authentication fallback".into());
+    }
     if !policy.permits(method)
-        || matches!(method, Method::Agent | Method::Key) && !policy.permits(Method::Interactive)
+        || method != Method::Interactive && !policy.permits(Method::Interactive)
     {
         omitted.insert("authentication restrictions".into());
     }
@@ -151,7 +159,7 @@ fn record_identity_changes(
         if method == Method::Key && files.len() > 1 {
             omitted.insert("additional identity files".into());
         }
-        if !has_identity && files != ["none"] {
+        if !has_identity && !matches!(files, [only] if only.eq_ignore_ascii_case("none")) {
             omitted.insert("identityfile".into());
         }
     }

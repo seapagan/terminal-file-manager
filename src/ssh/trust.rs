@@ -248,7 +248,18 @@ fn matches(patterns: &HostPatterns, identity: &str) -> bool {
 }
 
 // In OpenSSH's host patterns only '*' and '?' are special.
-pub(super) fn wildcard(mut pattern: &[u8], mut host: &[u8]) -> bool {
+pub(super) fn wildcard(pattern: &[u8], host: &[u8]) -> bool {
+    wildcard_case(pattern, host, false)
+}
+
+pub(super) fn wildcard_case(mut pattern: &[u8], mut host: &[u8], case_sensitive: bool) -> bool {
+    let equal = |left: u8, right: u8| {
+        if case_sensitive {
+            left == right
+        } else {
+            left.eq_ignore_ascii_case(&right)
+        }
+    };
     let mut retry = None;
     while let Some((&next, rest)) = host.split_first() {
         match pattern.split_first() {
@@ -256,7 +267,7 @@ pub(super) fn wildcard(mut pattern: &[u8], mut host: &[u8]) -> bool {
                 retry = Some((tail, host));
                 pattern = tail;
             }
-            Some((&literal, tail)) if literal == b'?' || literal.eq_ignore_ascii_case(&next) => {
+            Some((&literal, tail)) if literal == b'?' || equal(literal, next) => {
                 pattern = tail;
                 host = rest;
             }
@@ -305,13 +316,14 @@ pub(crate) async fn negotiate(
     let files = direct.files.clone();
     let records = files::blocking(move || files.load(&lookup)).await?;
     let observation = std::sync::Arc::new(std::sync::OnceLock::new());
-    let check = super::PinnedHost::Known(records, observation.clone());
+    let check = super::PinnedHost::Known(records, observation.clone(), direct.key_policy.clone());
     match super::Session::negotiate(
         &direct.endpoint.host,
         direct.endpoint.port,
         check,
         &direct.preferred,
         via,
+        direct.key_policy.clone(),
     )
     .await
     {
@@ -319,6 +331,10 @@ pub(crate) async fn negotiate(
         Err(error) => match observation.get() {
             Some(super::HostObservation::FirstUse(key)) => Ok(Verified::FirstUse(key.clone())),
             Some(super::HostObservation::Refused(verdict)) => Err(refusal(*verdict, name)),
+            Some(super::HostObservation::Prohibited) => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "SSH host key does not satisfy RequiredRSASize",
+            )),
             _ => Err(error),
         },
     }
@@ -330,6 +346,12 @@ pub(crate) async fn confirmed(
     remember: bool,
     via: Option<&super::Session>,
 ) -> io::Result<super::Session> {
+    if !direct.key_policy.permits_host_key(&key) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "SSH host key does not satisfy RequiredRSASize",
+        ));
+    }
     let files = direct.files.clone();
     let expected = key.clone();
     let name = direct.trust_name.clone();
@@ -341,6 +363,7 @@ pub(crate) async fn confirmed(
         super::PinnedHost::Pinned(key),
         &direct.preferred,
         via,
+        direct.key_policy.clone(),
     )
     .await
 }

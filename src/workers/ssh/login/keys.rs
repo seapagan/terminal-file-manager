@@ -24,52 +24,43 @@ pub(super) async fn automatic_keys(
     home: &Path,
     exchange: Option<&Exchange>,
 ) -> io::Result<(Factor, Auth)> {
-    let paths = host
-        .identities
-        .as_deref()
-        .map_or_else(|| Cow::Owned(default_identities(home)), Cow::Borrowed);
-    configured_keys(session, host, &paths, exchange, true, None).await
-}
-
-pub(super) async fn configured_keys(
-    session: &mut Session,
-    host: &Direct,
-    paths: &[PathBuf],
-    exchange: Option<&Exchange>,
-    prefer_agent: bool,
-    expected: Option<Fingerprint>,
-) -> io::Result<(Factor, Auth)> {
+    let paths = identities(host, home);
     if !host.agent {
-        return file_factors(session, host, paths, exchange, expected, None).await;
+        return file_factors(session, host, &paths, exchange, None, None).await;
     }
-    if prefer_agent || host.identities_only {
-        return agent_then_files(session, host, paths, exchange, expected).await;
-    }
-    match file_factors(session, host, paths, exchange, expected, None).await {
-        Err(error) if !stop_search(session, &error) => session
-            .agent_factor(&host.endpoint.user, None, expected)
-            .await
-            .map(|factor| (factor, Auth::Agent)),
-        result => result,
-    }
-}
-
-async fn agent_then_files(
-    session: &mut Session,
-    host: &Direct,
-    paths: &[PathBuf],
-    exchange: Option<&Exchange>,
-    expected: Option<Fingerprint>,
-) -> io::Result<(Factor, Auth)> {
-    let allowed = host.identities_only.then_some(paths);
-    let factor = session
-        .agent_factor(&host.endpoint.user, allowed, expected)
-        .await;
-    match factor {
+    let allowed = host.identities_only.then_some(paths.as_ref());
+    match session
+        .agent_factor(&host.endpoint.user, allowed, None)
+        .await
+    {
         Ok(factor) => Ok((factor, Auth::Agent)),
         Err(error) if stop_search(session, &error) => Err(error),
-        Err(error) => file_factors(session, host, paths, exchange, expected, Some(error)).await,
+        Err(error) => file_factors(session, host, &paths, exchange, None, Some(error)).await,
     }
+}
+
+pub(super) async fn agent_factor(
+    session: &mut Session,
+    host: &Direct,
+    home: &Path,
+    expected: Option<Fingerprint>,
+) -> io::Result<Factor> {
+    if !host.agent {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "SSH config disables the agent. Select a private key or another allowed method.",
+        ));
+    }
+    let paths = host.agent_identities(home);
+    session
+        .agent_factor(&host.endpoint.user, paths.as_deref(), expected)
+        .await
+}
+
+fn identities<'a>(host: &'a Direct, home: &Path) -> Cow<'a, [PathBuf]> {
+    host.identities
+        .as_deref()
+        .map_or_else(|| Cow::Owned(default_identities(home)), Cow::Borrowed)
 }
 
 async fn file_factors(

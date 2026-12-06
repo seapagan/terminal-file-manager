@@ -89,7 +89,7 @@ impl Pending {
         let session = self.sessions.last_mut().expect("verified SSH host");
         let effective = if let Some(recipe) = recipe {
             let old = expected.expect("previous jump authentication");
-            resume_jump(session, host, recipe, old.authentication(), exchange)
+            resume_jump(session, host, recipe, old.authentication(), exchange, home)
                 .await
                 .map(|()| None)
         } else {

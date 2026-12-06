@@ -101,7 +101,7 @@ impl Reader<'_> {
         Ok((value, speculative))
     }
 
-    fn include_hostname(&self, alias: &str) -> io::Result<String> {
+    pub(super) fn include_hostname(&self, alias: &str) -> io::Result<String> {
         super::super::expand(
             self.options.value("hostname").unwrap_or(alias),
             |token| match token {

@@ -508,7 +508,7 @@ impl Dialog {
             });
         }
         if super::config::alias_name(name) {
-            return Ok(Target::OpenSsh(name.to_ascii_lowercase()));
+            return Ok(Target::OpenSsh(name.into()));
         }
         Err("Enter an OpenSSH alias or user@host[:port].")
     }

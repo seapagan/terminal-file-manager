@@ -370,6 +370,7 @@ fn resolve(request: Connect) -> io::Result<(config::Route, PathBuf, Auth)> {
                 agent: true,
                 identities_only: false,
                 auth_policy: config::AuthPolicy::default(),
+                key_policy: config::KeyPolicy::default(),
                 preferred: russh::Preferred::DEFAULT,
             },
         },

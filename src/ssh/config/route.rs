@@ -24,19 +24,18 @@ impl Route {
 
 impl Config {
     pub(crate) fn resolve_route(&self, alias: &str, auth: &Auth) -> io::Result<Route> {
-        let alias = alias.to_ascii_lowercase();
-        let reader = self.read(Some(&alias))?;
-        if !reader.aliases.contains(&alias) {
+        let reader = self.read(Some(alias))?;
+        if !reader.aliases.contains(alias) {
             return Err(invalid(
                 "Unknown OpenSSH host alias. Choose a configured host or enter user@host[:port]",
             ));
         }
         let opts = reader.options;
         opts.check_auth(auth)?;
-        let endpoint = self.endpoint(&alias, &opts)?;
+        let endpoint = self.endpoint(alias, &opts)?;
         let mut jumps = Vec::new();
         self.expand_jumps(&opts, &mut vec![endpoint.clone()], &mut jumps)?;
-        let destination = self.connection(&alias, endpoint, opts)?;
+        let destination = self.connection(alias, endpoint, opts)?;
         Ok(Route { destination, jumps })
     }
 

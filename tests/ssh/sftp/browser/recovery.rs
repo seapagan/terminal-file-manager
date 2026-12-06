@@ -363,9 +363,11 @@ pub(crate) async fn agent_reauthenticates_after_transport_loss(
     agent: &mut russh::keys::agent::client::AgentClient<tokio::net::UnixStream>,
 ) {
     let (events, _received) = mpsc::unbounded_channel();
+    let (offered, mut offers) = mpsc::unbounded_channel();
     let peer = Peer::start_with_keys(
         [(); 4].map(|()| Subsystem {
             events: Some(events.clone()),
+            key_offers: Some(offered.clone()),
             ..Subsystem::default()
         }),
         russh::Preferred::DEFAULT,
@@ -387,16 +389,25 @@ pub(crate) async fn agent_reauthenticates_after_transport_loss(
     ]);
     // Move the accepted first key behind a different key the server also accepts.
     let original = fixture_key(3);
+    assert_eq!(
+        offers.try_recv().unwrap().key_data(),
+        original.public_key().key_data()
+    );
     agent.remove_identity(original.public_key()).await.unwrap();
     agent.add_identity(&original, &[]).await.unwrap();
     proxy.change(Route::Relay);
     browser.until(&[("SSH connection restored", "")]);
     assert_eq!(proxy.attempts(), 2);
+    assert_eq!(
+        offers.try_recv().unwrap().key_data(),
+        original.public_key().key_data()
+    );
 
     agent.remove_identity(original.public_key()).await.unwrap();
     proxy.change(Route::Relay);
     browser.until(&[("SSH reconnect authentication failed", "")]);
     assert_eq!(proxy.attempts(), 3);
+    assert!(offers.try_recv().is_err());
 
     agent.add_identity(&original, &[]).await.unwrap();
     browser.send(b"\x1bs");

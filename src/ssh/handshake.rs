@@ -313,6 +313,7 @@ mod tests {
             PinnedHost::Pinned(parent.host_key().clone()),
             &Preferred::DEFAULT,
             Some(parent),
+            Default::default(),
         )
         .await
     }
@@ -343,6 +344,7 @@ mod tests {
             PinnedHost::Pinned(trusted),
             &Preferred::DEFAULT,
             Some(&parent),
+            Default::default(),
         )
         .await
         .unwrap();

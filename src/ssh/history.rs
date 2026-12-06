@@ -22,7 +22,7 @@ impl Recent {
             crate::settings::validate_profile_name(name).ok()?;
             Some(Self::Managed(name.into()))
         } else if let Some(alias) = line.strip_prefix("openssh\t") {
-            super::config::alias_name(alias).then(|| Self::OpenSsh(alias.to_ascii_lowercase()))
+            super::config::alias_name(alias).then(|| Self::OpenSsh(alias.into()))
         } else {
             Endpoint::parse(line).map(Self::Manual)
         }
@@ -255,6 +255,17 @@ mod tests {
         assert!(contention);
         assert_eq!(result.unwrap_err().to_string(), "history write failed");
         reacquired.unwrap();
+    }
+
+    #[test]
+    fn history_round_trips_open_ssh_aliases_with_distinct_case() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("ssh-history");
+        let lower = Recent::OpenSsh("lab".into());
+        let upper = Recent::OpenSsh("LAB".into());
+        History::change(&path, Change::Use(lower.clone())).unwrap();
+        History::change(&path, Change::Use(upper.clone())).unwrap();
+        assert_eq!(History::load(&path).unwrap().entries(), [upper, lower]);
     }
 
     #[test]

@@ -54,7 +54,7 @@ pub(super) fn exchanges(value: Option<&str>) -> io::Result<Cow<'static, [kex::Na
     Ok(list)
 }
 
-fn preference<T: AsRef<str> + Copy + Eq + 'static>(
+pub(super) fn preference<T: AsRef<str> + Copy + Eq + 'static>(
     directive: &str,
     value: Option<&str>,
     defaults: Cow<'static, [T]>,
@@ -101,17 +101,48 @@ fn explicit<T: AsRef<str> + Copy>(
     defaults: &[T],
     additional: &[T],
 ) -> io::Result<Vec<T>> {
-    names
-        .split(',')
-        .map(|name| {
+    let mut supported = Vec::new();
+    for name in names.split(',') {
+        if name.is_empty() {
+            return Err(invalid(&format!("Empty {directive} algorithm name")));
+        }
+        if !algorithm_name(name) {
+            return Err(invalid(&format!(
+                "Invalid {directive} algorithm name: {name}"
+            )));
+        }
+        supported.extend(
             defaults
                 .iter()
                 .chain(additional)
                 .find(|value| value.as_ref() == name)
-                .copied()
-                .ok_or_else(|| invalid(&format!("Unsupported {directive} algorithm: {name}")))
-        })
-        .collect()
+                .copied(),
+        );
+    }
+    if supported.is_empty() {
+        return Err(invalid(&format!(
+            "{directive} permits no supported algorithms"
+        )));
+    }
+    Ok(supported)
+}
+
+pub(super) fn algorithm_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"-._@".contains(&ch))
+}
+
+pub(super) fn valid_list(value: &str) -> bool {
+    if let Some(patterns) = value.strip_prefix('-') {
+        return patterns.split(',').all(|pattern| !pattern.is_empty());
+    }
+    value
+        .strip_prefix(['+', '^'])
+        .unwrap_or(value)
+        .split(',')
+        .all(algorithm_name)
 }
 
 fn remove<T: AsRef<str> + Copy>(defaults: &[T], names: &str) -> io::Result<Vec<T>> {
@@ -154,7 +185,7 @@ mod tests {
             listed("aes128-ctr").unwrap().as_ref(),
             [cipher::AES_128_CTR]
         );
-        let ordered = listed("^aes128-gcm@openssh.com,aes256-gcm@openssh.com").unwrap();
+        let ordered = listed("^aes128-cbc,aes128-gcm@openssh.com,aes256-gcm@openssh.com").unwrap();
         assert_eq!(
             ordered[..3],
             [
@@ -165,7 +196,7 @@ mod tests {
         );
         assert_eq!(ordered.len(), original.len() + 1);
         assert_eq!(
-            listed("+aes128-gcm@openssh.com").unwrap().last(),
+            listed("+aes128-cbc,aes128-gcm@openssh.com").unwrap().last(),
             Some(&cipher::AES_128_GCM)
         );
         assert!(

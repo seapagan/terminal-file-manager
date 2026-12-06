@@ -7,6 +7,8 @@ use std::{
 };
 
 mod include;
+mod settings;
+use settings::{canonical_name, normalize, passive};
 #[cfg(unix)]
 mod permissions;
 #[cfg(windows)]
@@ -36,6 +38,8 @@ pub(super) struct Reader<'a> {
     overrides: (Option<String>, Option<String>),
     stack: Vec<PathBuf>,
     count: usize,
+    final_pass: bool,
+    needs_final_pass: bool,
     conditional_depth: usize,
     pub aliases: BTreeSet<String>,
     pub conditional_aliases: BTreeSet<String>,
@@ -58,12 +62,14 @@ impl<'a> Reader<'a> {
         (user, port): (Option<&str>, Option<&str>),
     ) -> Self {
         Self {
-            host: host.map(str::to_ascii_lowercase),
+            host: host.map(str::to_owned),
             home,
             local_user,
             overrides: (user.map(str::to_owned), port.map(str::to_owned)),
             stack: Vec::new(),
             count: 0,
+            final_pass: false,
+            needs_final_pass: false,
             conditional_depth: 0,
             aliases: BTreeSet::new(),
             conditional_aliases: BTreeSet::new(),
@@ -72,6 +78,21 @@ impl<'a> Reader<'a> {
             draft: false,
             omitted: BTreeSet::new(),
         }
+    }
+
+    pub(super) fn begin_final_pass(&mut self) -> io::Result<bool> {
+        let Some(alias) = self.host.as_deref().filter(|_| self.needs_final_pass) else {
+            return Ok(false);
+        };
+        // OpenSSH freezes the resolved hostname before re-reading the files.
+        let mut hostname = self.include_hostname(alias)?;
+        if hostname.parse::<std::net::IpAddr>().is_err() {
+            hostname.make_ascii_lowercase();
+        }
+        self.options.0.insert("hostname".into(), vec![hostname]);
+        self.final_pass = true;
+        self.count = 0;
+        Ok(true)
     }
 
     pub fn file(&mut self, path: &Path, source: Source<'_>) -> io::Result<()> {
@@ -87,6 +108,12 @@ impl<'a> Reader<'a> {
         permissions::check(&file, source).map_err(|e| at(path, e))?;
         let data =
             files::text(file, 1_048_576, "SSH config exceeds 1 MiB").map_err(|e| at(path, e))?;
+        if data.starts_with('\u{feff}') {
+            return Err(at(
+                path,
+                "UTF-8 byte-order mark is unsupported in OpenSSH config",
+            ));
+        }
         let physical = path.canonicalize().map_err(|e| at(path, e))?;
         if self.stack.contains(&physical) {
             return Err(at(path, invalid("SSH Include cycle")));
@@ -116,34 +143,49 @@ impl<'a> Reader<'a> {
         if matches!(keyword.as_str(), "proxyjump" | "proxycommand") {
             return self.routing(&keyword, tail, section.active);
         }
-        let words = required_words(tail)?;
+        let words = directive_values(&keyword, tail)?;
         match keyword.as_str() {
             "host" => {
                 section.active = self.host(&words);
                 section.conditional = true;
             }
-            "match" => {
-                section.active = self.match_section(&words)?;
-                section.conditional = !section.active;
-            }
+            "match" => *section = self.match_section(&words)?,
             _ if section.active => self.setting(keyword, words, source, section.conditional)?,
             _ => {}
         }
         Ok(())
     }
 
-    fn match_section(&mut self, words: &[String]) -> io::Result<bool> {
+    fn match_section(&mut self, words: &[String]) -> io::Result<Section> {
         if matches!(words, [condition] if condition.eq_ignore_ascii_case("all")) {
-            return Ok(true);
+            return Ok(Section {
+                active: true,
+                conditional: false,
+            });
+        }
+        if final_match(words) {
+            self.needs_final_pass = true;
+            return Ok(Section {
+                active: self.final_pass || self.host.is_none(),
+                conditional: true,
+            });
         }
         if self.host.is_none() {
-            return Ok(false);
+            return Ok(Section {
+                active: false,
+                conditional: true,
+            });
         }
         if self.draft {
             self.omitted.insert("Match".into());
-            return Ok(false);
+            return Ok(Section {
+                active: false,
+                conditional: true,
+            });
         }
-        Err(invalid("SSH Match supports only 'all'"))
+        Err(invalid(
+            "SSH Match supports only 'all', 'final' or 'final all'",
+        ))
     }
 
     fn routing(&mut self, keyword: &str, tail: &str, active: bool) -> io::Result<()> {
@@ -184,11 +226,7 @@ impl<'a> Reader<'a> {
     fn host(&mut self, patterns: &[String]) -> bool {
         if let Some(host) = &self.host {
             let active = host_matches(patterns, host);
-            if active
-                && patterns
-                    .iter()
-                    .any(|pattern| pattern.eq_ignore_ascii_case(host))
-            {
+            if active && patterns.contains(host) {
                 self.aliases.insert(host.clone());
             }
             return active;
@@ -202,19 +240,27 @@ impl<'a> Reader<'a> {
             patterns
                 .iter()
                 .filter(|p| alias_name(p) && host_matches(patterns, p))
-                .map(|p| p.to_ascii_lowercase()),
+                .cloned(),
         );
         true
     }
 }
 
 fn host_matches(patterns: &[String], host: &str) -> bool {
-    let matches = |pattern: &str| trust::wildcard(pattern.as_bytes(), host.as_bytes());
+    let matches = |pattern: &str| trust::wildcard_case(pattern.as_bytes(), host.as_bytes(), true);
     patterns.iter().any(|p| !p.starts_with('!') && matches(p))
         && !patterns
             .iter()
             .filter_map(|p| p.strip_prefix('!'))
             .any(matches)
+}
+
+fn final_match(words: &[String]) -> bool {
+    let [condition, rest @ ..] = words else {
+        return false;
+    };
+    condition.eq_ignore_ascii_case("final")
+        && (rest.is_empty() || matches!(rest, [all] if all.eq_ignore_ascii_case("all")))
 }
 
 fn directive(text: &str) -> Option<(String, &str)> {
@@ -238,6 +284,13 @@ fn required_words(tail: &str) -> io::Result<Vec<String>> {
         return Err(invalid("SSH directive needs a value"));
     }
     Ok(words)
+}
+
+fn directive_values(keyword: &str, tail: &str) -> io::Result<Vec<String>> {
+    if keyword == "remotecommand" && !tail.is_empty() {
+        return Ok(vec![tail.trim_end().into()]);
+    }
+    required_words(tail)
 }
 
 fn at(path: &Path, error: impl std::fmt::Display) -> io::Error {
@@ -265,31 +318,26 @@ impl Options {
     }
 
     fn apply(&mut self, keyword: String, values: Vec<String>) -> io::Result<()> {
-        let keyword = if keyword == "challengeresponseauthentication" {
-            "kbdinteractiveauthentication".into()
-        } else {
-            keyword
-        };
+        let keyword = canonical_name(keyword);
+        if let Some(valid) = passive(&keyword, &values) {
+            return if valid {
+                Ok(())
+            } else {
+                Err(unsupported(&keyword))
+            };
+        }
         match keyword.as_str() {
             "identityfile" if values.len() == 1 => {
-                self.0.entry(keyword).or_default().extend(values)
+                let files = self.0.entry(keyword).or_default();
+                if !files.contains(&values[0]) {
+                    files.extend(values);
+                }
             }
             "userknownhostsfile" | "globalknownhostsfile" => {
                 self.0.entry(keyword).or_insert(values);
             }
-            "sendenv"
-            | "setenv"
-            | "visualhostkey"
-            | "loglevel"
-            | "xauthlocation"
-            | "serveraliveinterval"
-            | "serveralivecountmax"
-            | "tcpkeepalive"
-            | "compression"
-            | "gssapiauthentication"
-            | "hostbasedauthentication" => {}
             _ if values.len() == 1 => self.single(keyword, values)?,
-            _ => return Err(invalid("Unsupported SSH directive or value count")),
+            _ => return Err(unsupported(&keyword)),
         }
         Ok(())
     }
@@ -326,35 +374,12 @@ impl Options {
         )))
     }
 
-    fn single(&mut self, key: String, values: Vec<String>) -> io::Result<()> {
+    fn single(&mut self, key: String, mut values: Vec<String>) -> io::Result<()> {
         if self.0.contains_key(&key) {
             return Ok(());
         }
-        let value = &values[0];
-        let supported = match key.as_str() {
-            "hostname" | "port" | "user" | "hostkeyalias" | "preferredauthentications" => true,
-            "stricthostkeychecking" => matches!(value.as_str(), "yes" | "ask"),
-            "identitiesonly"
-            | "pubkeyauthentication"
-            | "passwordauthentication"
-            | "kbdinteractiveauthentication"
-            | "hashknownhosts" => matches!(value.as_str(), "yes" | "no"),
-            "identityagent" | "remotecommand" | "controlpath" => value == "none",
-            "canonicalizehostname"
-            | "forwardagent"
-            | "forwardx11"
-            | "batchmode"
-            | "checkhostip"
-            | "updatehostkeys"
-            | "requesttty"
-            | "gssapidelegatecredentials" => value == "no",
-            "ciphers" | "kexalgorithms" | "macs" => true,
-            _ => false,
-        };
-        if !supported {
-            return Err(invalid(&format!(
-                "Unsupported SSH directive or setting: {key}"
-            )));
+        if !normalize(&key, &mut values[0]) {
+            return Err(unsupported(&key));
         }
         self.0.insert(key, values);
         Ok(())
@@ -402,6 +427,10 @@ impl Options {
         }
         super::AuthPolicy(methods)
     }
+}
+
+fn unsupported(key: &str) -> io::Error {
+    invalid(&format!("Unsupported SSH directive or setting: {key}"))
 }
 
 fn words(input: &str) -> io::Result<Vec<String>> {

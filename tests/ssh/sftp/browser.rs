@@ -65,7 +65,15 @@ impl Home {
         if std::env::var_os(crate::agent::OWNED_SOCKET).is_none() {
             command.env_remove("SSH_AUTH_SOCK");
         }
+        #[cfg(windows)]
+        command.env("SSH_AUTH_SOCK", self.agent_pipe());
         command
+    }
+
+    #[cfg(windows)]
+    pub(super) fn agent_pipe(&self) -> String {
+        let name = self.root.path().file_name().unwrap().to_string_lossy();
+        format!(r"\\.\pipe\tfm-test-agent-{name}")
     }
 
     fn run(&self, steps: &[(&str, &str)]) -> String {

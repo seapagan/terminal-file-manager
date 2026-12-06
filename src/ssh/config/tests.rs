@@ -1,6 +1,8 @@
 use super::*;
 
+mod compatibility;
 mod discovery;
+mod route_compatibility;
 #[cfg(windows)]
 mod windows;
 
@@ -24,6 +26,7 @@ fn fixture(body: &str) -> (tempfile::TempDir, Config) {
     let config = Config {
         home: root.path().into(),
         system: None,
+        vendor: None,
         local_user: "local".into(),
     };
     (root, config)
@@ -43,7 +46,7 @@ fn includes_aliases_and_preserves_first_values_in_glob_order() {
     .unwrap();
     write_config(
         dirs.join("10.conf"),
-        "Host LAB\n User first\n IdentityFile \"first key\" # comment\n",
+        "Host lab\n User first\n IdentityFile \"first key\" # comment\n",
     )
     .unwrap();
     let direct = config
@@ -53,7 +56,7 @@ fn includes_aliases_and_preserves_first_values_in_glob_order() {
     assert_eq!(config.aliases().unwrap().aliases, ["lab"]);
     assert_eq!(direct.endpoint.to_string(), "first@lab.example.org:2222");
     assert_eq!(
-        direct.identity_files(),
+        direct.identities.as_deref().unwrap(),
         [
             root.path().join("first key"),
             root.path().join("second"),
@@ -98,6 +101,8 @@ fn rejects_active_routes_and_authentication_requirements() {
         ("ProxyJump \"none\"", "proxyjump"),
         ("ProxyCommand \"none\"", "proxycommand"),
         ("ProxyCommand echo ignored", "proxycommand"),
+        ("RemoteCommand \"none\"", "remotecommand"),
+        ("RemoteCommand none # comment", "remotecommand"),
         ("StrictHostKeyChecking no", "stricthostkeychecking"),
         ("PreferredAuthentications keyboard-interactive", "disabled"),
         ("PubkeyAuthentication no", "disabled"),
@@ -225,7 +230,7 @@ fn resolves_literal_trust_identity_and_paths_for_nondefault_port() {
     assert_eq!(direct.trust_name, "lab-key");
     assert!(direct.agent && direct.identities_only);
     assert!(direct.require_known);
-    assert!(direct.identity_files().is_empty());
+    assert!(direct.identities.as_deref().unwrap().is_empty());
     let key = russh::keys::PrivateKey::from(
         russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[6; 32]),
     );
@@ -290,7 +295,7 @@ fn retains_first_transport_preferences_across_matching_sections() {
 }
 
 #[test]
-fn duplicating_harmless_settings_and_a_representable_identity_needs_no_warning() {
+fn duplicating_harmless_settings_and_a_representable_identity_only_warns_about_fallback() {
     let (_root, config) = fixture(
         "Host lab\nHostName target\nIdentityFile ~/.ssh/key\nSendEnv LANG\nGSSAPIAuthentication yes\nServerAliveInterval 20\nProxyJump none\nForwardAgent no\nStrictHostKeyChecking ask\nHostKeyAlias target\nHashKnownHosts no\nUserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/known_hosts2\n",
     );
@@ -300,7 +305,10 @@ fn duplicating_harmless_settings_and_a_representable_identity_needs_no_warning()
     } = config.duplicate("lab").unwrap();
     assert_eq!(draft.endpoint, "local@target:22");
     assert!(draft.identity_file.is_some());
-    assert_eq!(notice, None);
+    assert_eq!(
+        notice.as_deref(),
+        Some("Omitted OpenSSH settings: authentication fallback.")
+    );
 }
 
 #[test]
@@ -311,7 +319,9 @@ fn duplicate_warns_for_effective_security_and_algorithm_changes_only() {
     let notice = config.duplicate("lab").unwrap().warning;
     assert_eq!(
         notice.as_deref(),
-        Some("Omitted OpenSSH settings: identityagent, macs, proxycommand, stricthostkeychecking.")
+        Some(
+            "Omitted OpenSSH settings: authentication fallback, identityagent, macs, proxycommand, stricthostkeychecking."
+        )
     );
 }
 
@@ -347,7 +357,7 @@ fn resolves_jump_overrides_and_each_hosts_settings_in_route_order() {
     let second = &route.jumps[1];
     assert_eq!(second.endpoint.to_string(), "override@middle.example:2022");
     assert_eq!(
-        second.identity_files(),
+        second.identities.as_deref().unwrap(),
         [root.path().join(".ssh/override-2022")]
     );
 }

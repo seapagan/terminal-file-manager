@@ -1,4 +1,6 @@
 //! Direct SSH connections authenticated against a caller-supplied host public key.
+mod agent;
+pub(crate) use agent::agent_proves;
 pub(crate) mod capabilities;
 mod channels;
 pub(crate) mod config;
@@ -17,8 +19,8 @@ pub(crate) use factor::Factor;
 pub(crate) mod key_picker;
 pub(crate) mod persistence;
 mod private_key;
+use private_key::private_key;
 pub(crate) use private_key::{key_load_error, read_private_key};
-use private_key::{private_key, rsa_hash};
 mod sftp;
 pub use sftp::{SftpCommit, SftpMetadata, SftpMutation, SftpStage};
 pub(crate) mod trust;
@@ -32,14 +34,7 @@ use std::{
 
 use russh::{
     Disconnect, client,
-    keys::{
-        Algorithm, HashAlg, PublicKey, PublicKeyOrCertificate,
-        agent::{
-            AgentIdentity,
-            client::{AgentClient, AgentStream},
-        },
-        ssh_key::Fingerprint,
-    },
+    keys::{Algorithm, HashAlg, PublicKey, PublicKeyOrCertificate, ssh_key::Fingerprint},
 };
 use tokio::time::timeout;
 
@@ -71,6 +66,7 @@ pub struct Session {
     direct_endpoint: Option<endpoint::Endpoint>,
     host_key: PublicKey,
     authentication: Option<Authentication>,
+    key_policy: config::KeyPolicy,
     ignore: Box<tokio::sync::Mutex<sftp::rules::Cache>>,
 }
 
@@ -110,6 +106,7 @@ impl Session {
             PinnedHost::Pinned(trusted_key),
             &russh::Preferred::DEFAULT,
             None,
+            Default::default(),
         )
         .await?;
         session.login(user, credentials).await?;
@@ -127,11 +124,12 @@ impl Session {
         check: PinnedHost,
         preferred: &russh::Preferred,
         via: Option<&Self>,
+        key_policy: config::KeyPolicy,
     ) -> io::Result<Self> {
         let config = check.config(preferred.clone())?;
         let proof = match &check {
             PinnedHost::Pinned(key) => Ok(key.clone()),
-            PinnedHost::Known(_, observation) => Err(observation.clone()),
+            PinnedHost::Known(_, observation, _) => Err(observation.clone()),
         };
         let handle = timeout(CONNECT_TIMEOUT, async {
             match via {
@@ -158,6 +156,7 @@ impl Session {
             direct_endpoint: None,
             host_key,
             authentication: None,
+            key_policy,
             ignore: Default::default(),
         })
     }
@@ -178,6 +177,7 @@ impl Session {
         credentials: Credentials<'_>,
         expected_key: Option<Fingerprint>,
     ) -> io::Result<Factor> {
+        let policy = self.key_policy.clone();
         timeout(
             CONNECT_TIMEOUT,
             authenticate(
@@ -185,6 +185,7 @@ impl Session {
                 user,
                 credentials,
                 expected_key,
+                &policy,
             ),
         )
         .await
@@ -197,16 +198,18 @@ impl Session {
         paths: Option<&[std::path::PathBuf]>,
         expected: Option<Fingerprint>,
     ) -> io::Result<Factor> {
+        let policy = self.key_policy.clone();
         timeout(CONNECT_TIMEOUT, async {
             let allowed = match paths {
                 Some(paths) => Some(identity::keys(paths).await?),
                 None => None,
             };
-            agent(
+            agent::authenticate(
                 self.authentication_handle(),
                 user,
                 allowed.as_deref(),
                 expected,
+                &policy,
             )
             .await
         })
@@ -299,11 +302,16 @@ enum HostObservation {
     Accepted(PublicKey),
     FirstUse(PublicKey),
     Refused(trust::Verdict),
+    Prohibited,
 }
 
 enum PinnedHost {
     Pinned(PublicKey),
-    Known(trust::Records, Arc<OnceLock<HostObservation>>),
+    Known(
+        trust::Records,
+        Arc<OnceLock<HostObservation>>,
+        config::KeyPolicy,
+    ),
 }
 
 impl client::Handler for PinnedHost {
@@ -318,7 +326,11 @@ impl client::Handler for PinnedHost {
         };
         match self {
             Self::Pinned(trusted) => Ok(trusted.key_data() == key.key_data()),
-            Self::Known(records, observation) => {
+            Self::Known(records, observation, policy) => {
+                if !policy.permits_host_key(key) {
+                    let _ = observation.set(HostObservation::Prohibited);
+                    return Ok(false);
+                }
                 use trust::Verdict::{Known, Unknown};
                 let observed = match records.verify(key) {
                     Known => HostObservation::Accepted(key.clone()),
@@ -347,7 +359,7 @@ impl PinnedHost {
         preferred.retain(modern_host_key);
         match self {
             Self::Pinned(key) => preferred.retain(|candidate| agrees(key, candidate)),
-            Self::Known(records, _) => {
+            Self::Known(records, _, _) => {
                 preferred.sort_by_key(|candidate| {
                     !records.keys().iter().any(|key| agrees(key, candidate))
                 });
@@ -390,10 +402,11 @@ async fn authenticate(
     user: &str,
     credentials: Credentials<'_>,
     expected_key: Option<Fingerprint>,
+    policy: &config::KeyPolicy,
 ) -> io::Result<Factor> {
     let accepted = match credentials {
         Credentials::PrivateKey { path, passphrase } => {
-            private_key(handle, user, path, passphrase, expected_key).await?
+            private_key(handle, user, path, passphrase, expected_key, policy).await?
         }
         Credentials::Password(password) => Factor::accepted(
             Authentication::Password,
@@ -404,7 +417,7 @@ async fn authenticate(
                     io::Error::other(format!("SSH password authentication failed: {e}"))
                 })?,
         ),
-        Credentials::Agent => agent(handle, user, None, None).await?,
+        Credentials::Agent => agent::authenticate(handle, user, None, None, policy).await?,
     };
     accepted.ok_or_else(rejected_credentials)
 }
@@ -414,125 +427,6 @@ fn rejected_credentials() -> io::Error {
         io::ErrorKind::PermissionDenied,
         "SSH server rejected the credentials or requires another authentication factor",
     )
-}
-
-async fn agent(
-    handle: &mut client::Handle<PinnedHost>,
-    user: &str,
-    allowed: Option<&[PublicKey]>,
-    expected: Option<Fingerprint>,
-) -> io::Result<Option<Factor>> {
-    let mut agent = open_agent().await?;
-    let identities = agent
-        .request_identities()
-        .await
-        .map_err(|e| io::Error::other(format!("Could not list SSH agent identities: {e}")))?;
-    let keys = select_agent_keys(identities, allowed)?;
-    for key in keys
-        .into_iter()
-        .filter(|key| expected.is_none_or(|expected| key.fingerprint(HashAlg::Sha256) == expected))
-    {
-        let hash = if key.algorithm().is_rsa() {
-            let Some(hash) = rsa_hash(handle).await? else {
-                continue;
-            };
-            Some(hash)
-        } else {
-            None
-        };
-        let identity = Authentication::Key(key.fingerprint(HashAlg::Sha256));
-        let result = handle
-            .authenticate_publickey_with(user, key, hash, &mut agent)
-            .await
-            .map_err(|e| io::Error::other(format!("SSH agent authentication failed: {e}")))?;
-        if let Some(factor) = Factor::accepted(identity, result) {
-            return Ok(Some(factor));
-        }
-    }
-    Ok(None)
-}
-
-async fn open_agent() -> io::Result<AgentClient<impl AgentStream + Send + Unpin>> {
-    #[cfg(unix)]
-    let agent = AgentClient::connect_env().await;
-    #[cfg(windows)]
-    let agent = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await;
-    agent.map_err(|e| io::Error::other(format!("Could not open local SSH agent: {e}")))
-}
-
-pub(crate) async fn agent_proves(
-    expected: russh::keys::ssh_key::Fingerprint,
-    allowed: Option<&[std::path::PathBuf]>,
-) -> bool {
-    timeout(CONNECT_TIMEOUT, prove_agent_key(expected, allowed))
-        .await
-        .is_ok_and(|result| result.is_ok())
-}
-
-async fn prove_agent_key(
-    expected: russh::keys::ssh_key::Fingerprint,
-    allowed: Option<&[std::path::PathBuf]>,
-) -> io::Result<()> {
-    use ring::rand::{SecureRandom, SystemRandom};
-
-    let mut agent = open_agent().await?;
-    let identities = agent.request_identities().await.map_err(io::Error::other)?;
-    let allowed = if let Some(paths) = allowed {
-        Some(identity::keys(paths).await?)
-    } else {
-        None
-    };
-    let key = select_agent_keys(identities, allowed.as_deref())?
-        .into_iter()
-        .find(|key| key.fingerprint(HashAlg::Sha256) == expected)
-        .ok_or_else(rejected_credentials)?;
-    let mut nonce = [0; 32];
-    SystemRandom::new()
-        .fill(&mut nonce)
-        .map_err(|_| rejected_credentials())?;
-    let hash = key.algorithm().is_rsa().then_some(HashAlg::Sha256);
-    let signature = agent
-        .sign_request_signature(&key, hash, &nonce)
-        .await
-        .map_err(io::Error::other)?;
-    if signature.algorithm() == (Algorithm::Rsa { hash: None }) {
-        return Err(rejected_credentials());
-    }
-    russh::keys::signature::Verifier::verify(&key, &nonce, &signature).map_err(io::Error::other)
-}
-
-fn select_agent_keys(
-    identities: Vec<AgentIdentity>,
-    allowed: Option<&[PublicKey]>,
-) -> io::Result<Vec<PublicKey>> {
-    let keys: Vec<_> = identities.into_iter().filter_map(plain_agent_key).collect();
-    let keys = match allowed {
-        Some(allowed) => allowed
-            .iter()
-            .filter_map(|expected| {
-                keys.iter()
-                    .find(|key| key.key_data() == expected.key_data())
-                    .cloned()
-            })
-            .collect(),
-        None => keys,
-    };
-    if keys.is_empty() {
-        let reason = if allowed.is_some() {
-            "The SSH agent has no key matching an IdentityFile configured for this host"
-        } else {
-            "The local SSH agent has no plain public keys. Load a key first."
-        };
-        return Err(io::Error::other(reason));
-    }
-    Ok(keys)
-}
-
-fn plain_agent_key(identity: AgentIdentity) -> Option<PublicKey> {
-    match identity {
-        AgentIdentity::PublicKey { key, .. } => Some(key),
-        AgentIdentity::Certificate { .. } => None,
-    }
 }
 
 async fn send_disconnect(handle: &client::Handle<PinnedHost>) -> io::Result<()> {

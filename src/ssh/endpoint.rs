@@ -27,7 +27,11 @@ impl Endpoint {
         };
         Some(Self {
             user: user.into(),
-            host,
+            host: if host.contains(':') {
+                host
+            } else {
+                host.to_ascii_lowercase()
+            },
             port,
         })
     }
@@ -79,7 +83,7 @@ pub(super) fn split_address(address: &str) -> Option<(String, &str)> {
     {
         return None;
     }
-    Some((host.to_ascii_lowercase(), suffix))
+    Some((host.into(), suffix))
 }
 
 #[cfg(test)]

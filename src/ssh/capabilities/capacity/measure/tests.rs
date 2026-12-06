@@ -343,6 +343,7 @@ async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {
         direct_endpoint: None,
         host_key,
         authentication: Some(crate::ssh::Authentication::Password),
+        key_policy: Default::default(),
         ignore: Default::default(),
     };
     (transport, peer.await.unwrap().unwrap())
