@@ -193,6 +193,7 @@ fn schedule_metadata(
                 .as_ref()
                 .is_some_and(|(_, time)| time.elapsed() >= Duration::from_millis(80))
             && let Some((request, _)) = slot.take()
+            && controller.app.metadata_request_current(&request)
         {
             pool.submit(request);
         }

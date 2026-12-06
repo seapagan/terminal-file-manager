@@ -12,6 +12,7 @@ pub(super) struct Directory {
     pub(super) channel: ChannelId,
     pub(super) list_gates: ListingGates,
     pub(super) metadata_gate: Option<oneshot::Receiver<()>>,
+    pub(super) metadata_requests: Option<UnboundedSender<SftpString>>,
     pub(super) announced_listing: bool,
     pub(super) listing_path: Option<SftpString>,
     pub(super) listing_trace: Option<ListingTrace>,
@@ -116,6 +117,9 @@ impl sftp::Handler for Directory {
     }
 
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
+        if let Some(requests) = &self.metadata_requests {
+            requests.send(path.clone()).unwrap();
+        }
         if let Some(attrs) = listed_attributes(path.as_bytes()) {
             if let Some(gate) = self.metadata_gate.take() {
                 self.events.send(Event::MetadataBlocked).unwrap();

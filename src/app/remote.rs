@@ -147,11 +147,31 @@ impl App {
         })
     }
 
+    pub(crate) fn metadata_request_current(&self, request: &Request) -> bool {
+        match &request.kind {
+            RequestKind::Metadata => self.detail_matches(request),
+            RequestKind::SftpMetadata(path) => {
+                self.details.get(request.pane).is_some_and(|detail| {
+                    detail.generation == request.generation
+                        && self.panes[request.pane].ssh_link() == Some(Link::Online)
+                        && self.panes[request.pane]
+                            .current()
+                            .and_then(|entry| entry.remote.as_ref())
+                            .is_some_and(|remote| remote.path == *path)
+                })
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn complete_remote_metadata(
         &mut self,
         request: &Request,
         result: Result<crate::ssh::SftpMetadata, String>,
     ) -> bool {
+        if !self.metadata_request_current(request) {
+            return false;
+        }
         let pane = &self.panes[request.pane];
         let detail = &mut self.details[request.pane];
         let Some(entry) = pane.current() else {
@@ -160,12 +180,6 @@ impl App {
         let Some(remote) = entry.remote.as_ref() else {
             return false;
         };
-        if detail.generation != request.generation
-            || request.kind.sftp_path() != Some(&remote.path)
-            || pane.ssh_link() != Some(Link::Online)
-        {
-            return false;
-        }
         detail.canonical_pending = false;
         match result {
             Ok(inspected) => {
