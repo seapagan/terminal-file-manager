@@ -222,6 +222,18 @@ fn lineage<R: Reader>(directory: &R::Path, root: &R::Path) -> io::Result<Vec<R::
 }
 
 impl Rules {
+    pub(crate) fn patterns(&self) -> impl Iterator<Item = &Arc<Patterns>> {
+        self.layers.iter().map(|(_, patterns)| patterns)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_patterns(patterns: Vec<Arc<Patterns>>) -> Self {
+        Self {
+            layers: patterns.into_iter().map(|patterns| (0, patterns)).collect(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn ignored(&self, name: &[u8], directory: bool, path: &mut Vec<u8>) -> bool {
         if self.ignored_parent || self.layers.is_empty() {
             return self.ignored_parent;

@@ -28,7 +28,6 @@ pub(in crate::ssh) struct Cache {
     sources: HashMap<(Vec<u8>, bool), Source>,
     directories: HashMap<SftpString, Arc<CachedRules>>,
     globals: HashMap<Vec<u8>, Option<Vec<u8>>>,
-    prepared_bytes: usize,
 }
 
 struct CachedRules {
@@ -100,7 +99,7 @@ impl Session {
                 result => break result?,
             }
         };
-        cache.directories.insert(path.clone(), rules.clone());
+        cache.insert_directory_with_limit(path.clone(), rules.clone(), CACHE_PREPARED_LIMIT);
         Ok(rules)
     }
 }
@@ -130,11 +129,45 @@ impl Cache {
 
     fn insert_source_with_limit(&mut self, key: (Vec<u8>, bool), source: Source, limit: usize) {
         let size = source.as_ref().map_or(0, |rules| rules.prepared_bytes());
-        if self.prepared_bytes + size > limit {
+        self.sources.insert(key.clone(), source.clone());
+        if self.retained_bytes() > limit {
             *self = Self::default();
+            if size <= limit {
+                self.sources.insert(key, source);
+            }
         }
-        self.prepared_bytes += size;
-        self.sources.insert(key, source);
+    }
+
+    fn insert_directory_with_limit(
+        &mut self,
+        path: SftpString,
+        rules: Arc<CachedRules>,
+        limit: usize,
+    ) {
+        self.directories.insert(path.clone(), rules.clone());
+        if self.retained_bytes() > limit {
+            *self = Self::default();
+            self.directories.insert(path.clone(), rules);
+            if self.retained_bytes() > limit {
+                self.directories.remove(&path);
+            }
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        let mut seen = HashSet::new();
+        self.sources
+            .values()
+            .flatten()
+            .chain(
+                self.directories
+                    .values()
+                    .flat_map(|item| item.rules.patterns()),
+            )
+            .filter(|patterns| seen.insert(Arc::as_ptr(patterns)))
+            .fold(0, |total, patterns| {
+                total.saturating_add(patterns.prepared_bytes())
+            })
     }
 
     async fn load(
@@ -249,18 +282,78 @@ mod tests {
         let mut cache = Cache::default();
         let limit = first.prepared_bytes() + second.prepared_bytes() - 1;
         cache.insert_source_with_limit((b"first".to_vec(), false), Some(first), limit);
-        cache.directories.insert(
+        cache.insert_directory_with_limit(
             SftpString::from(&b"/repo"[..]),
             Arc::new(CachedRules {
                 checkout: None,
                 rules: Rules::default(),
             }),
+            limit,
         );
         cache.insert_source_with_limit((b"second".to_vec(), false), Some(second), limit);
         assert_eq!(cache.sources.len(), 1);
         assert!(cache.sources.contains_key(&(b"second".to_vec(), false)));
         assert!(cache.directories.is_empty());
-        assert!(cache.prepared_bytes <= limit);
+        assert!(cache.retained_bytes() <= limit);
+    }
+
+    #[test]
+    fn directory_result_retains_sources_evicted_during_its_construction() {
+        let first = Arc::new(Patterns::compile(b"first\n", 512 * 1024).unwrap());
+        let second = Arc::new(Patterns::compile(b"second\n", 512 * 1024).unwrap());
+        let limit = first.prepared_bytes() + second.prepared_bytes() - 1;
+        let mut cache = Cache::default();
+        cache.insert_source_with_limit((b"first".to_vec(), false), Some(first.clone()), limit);
+        let result = Arc::new(CachedRules {
+            checkout: None,
+            rules: Rules::from_patterns(vec![first.clone(), second.clone()]),
+        });
+        cache.insert_source_with_limit((b"second".to_vec(), false), Some(second), limit);
+        cache.insert_directory_with_limit(SftpString::from(&b"/repo"[..]), result.clone(), limit);
+        let mut seen = HashSet::new();
+        let retained: usize = cache
+            .sources
+            .values()
+            .flatten()
+            .chain(
+                cache
+                    .directories
+                    .values()
+                    .flat_map(|item| item.rules.patterns()),
+            )
+            .filter(|patterns| seen.insert(Arc::as_ptr(patterns)))
+            .map(|patterns| patterns.prepared_bytes())
+            .sum();
+        assert!(retained <= limit, "retained {retained} exceeds {limit}");
+        assert!(cache.directories.is_empty());
+        let entries = [(SftpString::from(&b"first"[..]), false)];
+        let (sender, receiver) = oneshot::channel();
+        assert!(
+            classify(&result.rules, &entries, receiver)
+                .unwrap()
+                .contains(&entries[0].0)
+        );
+        drop(sender);
+    }
+
+    #[test]
+    fn shared_source_and_directory_pattern_is_charged_once() {
+        let pattern = Arc::new(Patterns::compile(b"shared\n", 512 * 1024).unwrap());
+        let limit = pattern.prepared_bytes();
+        let mut cache = Cache::default();
+        cache.insert_source_with_limit((b"shared".to_vec(), false), Some(pattern.clone()), limit);
+        let path = SftpString::from(&b"/repo"[..]);
+        cache.insert_directory_with_limit(
+            path.clone(),
+            Arc::new(CachedRules {
+                checkout: None,
+                rules: Rules::from_patterns(vec![pattern]),
+            }),
+            limit,
+        );
+        assert_eq!(cache.retained_bytes(), limit);
+        assert!(cache.sources.contains_key(&(b"shared".to_vec(), false)));
+        assert!(cache.directories.contains_key(&path));
     }
 
     #[test]
