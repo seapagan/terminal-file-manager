@@ -130,6 +130,9 @@ fn wildcard(mut tail: &[u8], anchored: bool) -> io::Result<Option<String>> {
         component_start =
             rest.len() > tail.len() && rest[rest.len() - tail.len() - 1] == b'/' || byte == b'/';
     }
+    if regex.len() > MAX_PATTERN - r"\z".len() {
+        return Err(preparation_limit("expanded pattern", MAX_PATTERN));
+    }
     regex.push_str(r"\z");
     Ok(Some(regex))
 }
@@ -265,5 +268,18 @@ mod tests {
                 .to_string()
                 .contains("generated patterns")
         );
+    }
+
+    #[test]
+    fn expanded_pattern_limit_includes_the_terminal_anchor() {
+        let prefix = r"\A(?:.*/)?".len();
+        let at_limit = vec![b'a'; MAX_PATTERN - prefix - r"\z".len()];
+        assert_eq!(
+            wildcard(&at_limit, false).unwrap().unwrap().len(),
+            MAX_PATTERN
+        );
+        let over_limit = vec![b'a'; at_limit.len() + 1];
+        let error = wildcard(&over_limit, false).err().unwrap();
+        assert!(error.to_string().contains("expanded pattern"), "{error}");
     }
 }
