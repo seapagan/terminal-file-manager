@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn global_trust_filenames_keep_percent_and_environment_syntax_literal() {
+    let (root, config) = fixture(
+        "Host lab\n HostName real.example.com\n Port 2222\n HostKeyAlias key-alias\n UserKnownHostsFile ~/.ssh/user-%k\n GlobalKnownHostsFile ~/.ssh/global-%k ./global-${HOME} ./global-%n\n",
+    );
+    let route = config.resolve_route("lab", &Auth::Agent).unwrap();
+    assert!(
+        route.destination.files
+            == trust::Files::new(
+                vec![root.path().join(".ssh/user-key-alias")],
+                vec![
+                    root.path().join(".ssh/global-%k"),
+                    root.path().join("global-${HOME}"),
+                    root.path().join("global-%n"),
+                ],
+                false
+            )
+    );
+}
+
+#[test]
 fn relative_credentials_and_duplicate_use_the_client_working_directory() {
     let (root, mut config) = fixture(
         "Include hosts.conf\nHost lab\n IdentityFile ./keys/client\n UserKnownHostsFile ./pins\n",

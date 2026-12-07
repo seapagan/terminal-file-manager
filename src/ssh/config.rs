@@ -299,12 +299,7 @@ impl Config {
         values
             .iter()
             .map(|path| {
-                let path = self.expand_path(
-                    path,
-                    alias,
-                    endpoint,
-                    options.value("hostkeyalias").unwrap_or(alias),
-                )?;
+                let path = self.configured_path(key, path, options, alias, endpoint)?;
                 if matches!(key, "userknownhostsfile" | "globalknownhostsfile")
                     && trust::is_null_source(&path)
                 {
@@ -313,6 +308,29 @@ impl Config {
                 Ok(self.cwd.join(path))
             })
             .collect()
+    }
+
+    fn configured_path(
+        &self,
+        key: &str,
+        path: &str,
+        options: &read::Options,
+        alias: &str,
+        endpoint: &Endpoint,
+    ) -> io::Result<PathBuf> {
+        if key != "globalknownhostsfile" {
+            return self.expand_path(
+                path,
+                alias,
+                endpoint,
+                options.value("hostkeyalias").unwrap_or(alias),
+            );
+        }
+        // OpenSSH expands only tilde in global host-file names.
+        if path.is_empty() || path.starts_with('~') && !path.starts_with("~/") {
+            return Err(invalid("Unsupported SSH filename expansion"));
+        }
+        Ok(key_picker::expand(Path::new(path), &self.home))
     }
 
     fn expand_path(

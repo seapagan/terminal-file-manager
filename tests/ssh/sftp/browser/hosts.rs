@@ -260,6 +260,33 @@ async fn openssh_alias_uses_an_included_identity_and_its_own_known_hosts() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn literal_global_trust_revocation_blocks_authentication_despite_expanded_decoy() {
+    let peer = Peer::start().await;
+    let home = Home::new(peer.port);
+    let ssh = home.root.path().join(".ssh");
+    fs::write(
+        ssh.join("config"),
+        format!(
+            "Host lab\n HostName 127.0.0.1\n Port {}\n User {USER}\n HostKeyAlias lab-key\n UserKnownHostsFile none\n GlobalKnownHostsFile ~/.ssh/global-%k\n StrictHostKeyChecking yes\n IdentityAgent none\n IdentityFile none\n",
+            peer.port
+        ),
+    )
+    .unwrap();
+    let key = peer.host_key.to_openssh().unwrap();
+    fs::write(ssh.join("global-%k"), format!("@revoked lab-key {key}\n")).unwrap();
+    fs::write(ssh.join("global-lab-key"), format!("lab-key {key}\n")).unwrap();
+    let transcript = home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "lab\r"),
+        ("SSH host key is revoked", "\x1b"),
+        ("local-marker", "q"),
+    ]);
+    assert!(!rendered_contains(&transcript, "Verify SSH host"));
+    assert_eq!(peer.attempts.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let _ = peer.server_finished().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openssh_transport_preferences_apply_during_host_trust_and_authentication() {
     let (events, mut received) = mpsc::unbounded_channel();
     let preferred = russh::Preferred {
