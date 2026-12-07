@@ -18,6 +18,7 @@ use crate::{
 use super::{CONNECT_TIMEOUT, Session, Work};
 
 const CACHE_LIMIT: usize = 96;
+const CACHE_PREPARED_LIMIT: usize = 16 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 
 type Source = Option<Arc<Patterns>>;
@@ -27,6 +28,7 @@ pub(in crate::ssh) struct Cache {
     sources: HashMap<(Vec<u8>, bool), Source>,
     directories: HashMap<SftpString, Arc<CachedRules>>,
     globals: HashMap<Vec<u8>, Option<Vec<u8>>>,
+    prepared_bytes: usize,
 }
 
 struct CachedRules {
@@ -122,6 +124,19 @@ fn classify(
 }
 
 impl Cache {
+    fn insert_source(&mut self, key: (Vec<u8>, bool), source: Source) {
+        self.insert_source_with_limit(key, source, CACHE_PREPARED_LIMIT);
+    }
+
+    fn insert_source_with_limit(&mut self, key: (Vec<u8>, bool), source: Source, limit: usize) {
+        let size = source.as_ref().map_or(0, |rules| rules.prepared_bytes());
+        if self.prepared_bytes + size > limit {
+            *self = Self::default();
+        }
+        self.prepared_bytes += size;
+        self.sources.insert(key, source);
+    }
+
     async fn load(
         &mut self,
         sftp: &SftpSession,
@@ -206,7 +221,7 @@ impl Reader for Remote<'_> {
             .await?
             .map(|bytes| Patterns::compile(&bytes, 512 * 1024).map(Arc::new))
             .transpose()?;
-        self.cache.sources.insert(key, source.clone());
+        self.cache.insert_source(key, source.clone());
         Ok(source)
     }
 }
@@ -226,6 +241,27 @@ fn join(base: &[u8], part: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_remote_rules_evict_old_sources_and_directory_results_at_budget() {
+        let first = Arc::new(Patterns::compile(b"first\n", 512 * 1024).unwrap());
+        let second = Arc::new(Patterns::compile(b"second\n", 512 * 1024).unwrap());
+        let mut cache = Cache::default();
+        let limit = first.prepared_bytes() + second.prepared_bytes() - 1;
+        cache.insert_source_with_limit((b"first".to_vec(), false), Some(first), limit);
+        cache.directories.insert(
+            SftpString::from(&b"/repo"[..]),
+            Arc::new(CachedRules {
+                checkout: None,
+                rules: Rules::default(),
+            }),
+        );
+        cache.insert_source_with_limit((b"second".to_vec(), false), Some(second), limit);
+        assert_eq!(cache.sources.len(), 1);
+        assert!(cache.sources.contains_key(&(b"second".to_vec(), false)));
+        assert!(cache.directories.is_empty());
+        assert!(cache.prepared_bytes <= limit);
+    }
 
     #[test]
     fn classification_stops_when_cancellation_completes() {

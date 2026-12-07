@@ -8,7 +8,10 @@ async fn git_ignore_discovery_enforces_source_size_and_checkout_depth() {
     let (peer, session, mut pool, _events) = setup(files.clone(), Subsystem::default()).await;
 
     let rule = b"\nlimit.cache\n";
-    let mut contents = vec![b'#'; 256 * 1024 - rule.len()];
+    let mut contents = b"#\n".repeat((256 * 1024 - rule.len()) / 2);
+    if contents.len() + rule.len() < 256 * 1024 {
+        contents.push(b'#');
+    }
     contents.extend_from_slice(rule);
     let path = under_home(b".gitignore");
     files

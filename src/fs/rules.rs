@@ -8,6 +8,9 @@ pub use native::IgnoreContext;
 pub(super) use native::load;
 pub(crate) use patterns::Patterns;
 
+// Bound the compiled rule text retained by one directory's inherited layers.
+const MAX_INHERITED_PREPARATION: usize = 32 * 1024 * 1024;
+
 use std::{io, sync::Arc};
 
 pub(crate) trait Reader {
@@ -123,16 +126,9 @@ pub(crate) async fn load_checkout<R: Reader>(
     directory: &R::Path,
     checkout: &Checkout<R::Path>,
 ) -> io::Result<Rules> {
-    let mut layers = external_sources(reader, checkout).await?;
-    for parent in lineage::<R>(directory, &checkout.root)?.into_iter().rev() {
-        if let Some(rules) = reader
-            .source(R::join(&parent, b".gitignore")?, false)
-            .await?
-        {
-            let base = R::relative(&parent, &checkout.root)?.len();
-            layers.push((base + usize::from(base != 0), rules));
-        }
-    }
+    let mut prepared = 0;
+    let mut layers = external_sources(reader, checkout, &mut prepared).await?;
+    inherit_sources(reader, directory, checkout, &mut prepared, &mut layers).await?;
     let mut prefix = R::relative(directory, &checkout.root)?;
     if !prefix.is_empty() {
         prefix.push(b'/');
@@ -149,19 +145,67 @@ pub(crate) async fn load_checkout<R: Reader>(
     })
 }
 
+async fn inherit_sources<R: Reader>(
+    reader: &mut R,
+    directory: &R::Path,
+    checkout: &Checkout<R::Path>,
+    prepared: &mut usize,
+    layers: &mut Vec<(usize, Arc<Patterns>)>,
+) -> io::Result<()> {
+    for parent in lineage::<R>(directory, &checkout.root)?.into_iter().rev() {
+        if let Some(rules) = reader
+            .source(R::join(&parent, b".gitignore")?, false)
+            .await?
+        {
+            let base = R::relative(&parent, &checkout.root)?.len();
+            push_layer(layers, prepared, base + usize::from(base != 0), rules)?;
+        }
+    }
+    Ok(())
+}
+
 async fn external_sources<R: Reader>(
     reader: &mut R,
     checkout: &Checkout<R::Path>,
+    prepared: &mut usize,
 ) -> io::Result<Vec<(usize, Arc<Patterns>)>> {
     let mut layers = Vec::new();
     let mut global = reader.globals(&checkout.root, &checkout.git).await?;
     global.push(R::join(&checkout.git, b"info/exclude")?);
     for file in global {
         if let Some(rules) = reader.source(file, true).await? {
-            layers.push((0, rules));
+            push_layer(&mut layers, prepared, 0, rules)?;
         }
     }
     Ok(layers)
+}
+
+fn push_layer(
+    layers: &mut Vec<(usize, Arc<Patterns>)>,
+    prepared: &mut usize,
+    start: usize,
+    rules: Arc<Patterns>,
+) -> io::Result<()> {
+    push_layer_with_limit(layers, prepared, start, rules, MAX_INHERITED_PREPARATION)
+}
+
+fn push_layer_with_limit(
+    layers: &mut Vec<(usize, Arc<Patterns>)>,
+    prepared: &mut usize,
+    start: usize,
+    rules: Arc<Patterns>,
+    limit: usize,
+) -> io::Result<()> {
+    let size = rules.prepared_bytes();
+    if size > limit.saturating_sub(*prepared) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Git rule preparation inherited sources exceed {limit} bytes"),
+        ));
+    }
+    *prepared += size;
+    layers.push((start, rules));
+    Ok(())
 }
 
 fn lineage<R: Reader>(directory: &R::Path, root: &R::Path) -> io::Result<Vec<R::Path>> {
@@ -201,4 +245,25 @@ fn matches(layers: &[(usize, Arc<Patterns>)], path: &[u8], directory: bool) -> b
             rules.matched(relative, directory)
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod preparation_tests {
+    use super::*;
+
+    #[test]
+    fn inherited_preparation_accepts_the_boundary_and_rejects_the_next_source() {
+        let rules = Arc::new(Patterns::compile(b"one\n", 512 * 1024).unwrap());
+        let size = rules.prepared_bytes();
+        let mut layers = Vec::new();
+        let mut prepared = 0;
+        push_layer_with_limit(&mut layers, &mut prepared, 0, rules.clone(), size).unwrap();
+        assert_eq!(prepared, size);
+        let error = push_layer_with_limit(&mut layers, &mut prepared, 0, rules, size)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("inherited sources"));
+        assert_eq!(prepared, size);
+        assert_eq!(layers.len(), 1);
+    }
 }

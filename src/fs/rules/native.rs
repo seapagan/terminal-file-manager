@@ -356,6 +356,16 @@ mod tests {
     }
 
     #[test]
+    fn oversized_git_pattern_reports_unknown_before_regex_preparation_grows() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join(".git")).unwrap();
+        fs::write(root.path().join(".gitignore"), vec![b'a'; 64 * 1024 + 1]).unwrap();
+        let (rules, warnings) = load(root.path(), &IgnoreContext::isolated());
+        assert!(rules.is_none());
+        assert!(warnings[0].contains("Git rule preparation"), "{warnings:?}");
+    }
+
+    #[test]
     fn marker_and_global_excludes_sources_use_their_own_limits() {
         let root = tempfile::tempdir().unwrap();
         let git = root.path().join(".git");

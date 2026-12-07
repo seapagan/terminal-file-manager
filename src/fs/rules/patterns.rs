@@ -7,7 +7,16 @@ mod class;
 pub(crate) struct Patterns {
     set: RegexSet,
     rules: Vec<Rule>,
+    prepared_bytes: usize,
 }
+
+// A rule may name paths longer than any supported platform's path limit.
+// The compiled text and rule-count limits also bound allocations before the
+// regex engine applies its separate compiled-program limit.
+const MAX_RULE_LINE: usize = 64 * 1024;
+const MAX_PATTERN: usize = 128 * 1024;
+const MAX_RULES: usize = 100_000;
+const MAX_PREPARED: usize = 16 * 1024 * 1024;
 
 struct Rule {
     directory: bool,
@@ -17,10 +26,26 @@ struct Rule {
 impl Patterns {
     pub(crate) fn compile(bytes: &[u8], limit: usize) -> io::Result<Self> {
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-        let (regexes, rules): (Vec<_>, Vec<_>) = bytes
-            .split_inclusive(|&byte| byte == b'\n')
-            .filter_map(rule)
-            .unzip();
+        let mut regexes = Vec::new();
+        let mut rules = Vec::new();
+        let mut prepared_bytes = 0usize;
+        for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+            if line.len() > MAX_RULE_LINE + usize::from(line.ends_with(b"\n")) {
+                return Err(preparation_limit("rule line", MAX_RULE_LINE));
+            }
+            let Some((regex, rule)) = rule(line)? else {
+                continue;
+            };
+            if regexes.len() == MAX_RULES {
+                return Err(preparation_limit("rule count", MAX_RULES));
+            }
+            prepared_bytes += regex.len();
+            if prepared_bytes > MAX_PREPARED {
+                return Err(preparation_limit("generated patterns", MAX_PREPARED));
+            }
+            regexes.push(regex);
+            rules.push(rule);
+        }
         let set = RegexSetBuilder::new(regexes)
             .unicode(false)
             .dot_matches_new_line(true)
@@ -28,7 +53,15 @@ impl Patterns {
             .dfa_size_limit(128 * 1024)
             .build()
             .map_err(io::Error::other)?;
-        Ok(Self { set, rules })
+        Ok(Self {
+            set,
+            rules,
+            prepared_bytes,
+        })
+    }
+
+    pub(crate) fn prepared_bytes(&self) -> usize {
+        self.prepared_bytes
     }
 
     pub(super) fn matched(&self, relative: &[u8], is_directory: bool) -> Option<bool> {
@@ -40,12 +73,19 @@ impl Patterns {
     }
 }
 
-fn rule(line: &[u8]) -> Option<(String, Rule)> {
+fn preparation_limit(scope: &str, limit: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("Git rule preparation {scope} exceeds {limit} bytes or entries"),
+    )
+}
+
+fn rule(line: &[u8]) -> io::Result<Option<(String, Rule)>> {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    let line = line.split(|&byte| byte == 0).next()?;
+    let line = line.split(|&byte| byte == 0).next().unwrap_or_default();
     if line.starts_with(b"#") {
-        return None;
+        return Ok(None);
     }
     let line = trim_spaces(line);
     let negated = line.starts_with(b"!");
@@ -55,9 +95,9 @@ fn rule(line: &[u8]) -> Option<(String, Rule)> {
     let anchored = body.contains(&b'/');
     let body = body.strip_prefix(b"/").unwrap_or(body);
     if body.is_empty() {
-        return None;
+        return Ok(None);
     }
-    Some((wildcard(body, anchored)?, Rule { directory, negated }))
+    Ok(wildcard(body, anchored)?.map(|regex| (regex, Rule { directory, negated })))
 }
 
 fn trim_spaces(line: &[u8]) -> &[u8] {
@@ -76,16 +116,22 @@ fn trim_spaces(line: &[u8]) -> &[u8] {
     &line[..end]
 }
 
-fn wildcard(mut tail: &[u8], anchored: bool) -> Option<String> {
+fn wildcard(mut tail: &[u8], anchored: bool) -> io::Result<Option<String>> {
     let mut regex = String::from(if anchored { r"\A" } else { r"\A(?:.*/)?" });
     let mut component_start = true;
     while let Some((&byte, rest)) = tail.split_first() {
-        tail = append_token(&mut regex, byte, rest, component_start, anchored)?;
+        let Some(next) = append_token(&mut regex, byte, rest, component_start, anchored) else {
+            return Ok(None);
+        };
+        tail = next;
+        if regex.len() > MAX_PATTERN {
+            return Err(preparation_limit("expanded pattern", MAX_PATTERN));
+        }
         component_start =
             rest.len() > tail.len() && rest[rest.len() - tail.len() - 1] == b'/' || byte == b'/';
     }
     regex.push_str(r"\z");
-    Some(regex)
+    Ok(Some(regex))
 }
 
 fn append_token<'a>(
@@ -180,5 +226,44 @@ mod tests {
         ] {
             assert_eq!(rules.matched(name.as_bytes(), dir), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn rule_preparation_bounds_lines_count_and_generated_regexes() {
+        let line = vec![b'a'; MAX_RULE_LINE];
+        assert!(Patterns::compile(&line, 10 * 1024 * 1024).is_ok());
+        let mut too_long = line;
+        too_long.push(b'a');
+        assert!(
+            Patterns::compile(&too_long, 10 * 1024 * 1024)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("rule line")
+        );
+        let expanded_pattern = vec![b'?'; 35 * 1024];
+        assert!(
+            Patterns::compile(&expanded_pattern, 10 * 1024 * 1024)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("expanded pattern")
+        );
+        let many = b"a\n".repeat(MAX_RULES + 1);
+        assert!(
+            Patterns::compile(&many, 10 * 1024 * 1024)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("rule count")
+        );
+        let expanded = [vec![b'?'; 50], b"\n".to_vec()].concat().repeat(80_000);
+        assert!(
+            Patterns::compile(&expanded, 10 * 1024 * 1024)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("generated patterns")
+        );
     }
 }

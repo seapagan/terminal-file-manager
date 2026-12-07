@@ -1,5 +1,7 @@
 #[path = "ignore/contracts.rs"]
 mod contracts;
+#[path = "ignore/preparation.rs"]
+mod preparation;
 
 use super::{
     Attrs, Event, FileAttributes, HOME, LIMIT, PASSWORD, Peer, SftpString, StatusCode, Subsystem,
