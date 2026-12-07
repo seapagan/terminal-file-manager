@@ -78,12 +78,12 @@ impl<'a> Native<'a> {
         };
         if metadata.is_symlink() {
             return if follow {
-                read_regular(path, &fs::metadata(path)?, limit, &mut self.budget).map(Some)
+                read_regular(path, &fs::metadata(path)?, limit, &mut self.budget, true).map(Some)
             } else {
                 Ok(None)
             };
         }
-        read_regular(path, &metadata, limit, &mut self.budget).map(Some)
+        read_regular(path, &metadata, limit, &mut self.budget, follow).map(Some)
     }
 }
 
@@ -157,7 +157,7 @@ impl Reader for Native<'_> {
         if metadata.is_dir() {
             Ok(Some(Admin::Directory))
         } else {
-            read_regular(path, &metadata, MARKER_BYTES, &mut self.budget)
+            read_regular(path, &metadata, MARKER_BYTES, &mut self.budget, true)
                 .map(|contents| Some(Admin::Pointer(contents)))
         }
     }
@@ -193,6 +193,7 @@ fn read_regular(
     metadata: &fs::Metadata,
     limit: usize,
     budget: &mut ReadBudget,
+    follow: bool,
 ) -> io::Result<Vec<u8>> {
     if !metadata.is_file() {
         return Err(io::Error::other(format!(
@@ -206,10 +207,16 @@ fn read_regular(
     {
         use std::os::unix::fs::OpenOptionsExt;
         // A replacement by a FIFO must not hang the filesystem worker.
-        options.custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOCTTY);
+        let no_follow = if follow { 0 } else { nix::libc::O_NOFOLLOW };
+        options.custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOCTTY | no_follow);
+    }
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = options.open(path)?;
-    read_opened(file, path, limit, budget)
+    read_opened(file, path, limit, budget, follow)
 }
 
 fn read_opened(
@@ -217,8 +224,21 @@ fn read_opened(
     path: &Path,
     limit: usize,
     budget: &mut ReadBudget,
+    follow: bool,
 ) -> io::Result<Vec<u8>> {
     let metadata = file.metadata()?;
+    #[cfg(not(windows))]
+    let _ = follow;
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return Err(io::Error::other("Git rule file became a reparse point"));
+        }
+    }
     if !metadata.is_file() {
         return Err(io::Error::other(format!(
             "Not a Git rule file: {}",
@@ -350,6 +370,7 @@ mod tests {
             &fs::metadata(&config).unwrap(),
             CONFIG_BYTES,
             &mut ReadBudget::default(),
+            true,
         )
         .unwrap_err();
         assert!(error.to_string().contains("1 MiB"), "{error}");
@@ -401,11 +422,11 @@ mod tests {
         let metadata = fs::metadata(&path).unwrap();
         let mut budget = ReadBudget { remaining: 6 };
         assert_eq!(
-            read_regular(&path, &metadata, 10, &mut budget).unwrap(),
+            read_regular(&path, &metadata, 10, &mut budget, true).unwrap(),
             b"abcd"
         );
         assert_eq!(budget.remaining, 2);
-        let error = read_regular(&path, &metadata, 10, &mut budget).unwrap_err();
+        let error = read_regular(&path, &metadata, 10, &mut budget, true).unwrap_err();
         assert!(error.to_string().contains("aggregate discovery"));
 
         let opened = File::open(&path).unwrap();
@@ -429,7 +450,13 @@ mod tests {
         mkfifo(&path, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
         let (sent, received) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = read_regular(&path, &metadata, RULE_BYTES, &mut ReadBudget::default());
+            let result = read_regular(
+                &path,
+                &metadata,
+                RULE_BYTES,
+                &mut ReadBudget::default(),
+                false,
+            );
             sent.send(result).unwrap();
         });
         let error = received
@@ -456,5 +483,44 @@ mod tests {
             Some(b"ignored\n".to_vec())
         );
         assert_eq!(ready(reader.read(&link, false)).unwrap(), None);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_symlink_replacing_a_checked_gitignore_is_not_followed() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("outside-rules");
+        let path = root.path().join(".gitignore");
+        fs::write(&target, b"outside-rule\n").unwrap();
+        fs::write(&path, b"original-rule\n").unwrap();
+        let checked = fs::symlink_metadata(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        symlink(&target, &path).unwrap();
+        assert!(
+            read_regular(
+                &path,
+                &checked,
+                RULE_BYTES,
+                &mut ReadBudget::default(),
+                false
+            )
+            .is_err()
+        );
+        assert_eq!(
+            read_regular(
+                &path,
+                &checked,
+                RULE_BYTES,
+                &mut ReadBudget::default(),
+                true
+            )
+            .unwrap(),
+            b"outside-rule\n"
+        );
     }
 }

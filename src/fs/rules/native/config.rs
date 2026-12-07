@@ -60,7 +60,7 @@ fn configured(source: &Path, budget: &mut ReadBudget) -> io::Result<Option<Vec<u
     let Some(metadata) = optional(fs::metadata(source))? else {
         return Ok(None);
     };
-    let contents = read_regular(source, &metadata, CONFIG_BYTES, budget)?;
+    let contents = read_regular(source, &metadata, CONFIG_BYTES, budget, true)?;
     excludes_file(&contents)
         .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", source.display())))
 }
