@@ -1,32 +1,107 @@
 //! Inclusive visible ranges never take ownership of independent marks.
-use super::{Pane, pane::same_object};
-use crate::fs::Identity;
+use super::{NavigationTarget, Pane, pane::same_object};
+use crate::fs::{Entry, Identity};
 use std::{collections::HashSet, path::PathBuf};
 
 pub(super) struct RangeSelection {
-    anchor: PathBuf,
+    anchor: NavigationTarget,
     identity: Option<Identity>,
-    added: HashSet<PathBuf>,
+    added: HashSet<NavigationTarget>,
 }
 
 impl Pane {
     pub(super) fn reconcile_range(&mut self) {
-        if let Some(range) = &mut self.range {
-            range.added.retain(|path| self.marks.contains_key(path));
-            if !self.entries.iter().any(|entry| {
-                entry.path == range.anchor
-                    && entry.error.is_none()
-                    && range
-                        .identity
-                        .as_ref()
-                        .zip(entry.identity.as_ref())
-                        .is_some_and(|(old, fresh)| {
-                            old.object.is_some()
-                                && fresh.object.is_some()
-                                && same_object(old, fresh)
-                        })
-            }) {
-                self.range = None;
+        let Some(mut range) = self.range.take() else {
+            return;
+        };
+        range.added.retain(|path| self.has_mark(path));
+        if self
+            .entries
+            .iter()
+            .any(|entry| matching_anchor(&range, entry))
+        {
+            self.range = Some(range);
+        }
+    }
+
+    pub(crate) fn marked(&self, entry: &Entry) -> bool {
+        if let Some(path) = entry.native_path() {
+            self.marks.contains_key(path)
+        } else {
+            entry
+                .remote
+                .as_ref()
+                .is_some_and(|r| self.remote_marks.contains(&r.path))
+        }
+    }
+
+    fn has_mark(&self, path: &NavigationTarget) -> bool {
+        match path {
+            NavigationTarget::Native(path) => self.marks.contains_key(path),
+            NavigationTarget::Sftp(path) => self.remote_marks.contains(path),
+        }
+    }
+
+    pub(super) fn remove_mark(&mut self, path: &NavigationTarget) -> bool {
+        match path {
+            NavigationTarget::Native(path) => self.marks.remove(path).is_some(),
+            NavigationTarget::Sftp(path) => self.remote_marks.remove(path),
+        }
+    }
+
+    pub(super) fn add_mark(&mut self, target: NavigationTarget, identity: Option<Identity>) {
+        match target {
+            NavigationTarget::Native(path) => {
+                if let Some(identity) = identity {
+                    self.marks.insert(path, identity);
+                }
+            }
+            NavigationTarget::Sftp(path) => {
+                self.remote_marks.insert(path);
+            }
+        }
+    }
+
+    pub(super) fn clear_marks(&mut self) {
+        self.marks.clear();
+        self.remote_marks.clear();
+    }
+
+    pub(crate) fn mark_count(&self) -> usize {
+        self.marks.len() + self.remote_marks.len()
+    }
+
+    /// Toggle the cursor's mark.
+    pub fn toggle_mark(&mut self) {
+        self.selection_revision = self.selection_revision.wrapping_add(1);
+        self.reset_range();
+        if let Some((path, identity)) = self
+            .current()
+            .and_then(|entry| Some((entry.path_target()?, entry.identity.clone())))
+            && !self.remove_mark(&path)
+        {
+            self.add_mark(path, identity);
+        }
+    }
+
+    /// Mark only the current visible working set.
+    pub fn select_all(&mut self) {
+        self.selection_revision = self.selection_revision.wrapping_add(1);
+        self.reset_range();
+        for index in 0..self.visible.len() {
+            if let Some((path, identity)) = self.entries[self.visible[index]].mark_target() {
+                self.add_mark(path, identity);
+            }
+        }
+    }
+
+    /// Clear visible marks, preserving marks excluded by the current filter.
+    pub fn clear_visible(&mut self) {
+        self.selection_revision = self.selection_revision.wrapping_add(1);
+        self.reset_range();
+        for index in 0..self.visible.len() {
+            if let Some(path) = self.entries[self.visible[index]].path_target() {
+                self.remove_mark(&path);
             }
         }
     }
@@ -43,11 +118,14 @@ impl Pane {
             .current()
             .filter(|entry| entry.error.is_none())
             .and_then(|entry| entry.identity.clone());
-        self.range = self.cursor.clone().map(|anchor| RangeSelection {
-            anchor,
-            identity,
-            added: HashSet::new(),
-        });
+        self.range = self
+            .current()
+            .and_then(Entry::path_target)
+            .map(|anchor| RangeSelection {
+                anchor,
+                identity,
+                added: HashSet::new(),
+            });
     }
 
     /// Extend or shrink the current visible range, retaining pre-existing marks.
@@ -58,61 +136,115 @@ impl Pane {
         self.shift_cursor(delta, height);
         if self.parent_focused() {
             self.reset_range();
-        } else if let Some(path) = self.cursor.clone() {
-            self.select_range_to(path, height);
+        } else if let Some(path) = self.current().and_then(Entry::path_target) {
+            self.select_range_target(path, height);
         }
     }
 
-    /// Shift-click uses the same sorted/filtered working set as keyboard ranges.
+    /// Select a range to a native path in the current sorted and filtered listing.
     pub fn select_range_to(&mut self, path: PathBuf, height: usize) {
-        let Some(target) = self
-            .visible
-            .iter()
-            .position(|i| self.entries[*i].path == path)
-        else {
+        self.select_range_target(NavigationTarget::Native(path), height);
+    }
+
+    pub(crate) fn select_range_target(&mut self, path: NavigationTarget, height: usize) {
+        let Some(target) = self.visible_path_index(&path) else {
             return;
         };
         self.selection_revision = self.selection_revision.wrapping_add(1);
         if self.range.is_none() {
             self.anchor_range();
         }
-        let mut range = self.range.take().unwrap_or_else(|| RangeSelection {
-            anchor: path.clone(),
-            identity: self.entries[self.visible[target]].identity.clone(),
-            added: HashSet::new(),
-        });
-        let anchor = self
-            .visible
-            .iter()
-            .position(|i| self.entries[*i].path == range.anchor);
+        let mut range = self
+            .range
+            .take()
+            .unwrap_or_else(|| self.range_at(target, path.clone()));
+        let anchor = self.visible_path_index(&range.anchor);
         if anchor.is_none() {
-            range.anchor = path.clone();
-            range.identity = self.entries[self.visible[target]].identity.clone();
-            range.added.clear();
+            range = self.range_at(target, path);
         }
         let anchor = anchor.unwrap_or(target);
-        let indices = &self.visible[anchor.min(target)..=anchor.max(target)];
+        self.update_range(&mut range, anchor.min(target)..=anchor.max(target));
+        self.range = Some(range);
+        self.scroll = self.viewport_start(height);
+        self.set_entry_focus(Some(self.visible[target]));
+        self.shift_cursor(0, height);
+    }
+
+    fn range_at(&self, index: usize, anchor: NavigationTarget) -> RangeSelection {
+        RangeSelection {
+            anchor,
+            identity: self.entries[self.visible[index]].identity.clone(),
+            added: HashSet::new(),
+        }
+    }
+
+    fn update_range(
+        &mut self,
+        range: &mut RangeSelection,
+        indices: std::ops::RangeInclusive<usize>,
+    ) {
         let selected: HashSet<_> = indices
-            .iter()
-            .map(|i| self.entries[*i].path.clone())
+            .clone()
+            .filter_map(|i| self.entries[self.visible[i]].path_target())
             .collect();
         for path in range.added.difference(&selected) {
-            self.marks.remove(path);
+            self.remove_mark(path);
         }
         range.added.retain(|path| selected.contains(path));
         for i in indices {
-            let entry = &self.entries[*i];
-            if !self.marks.contains_key(&entry.path)
-                && let Some(identity) = &entry.identity
+            if let Some((path, identity)) = self.entries[self.visible[i]].mark_target()
+                && !self.has_mark(&path)
             {
-                self.marks.insert(entry.path.clone(), identity.clone());
-                range.added.insert(entry.path.clone());
+                self.add_mark(path.clone(), identity);
+                range.added.insert(path);
             }
         }
-        self.range = Some(range);
-        // Preserve the displayed viewport so the new cursor only scrolls at its edges.
-        self.scroll = self.viewport_start(height);
-        self.cursor = Some(path);
-        self.shift_cursor(0, height);
+    }
+
+    fn visible_path_index(&self, path: &NavigationTarget) -> Option<usize> {
+        self.visible
+            .iter()
+            .position(|i| self.entries[*i].matches_target(path))
+    }
+}
+
+fn matching_anchor(range: &RangeSelection, entry: &Entry) -> bool {
+    if entry.error.is_some() || !entry.matches_target(&range.anchor) {
+        return false;
+    }
+    match &range.anchor {
+        NavigationTarget::Sftp(_) => true,
+        NavigationTarget::Native(_) => range
+            .identity
+            .as_ref()
+            .zip(entry.identity.as_ref())
+            .is_some_and(|(old, fresh)| {
+                old.object.is_some() && fresh.object.is_some() && same_object(old, fresh)
+            }),
+    }
+}
+
+impl Entry {
+    pub(crate) fn path_target(&self) -> Option<NavigationTarget> {
+        if let Some(remote) = &self.remote {
+            Some(NavigationTarget::Sftp(remote.path.clone()))
+        } else {
+            self.path.clone().map(NavigationTarget::Native)
+        }
+    }
+
+    pub(crate) fn matches_target(&self, target: &NavigationTarget) -> bool {
+        match target {
+            NavigationTarget::Native(path) => self.native_path() == Some(path),
+            NavigationTarget::Sftp(path) => self.remote_path() == Some(path.as_bytes()),
+        }
+    }
+
+    pub(super) fn mark_target(&self) -> Option<(NavigationTarget, Option<Identity>)> {
+        let target = self.path_target()?;
+        if matches!(target, NavigationTarget::Native(_)) && self.identity.is_none() {
+            return None;
+        }
+        Some((target, self.identity.clone()))
     }
 }

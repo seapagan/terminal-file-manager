@@ -1,308 +1,263 @@
 # Contributing
 
-Keep changes focused, preserve the current CLI and platform contracts, and add
-behavioural regression tests for functionality or bug fixes. Prefer tests of
-observable behaviour over tests of implementation details. Document new public
-APIs, and avoid speculative infrastructure or dependencies without a concrete
-need.
+Keep changes focused. Preserve the CLI and platform contracts, and add
+regression tests for observable behaviour. Document new public APIs and update
+the README and Help when user-facing behaviour changes.
 
-## Source and package
+## Build from a checkout
 
-The [repository](https://github.com/seapagan/terminal-file-manager) contains
-application source, tests, installer and release tooling, and CI configuration.
-The Cargo package includes Rust sources, application/native tests, README,
-both licences and required Cargo metadata. Local planning material and development support
-utilities are excluded. Inspect the package with:
+The Cargo package is `terminal-file-manager` and the executable is `tfm`.
+Clone using the [source installation steps](README.md#install-from-source).
+With `cargo-make` on PATH, build and run from the checkout:
 
 ```sh
-cargo make package-list
+cargo make build
+cargo run --locked -- -2 . ..
+cargo make release-build
 ```
 
-`cargo make package` validates the package. Both package commands require clean
-packaged sources. Any previous manual `--allow-dirty` evidence is interim only;
-it cannot replace the strict postcommit gate.
+The manifest sets the exact minimum supported Rust version (MSRV) to
+`1.95.0`. TFM uses Rust edition 2024 and a version 4 lockfile. Local commands
+use your Rustup default unless you select another toolchain. CI selects its
+toolchain in the workflow. Developer tools can require a newer compiler.
 
-## Rust version and dependencies
+Keep builds locked. Before changing dependencies, check upstream release
+notes, security and licence policy, exact MSRV and all supported targets. Run
+`cargo make msrv`. A change to the declared MSRV requires approval.
+Use native interoperability and ABI evidence for the adopted SSH graph.
 
-The minimum supported Rust version (MSRV) is declared in `Cargo.toml` as
-`rust-version = "1.95.0"`. TFM uses Rust edition 2024 and a version 4 lockfile.
-The manifest is the authority for the supported floor; developer tooling may
-need a newer compiler. There is no repository toolchain override: local commands
-use your Rustup default (or an explicitly selected toolchain). Install the
-components used by local verification for that toolchain:
+## Verification
+
+Install [stable Rust](https://www.rust-lang.org/tools/install), Git and the
+following development tools on PATH:
+
+- Rust components `rustfmt`, `clippy` and `llvm-tools-preview`.
+- `cargo-make`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-audit` and `cargo-deny`.
+- Python 3.10 or newer, Ruff, mypy and Lizard **1.24.3**.
+- actionlint, ShellCheck and Zizmor.
 
 ```sh
 rustup component add rustfmt clippy llvm-tools-preview
-```
-
-CI selects its compiler and components explicitly. Install the exact MSRV
-toolchain for compatibility checks:
-
-```sh
 rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
 ```
 
-Before adding or upgrading dependencies, check upstream release notes, licence
-and security policy, compiler requirements and target compatibility. Keep
-`Cargo.lock` reproducible and run `cargo make msrv`. Changing the declared MSRV
-requires explicit approval. SSH/SFTP integration must additionally validate the
-actual adopted dependency graph and its supported native targets; historical
-feasibility results do not certify a future shipping build.
+For Python, you can use [uv](https://docs.astral.sh/uv/guides/install-python/).
+Run `uv python install --default` and `uv python update-shell`, then reopen
+your terminal. Check `python --version` on Windows or `python3 --version` on
+Unix. The support scripts can use a base interpreter without a project venv.
 
-## Current CLI
-
-The Cargo package is `terminal-file-manager`; the executable is `tfm`.
-`tfm` browses the shell cwd; `tfm DIRECTORY [OTHER_DIRECTORY]` accepts up to two
-native paths. `-2` / `--two-panes`, two paths or `two_panes = true` request dual
-startup. One explicit path initializes both panes. Browsing requires a terminal
-on stdin/stdout. `--` accepts leading-hyphen paths. Explicit-path failures never
-substitute another path.
-`tfm --help` / `-h` and `tfm --version` / `-V` print output and return 0;
-unsupported arguments and startup failures report stderr and return 2.
-M1 browsing is read-only; Enter never launches files. See README for bindings
-and lazy preferences. `Q` saves current local locations, relative-path base and
-layout; ordinary quit never replaces that session. `--restore-session` or `restore_session = true`
-opts into restoration; explicit paths override the configured default.
-`--save-session` validates and records startup locations, relative-path base and
-layout without a TUI.
-Tests use owned fixtures and isolated HOME/config values.
-
-Native PTY tests use portable-pty on Unix and ConPTY on Windows. Their ignored
-`terminal_child` entry point is deliberately invoked by the parent restoration
-test; it is not an untested feature skip. Windows-only metadata tests must run
-on Windows; Linux xwin supplies compile/lint/build evidence only. Rendering and
-input tests use cached state/TestBackend, independently of a real terminal.
-
-## Local verification
-
-Install [stable Rust](https://www.rust-lang.org/tools/install) with `rustfmt`,
-Clippy and `llvm-tools-preview`, plus
-`cargo-make`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-audit`, `cargo-deny`,
-`actionlint`, `ShellCheck` and `zizmor`. Full verification also uses Python
-3.10+, Ruff, mypy and Lizard 1.24.3 for static support-code checks and source
-complexity analysis. Install and verify required tools before running the
-corresponding tasks; missing prerequisites must not be treated as passing.
-Native Git integration tests also require a Git executable on PATH.
-
-On Windows, Linux and macOS, [uv-managed Python](https://docs.astral.sh/uv/guides/install-python/)
-is an alternative when your system interpreter is missing or unsuitable. To
-expose unversioned `python` and `python3` executables on PATH:
-
-```sh
-uv python install --default
-uv python update-shell
-```
-
-Open a new terminal after updating PATH and check `python --version` (Windows)
-or `python3 --version` (Unix). These commands expose a base interpreter;
-project virtual environments remain separate. You do not need a repository
-`.venv` to run the support scripts. Install the listed QC tools on PATH too.
-
-| Command | Purpose |
+| Command | When to run it |
 | --- | --- |
-| `cargo make verify-fast` | Smaller development subset: native Rust formatting, checks, strict Clippy, tests, doctests, docs and builds; no packaging/MSRV |
-| `cargo make verify` | Full host-applicable precommit development gate: Rust, coverage, complexity/maintainability, static support-code checks, dependency and workflow security, and required cross-checks including Linux xwin; no packaging/MSRV |
-| `cargo make verify-postcommit` | Full exact-MSRV checks including packaging, then strict current-toolchain packaging, on clean committed sources before push |
-| `cargo make package` | Strict current-toolchain package build and verification |
-| `cargo make package-list` | Optional strict package inventory diagnostic; does not compile or verify the crate |
-| `cargo make verify-infra` | Explicit tooling self-tests: Python checks/tests, installer and binary-verifier regressions, CI/release harness tests |
-| `cargo make test` | Native Rust tests through Nextest |
-| `cargo make doctest` | Independent Rust documentation tests |
-| `cargo make coverage` | Instrumented Rust test coverage and LCOV |
-| `cargo make coverage-html` | HTML coverage report (`cargo make test-html` is an alias) |
-| `cargo make msrv` | Full check against the exact declared Rust version |
-| `cargo make audit` / `cargo make deny` | Dependency advisory and licence/source/ban policy |
-| `cargo make complexity` | Source complexity report, including maintained tests |
+| `cargo make verify-fast` | Iterate on native Rust formatting, lint, tests, docs and builds. |
+| `cargo make verify` | Before every commit. Runs native Rust, coverage, maintainability, support-code and dependency/workflow policy checks, plus required host checks. |
+| `cargo make verify-postcommit` | Before push, on a clean committed tree. Runs the full exact-MSRV gate including packaging, then strict packaging with the development toolchain. |
+| `cargo make verify-infra` | When changing support scripts or tests, installers, verifiers or CI harnesses. |
+| `cargo make test` / `cargo make doctest` | Run native Rust tests via Nextest or independent Rust documentation tests. |
+| `cargo make coverage` / `cargo make coverage-html` | Write LCOV and JSON or HTML under `target/llvm-cov/`. `test-html` is an alias for `coverage-html`. |
+| `cargo make msrv` | Run the exact manifest MSRV gate. |
+| `cargo make package` / `cargo make package-list` | Build and verify the source package or inspect its inventory. |
+| `cargo make audit` / `cargo make deny` | Check advisories or dependency licence, source and ban policy. |
+| `cargo make complexity` | Inspect the Lizard findings, including maintained tests. |
 
-`cargo make verify` selects `verify-linux`, `verify-macos` or `verify-windows`
-for the host; `cargo make quality` follows the same routing. It does **not** run
-tooling self-tests. Run `verify-infra` when support scripts, installer/verifier
-code, or CI harnesses change, and when explicitly checking that infrastructure.
-Its preflight reports missing requirements before testing and distinguishes
-foreign-host suites as *not applicable*. All retained individual Make tasks
-remain available for focused work.
+`verify` selects the full gate for Linux, macOS or Windows. It excludes the
+MSRV, packaging and tooling self-tests. Run the separate interoperability
+suite when its [policy](#sshsftp-interoperability) applies.
 
-Use these three invocations at the appropriate stage:
+The source package contains Rust sources, application tests, README, licences,
+third-party notices and Cargo metadata. It excludes development tools and
+private material. The strict postcommit gate checks for a clean index and
+worktree, including nonignored untracked files. Repeat it after further commits.
+A package built with `--allow-dirty` gives interim evidence only.
 
-```sh
-# Development, before every commit (dirty source allowed):
-cargo make verify
+Inspect non-fatal audit, dependency, complexity and Codacy findings even when
+commands exit zero. Resolve gate failures before delivery and rerun after
+changing relevant source, tests or configuration. Keep thresholds and reviewed
+suppressions intact unless the maintainer approves a policy change.
+Report missing prerequisites as blockers and incomplete or interrupted
+verification as outstanding. Record a pass only after the required checks finish.
 
-# After committing, once the intended tracked tree and index are clean, before push:
-cargo make verify-postcommit
-
-# Optional package inventory diagnostic, when needed:
-cargo make package-list
-```
-
-`verify-postcommit` runs the full `msrv` task, including exact-MSRV packaging,
-and the separate `package` task with the active development compiler. Keep both
-compiler/package checks. It first checks Git for a committed HEAD and refuses
-staged, unstaged tracked or nonignored untracked changes before either task.
-Git inspection errors stop the gate; ignored local files may remain.
-The individual `msrv`, `msrv-version`, `package` and
-`package-list` commands remain available and strict. No aggregate requires
-`package-list`. CI continues to enforce its separate exact-MSRV and Source
-Package jobs, including the hosted package inventory policy.
-
-### Native Windows setup
+### Native Windows
 
 Enable [Windows Developer Mode](https://learn.microsoft.com/en-us/windows/advanced-settings/developer-mode)
-for symbolic-link test fixtures. Without the required privilege, Windows can
-return error 1314 (`ERROR_PRIVILEGE_NOT_HELD`). An elevated terminal is an
-alternative; ordinary development does not require elevation.
-
-`verify-infra` exercises PowerShell 7 and Windows PowerShell 5.1. Both hosts must
-permit the local scripts under your approved execution policy. If launching
-5.1 from Store-installed PS7 resolves PS7's built-in modules instead of its own
-(for example, `Get-FileHash` is missing), remove PS7's built-in `Modules` directory
-from the parent session's `PSModulePath` before running the task. Keep the native
-Windows PowerShell and shared module directories. This is a session environment
-correction; do not change installed modules or machine policy to bypass a gate.
+for symlink fixtures. An elevated console also supplies the required privilege
+if Windows reports error 1314 (`ERROR_PRIVILEGE_NOT_HELD`).
 
 ### Linux Windows cross-verification
 
-**Full Linux `cargo make verify` always includes `cargo make verify-xwin`.**
-This requires `cargo-xwin` 0.23.1, `clang-cl`, `lld-link`, `llvm-lib`, and the
-active Rust toolchain's `x86_64-pc-windows-msvc` target:
+Full Linux `cargo make verify` requires `verify-xwin`. Install `cargo-xwin`
+**0.23.1**, `clang-cl`, `lld-link` and `llvm-lib`, then add the target to the
+active Rust toolchain:
 
 ```sh
 rustup target add x86_64-pc-windows-msvc
 ```
 
-The task performs locked check, warning-denying Clippy and build validation for
-Windows MSVC. It does not execute Windows binaries or replace native Windows
-CI. Cross-builds also provide no native macOS execution proof. On non-Linux
-hosts, run the appropriate native full gate and report that
-Linux `xwin` verification has not been performed.
+The task checks, lints and builds locked Windows MSVC targets. Use native
+Windows tests for runtime evidence. On other hosts, run the native full gate
+and record that Linux xwin remains outstanding if it has yet to run.
 
-### Warnings and completion
+### Infrastructure and PowerShell
 
-A successful exit code does not mean a warning-free result. Inspect and report
-non-fatal findings from `cargo audit`, `cargo deny`, complexity analysis and
-other verification tools; investigate worthwhile findings rather than quietly
-ignoring them. Do not weaken gates or introduce suppressions simply to obtain
-green results. Run the full applicable `cargo make verify` gate before committing,
-and rerun it if relevant source, tests or configuration changes afterward.
-After the final relevant commit, require a clean tracked tree and index and run
-`cargo make verify-postcommit` before pushing. Rerun it after further commits.
-Neither `verify` alone nor `verify-fast` alone certifies readiness to push.
-Stop when a meaningful check fails; incomplete or interrupted checks are not
-passes. Inspect complexity and Codacy findings alongside other advisory output.
+On Linux, macOS and Windows, `cargo make verify-infra` requires PowerShell 7
+(`pwsh`) on PATH and PSScriptAnalyzer **1.25.0**. Install the module in PowerShell 7:
+
+```powershell
+Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser
+```
+
+Run `cargo make ssh-fixture-psscriptanalyzer` to lint the launcher scripts
+on their own. On Windows, both PowerShell 7 and Windows PowerShell 5.1 must
+permit local scripts through execution policy. The legacy checks reconstruct
+the default Windows PowerShell module search path. `verify-infra` reports
+missing prerequisites and distinguishes foreign-host checks as inapplicable.
+The Python support matrix can also run through a manual GitHub Actions dispatch.
 
 ## Testing and coverage
 
-Use isolated, deterministic tests with disposable paths and configuration.
-Test filesystem behaviour on appropriate native operating systems, including
-platform-specific file metadata, permissions and links. Never run destructive
-tests against real user data or credentials. Keep Rust unit, integration and
-doctest coverage aligned with the behaviour actually implemented.
+Use disposable paths and isolated HOME and config values. Test filesystem
+metadata, permissions and links on their native platforms. Never use real user
+data or credentials in destructive tests.
 
-Rust CI tests on **Linux, macOS and Windows**. Each native job exports LCOV and
-LLVM JSON from the same test profiles. The aggregation job validates both formats
-and merges source-function groups and branch locations into `coverage.lcov`.
-It retains the `coverage-linux`, `coverage-macos`, `coverage-windows` and
-`coverage-combined` artifacts for 14 days. The combined artifact includes
-`coverage-summary.json` with the native LLVM summaries and combined LCOV counts.
-It also uploads coverage to
-Codacy when `CODACY_PROJECT_TOKEN` is available in an eligible context. Coverage
-collection and artifact validation do not depend on that token. No percentage
-threshold is currently enforced; set a measured, justified threshold once
-there is representative application code. `cargo make coverage` writes
-`target/llvm-cov/coverage.lcov` and `target/llvm-cov/coverage.json`;
-`cargo make coverage-html` writes HTML to `target/llvm-cov/html`.
+Native terminal tests use portable-pty on Unix and ConPTY on Windows. The
+parent restoration test invokes the ignored `terminal_child` entry point
+as a subprocess. Most rendering and input tests use cached state and
+Ratatui's TestBackend.
 
-LLVM groups instantiations by the first region in a function's main-view file.
-The merger reproduces that rule and checks native function summaries and every
-instantiation's LCOV name, line and execution count against JSON. Branch IDs are
-local to an export; the merger checks LLVM's native enumeration before combining
-branches by function location, branch range, definition files and expansion call
-sites, including intermediate definition files. It checks complete expansion
-records and counters against the owning functions before merging. It supports
-LLVM's unified and separate branch-instantiation exports. It rejects conflicting
-checksums, incomplete reports, unsupported LCOV fields and ambiguous identities.
-LLVM JSON 3.1.0 is the supported schema. MC/DC and folded branch exports whose
-records cannot reproduce native summaries fail explicitly.
+Native Rust CI on Linux, macOS and Windows publishes LCOV and LLVM JSON. The
+combined job validates and merges them, then uploads to Codacy when the
+workflow has an eligible `CODACY_PROJECT_TOKEN`. Missing credentials skip the
+upload. Collection and artifact validation still run. The local coverage tasks
+report measurements without a minimum percentage gate. Codacy applies its
+existing hosted coverage policy. The three native artifacts, the combined LCOV
+and its `coverage-summary.json` are retained for 14 days. See
+[coverage aggregation](docs/architecture.md#coverage-aggregation) for the merge
+contract.
 
-Native LLVM line and branch summaries describe function groups; their counts can
-differ from detailed records when functions overlap or macros expand. The merger
-preserves these native summaries in its JSON diagnostics, checks line records
-against LLVM segments, and calculates combined LCOV summaries from the emitted
-unique records. Generic instantiations and build-specific Rust symbols therefore
-do not inflate the combined function denominator.
+## SSH/SFTP interoperability
 
-Infrastructure regressions are retained locally under `verify-infra` rather
-than executed in every routine CI run. The Python support matrix is available
-as a manually dispatched workflow. Developer-facing quality, MSRV, policy,
-workflow security and package checks remain ordinary CI responsibilities.
+Run the applicable matrix before committing. Run it separately from
+`cargo make verify`.
+
+| Tier | When to run it |
+| --- | --- |
+| Smoke | Shared browser, rendering or navigation changes that affect remote panes. |
+| Full | Changes to SSH/SFTP production code, dependencies, authentication, host trust, connection lifecycle or fixtures. Also run full at SSH/SFTP stage completion and for final release verification. |
+| None | Unrelated local functionality. |
+
+Full covers smoke when both apply. If Docker is unavailable, report the
+outstanding verification.
+
+### Container server matrix
+
+Use Docker with a Linux container engine and BuildKit (`docker buildx`).
+On Linux, macOS or WSL2, run the system shell launcher from the checkout.
+On WSL2 with Docker Desktop, enable integration for your distribution.
+
+```sh
+tests/fixtures/ssh/run.sh smoke
+tests/fixtures/ssh/run.sh full
+tests/fixtures/ssh/run.sh debian
+```
+
+On native Windows, use a Windows PowerShell terminal with the Docker Linux
+container engine:
+
+```powershell
+.\tests\fixtures\ssh\run.ps1 smoke
+.\tests\fixtures\ssh\run.ps1 full
+.\tests\fixtures\ssh\run.ps1 debian
+```
+
+Smoke is the default and covers Debian OpenSSH, AsyncSSH and SFTPGo. Full
+runs all nine servers. Pick a single server from
+[images.csv](tests/fixtures/ssh/images.csv). Arch requires AMD64 emulation on
+ARM64 Docker engines. See the [fixture guide](tests/fixtures/ssh/README.md) for
+isolation, native fixture prerequisites and the interactive SSH/TOTP walkthrough.
+
+### Native client and server
+
+With PowerShell 7.2 or newer, a native Rust toolchain and OpenSSH, run the
+shared tests against a native loopback server. Check the
+[host prerequisites](tests/fixtures/ssh/README.md#native-openssh-fixture) first.
+
+```sh
+pwsh -NoProfile -File tests/fixtures/ssh/run-native.ps1
+```
+
+### Hosted matrix
+
+GitHub Actions runs smoke for pull requests touching SSH/SFTP, shared
+remote-pane code, dependencies or fixtures. A new revision cancels the
+previous smoke run. Smoke uses the three container servers plus Ubuntu 24.04
+x64, macOS 15 ARM64 and Windows Server 2025 x64. Full adds the remaining
+container servers and Ubuntu 26.04 x64, Ubuntu 24.04 ARM64, macOS 15 Intel,
+Windows Server 2022 x64 and Windows 11 ARM64.
+
+Choose `smoke` or `full` and a target of `both`, `container`, `native`,
+`server:<name>` or `runner:<label>` in **Run workflow**. The manual control
+and Monday 04:23 UTC schedule require the workflow on `main`. For example:
+
+```sh
+gh workflow run ssh-interoperability.yml --ref BRANCH -f tier=full -f target=both
+```
 
 ## Release and installer checks
 
-Release archives are named `terminal-file-manager-vX.Y.Z-<target>.tar.gz` on
-Unix and `.zip` on Windows, each with an exact-name `.sha256` sidecar. Each
-archive contains five root-level regular files: `tfm` (or `tfm.exe`),
-`LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_NOTICES.md` and `README.md`.
+The manual [release rehearsal](.github/workflows/release-rehearsal.yml) builds
+all eight targets without publishing. It verifies ELF, Mach-O and PE
+architecture, GNU glibc requirements at most 2.28, static MUSL linkage,
+archive contents, SHA256 and native offline installation. Repeat this for the
+final shipping graph and artifacts. See [acceptance](docs/acceptance.md) for
+evidence tied to specific source commits.
 
-The nonpublishing eight-target release rehearsal is **manual-only**. It checks
-binary architecture and ABI requirements, checksums, archive contents and
-native installer acceptance before any public release is considered. Linux GNU
-builds target a maximum GLIBC requirement of 2.28; MUSL builds are checked for
-static linkage. The [acceptance record](docs/acceptance.md) links the completed
-M0 native rehearsal. Repeat distribution acceptance for the final shipping graph
-and release artifacts; historical scaffold or dependency-probe runs do not
-certify a finished release.
+Archives use `terminal-file-manager-vX.Y.Z-<target>.tar.gz` on Unix and
+`.zip` on Windows, plus a matching `.sha256` sidecar. Each contains five
+root-level files: `tfm` (or `tfm.exe`), `LICENSE-MIT`, `LICENSE-APACHE`,
+`THIRD_PARTY_NOTICES.md` and `README.md`.
 
-The Unix and Windows installers validate downloaded archive hashes, executable
-architecture and exact `tfm --version` before replacement. They use staging and
-preservation/recovery safeguards; do not weaken them when changing installers.
-Unix candidate execution can fail when the temporary filesystem restricts
-execution, for example with `noexec`. In that case, set `TMPDIR` to a writable
-directory on an executable filesystem and retry. Other launch failures need
-their own diagnosis. The installers reject linked destination ancestors; use
-an explicit physical installation path when that restriction applies.
-
-For focused offline acceptance using an existing release archive:
+Use disposable destinations and a matching native host for offline tests:
 
 ```sh
 sh tests/installers/unix.sh --real-archive ARCHIVE TARGET VERSION BINARY
 pwsh -NoProfile -File tests/installers/windows.ps1 -RealArchive ARCHIVE -Target TARGET -Version VERSION -Binary BINARY
 ```
 
-Use only disposable destinations. The matching native host and necessary tools
-are required. Installer tests must not download public releases by default.
-These checks belong to infrastructure verification or release certification,
-not every ordinary Rust CI run.
+Preserve the installers' checksum, executable architecture, exact version,
+staging and recovery checks. They reject linked destination ancestors. Specify
+a physical installation path. If a Unix temporary filesystem uses `noexec`,
+set `TMPDIR` to a writable location on an executable filesystem. Installer tests
+must use offline fixtures by default.
 
 ## Windows Trash confirmation checks
 
 The ignored `manual_windows_trash_` library tests use owned native fixtures.
 Announce each test and obtain the maintainer's readiness before running it.
-Run one at a time with `cargo nextest run --lib --all-features --locked
---run-ignored only --no-capture -E 'test(TEST_NAME)'`. Ordinary recycling should
-need no Shell response. The refusal test requires **No**; the approval test
-requires **Yes** in the permanent-deletion warning. Never automate these answers.
+Run one at a time:
 
-For the warning tests, set `TFM_WINDOWS_TRASH_TEST_BYTES` above the existing
-volume's Recycle Bin limit, up to 64 GiB. They create a sparse file and an owned
-hard-link recovery anchor; do not change Windows settings or fill the bin.
-The approval test expects successful irreversible deletion with no recycle
-receipt. TFM trusts Windows to enforce the permanent-deletion warning; its
-callback does not independently prove consent. Unverified completion remains critical.
+```sh
+cargo nextest run --lib --all-features --locked --run-ignored only --no-capture -E 'test(TEST_NAME)'
+```
 
-The executable ConPTY approval test runs on hosted Windows or with
-`TFM_WINDOWS_TRASH_NATIVE=owned-fixtures`. It leaves one owned recoverable fixture
-in the native bin. The library receipt test separately restores its exact native
-receipt and verifies the original object and payload.
+Ordinary recycling should need no Shell response. Choose **No** for the
+permanent-deletion refusal test and **Yes** for the approval test. Never automate
+these answers. For these warning tests, set `TFM_WINDOWS_TRASH_TEST_BYTES` above
+the volume's Recycle Bin limit, up to 64 GiB. The tests use a sparse file and
+an owned hard-link recovery anchor. Leave Windows settings and bin contents
+alone. The approval test requires irreversible deletion without a recycle
+receipt. TFM relies on Windows to enforce the warning, and unverified
+completion remains critical.
 
-## Changes, commits and reviews
+The ConPTY approval test runs on hosted Windows or with
+`TFM_WINDOWS_TRASH_NATIVE=owned-fixtures`. It leaves one owned fixture in the
+bin. The library receipt test restores its exact receipt and verifies the
+original object and payload.
 
-Keep commits coherent and use imperative Conventional Commit subjects.
-Inspect both staged and unstaged diffs before committing. Follow the repository
-and global agent instructions for approvals, GPG signing, sign-off and delivery.
-Do not commit local agent instructions or private plans. `CHANGELOG.md` is
-maintainer-owned: do not edit, reformat or regenerate it.
+## Commits and review
 
-Update README, CLI help and other public documentation when behaviour changes.
-When reporting completion, distinguish actual local checks from hosted results,
-list any outstanding warnings or untested platforms, and never describe an
-unexecuted test as passed.
+Use focused Conventional Commits. Inspect staged and unstaged diffs before
+committing. Follow repository approval, GPG-signing, sign-off and delivery
+rules. Keep private plans and agent instructions out of Git. The maintainer
+owns `CHANGELOG.md`.
+
+Report the commands that ran, their host, failures and outstanding platform
+checks. Keep clean-tree, cross-build, native and hosted evidence distinct.

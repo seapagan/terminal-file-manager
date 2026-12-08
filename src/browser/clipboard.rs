@@ -2,6 +2,7 @@ use crate::{
     clipboard::runtime::{Completion, Runtime},
     input::Controller,
     notifications::Severity,
+    workers::Pool,
 };
 
 pub(super) fn collect(c: &mut Controller, runtime: &mut Runtime) -> bool {
@@ -10,7 +11,8 @@ pub(super) fn collect(c: &mut Controller, runtime: &mut Runtime) -> bool {
     };
     let message = result.and_then(|done| apply(c, done));
     match message {
-        Ok(message) => c.app.status = message.into(),
+        Ok(Some(message)) => c.app.status = message.into(),
+        Ok(None) => return false,
         Err(error) => c.app.notify(Severity::Error, error),
     }
     true
@@ -26,29 +28,41 @@ pub(super) fn shutdown(c: &mut Controller, runtime: &mut Runtime) -> std::io::Re
     result
         .and_then(|done| apply(c, done))
         .map(|message| {
-            c.app.status = message.into();
+            if let Some(message) = message {
+                c.app.status = message.into();
+            }
         })
         .map_err(std::io::Error::other)
 }
 
-fn apply(c: &mut Controller, done: Completion) -> Result<String, String> {
+fn apply(c: &mut Controller, done: Completion) -> Result<Option<String>, String> {
     match done {
-        Completion::Message(message) => Ok(message),
-        Completion::Base(request) => request.apply(&mut c.app),
+        Completion::Message(message) => Ok(Some(message)),
+        Completion::Base(request) => request.apply(&mut c.app).map(Some),
+        Completion::Cancelled => Ok(None),
     }
 }
 
-pub(super) fn submit(c: &mut Controller, runtime: &mut Runtime) {
-    if let Some(request) = c.path_base_request.take()
-        && let Err(error) = runtime.start_base(request)
-    {
-        c.app.status = error.into();
+pub(super) fn submit(c: &mut Controller, runtime: &mut Runtime, pool: &Pool) {
+    if let Some(request) = c.path_base_request.take() {
+        let started = match request.sftp_validation_pane() {
+            Some(pane) => runtime.start_base_checked(request, pool.sftp_directory_check(pane)),
+            None => runtime.start_base(request),
+        };
+        if let Err(error) = started {
+            c.app.status = error.into();
+        }
     }
     let Some(request) = c.path_copy_request.take() else {
         return;
     };
     let scope = request.scope.clone();
-    match runtime.start(request, c.preferences.clipboard.osc52_fallback) {
+    let fallback = c.preferences.clipboard.osc52_fallback;
+    let started = match request.sftp_validation_pane() {
+        Some(pane) => runtime.start_checked(request, fallback, pool.sftp_directory_check(pane)),
+        None => runtime.start(request, fallback),
+    };
+    match started {
         Ok(()) => c.app.status = format!("Copying {scope} to clipboard…").into(),
         Err(error) => c.app.status = error.into(),
     }
@@ -74,6 +88,7 @@ mod tests {
     #[test]
     fn browser_submits_base_work_and_applies_only_a_current_result() {
         let root = tempfile::tempdir().unwrap();
+        let pool = Pool::new(crate::fs::IgnoreContext::isolated()).unwrap();
         for stale in [false, true] {
             let mut c = controller(root.path());
             let original = root.path().join("original");
@@ -90,7 +105,7 @@ mod tests {
             assert_eq!(c.app.relative_path_base, original);
             assert!(c.path_copy_request.is_none());
             let mut runtime = Runtime::default();
-            submit(&mut c, &mut runtime);
+            submit(&mut c, &mut runtime, &pool);
             assert!(c.path_base_request.is_none());
             if stale {
                 c.app.request_listing(0, root.path().join("elsewhere"));

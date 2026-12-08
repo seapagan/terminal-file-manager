@@ -2,6 +2,10 @@
 mod clipboard;
 mod operations;
 mod refresh;
+mod requests;
+mod sftp_preview;
+mod ssh;
+mod ssh_storage;
 use crate::{
     app::{App, Request, RequestKind},
     color::Theme,
@@ -13,6 +17,7 @@ use crate::{
     workers::{Pool, Value},
 };
 use refresh::{Renderer, collect, tick};
+pub use sftp_preview::run_sftp_preview;
 use std::{
     io::{self, IsTerminal},
     path::Path,
@@ -41,35 +46,36 @@ pub fn run_startup(options: &crate::startup::Startup) -> Result<(), String> {
     if options.save_session {
         return crate::startup::session_store()?.save(&app);
     }
+    require_terminal()?;
+    browse(app, settings, &mut config, None)
+}
+
+fn require_terminal() -> Result<(), String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("interactive browsing requires a terminal on stdin and stdout".into());
     }
-    browse(app, settings, &mut config)
+    Ok(())
 }
 
-fn browse(app: App, settings: Settings, config: &mut Configuration) -> Result<(), String> {
+fn browse(
+    app: App,
+    settings: Settings,
+    config: &mut Configuration,
+    sftp: Option<crate::ssh::Session>,
+) -> Result<(), String> {
     let bindings = Bindings::new(&settings.bindings)?;
     let mut controller = Controller::new(app, bindings, settings.clone());
     controller.check_compound_extensions(env!("CARGO_PKG_VERSION"))?;
     config.synchronize(&mut controller);
     let mut theme = Theme::for_stdout();
-    theme
-        .set_path_hover(settings.path_hover.as_deref())
-        .map_err(|e| e.to_string())?;
-    theme
-        .set_inactive_pane_border(settings.inactive_pane_border.as_deref())
-        .map_err(|e| e.to_string())?;
+    theme.apply_settings(&settings).map_err(|e| e.to_string())?;
     let mut pool = Pool::new(IgnoreContext::default()).map_err(|e| e.to_string())?;
     let mut jobs = crate::operations::Queue::new().map_err(|error| error.to_string())?;
-    for pane in 0..2 {
-        pool.submit(Request {
-            pane,
-            generation: 1,
-            path: controller.app.panes[pane].path.clone(),
-            kind: RequestKind::Listing,
-        });
-    }
-    run_terminal(&mut controller, &mut pool, &mut jobs, &theme, config)?;
+    requests::initialize(&mut controller, &mut pool, config, sftp);
+    let result = run_terminal(&mut controller, &mut pool, &mut jobs, &theme, config);
+    let persisted = pool.finish_ssh_storage().map_err(|error| error.to_string());
+    let closed = pool.shutdown_ssh().map_err(|error| error.to_string());
+    result.and(persisted).and(closed)?;
     save_state(controller)
 }
 
@@ -126,12 +132,12 @@ fn drive(
         dirty |= controller.app.notifications.advance(started.elapsed());
         dirty |= tick(&mut controller.app, renderer.geometry.footer.width);
         dirty |= ui::animate_preview(&mut controller.app, started.elapsed());
-        dirty |= collect(controller, pool);
+        dirty |= collect_io(controller, pool)?;
         dirty |= operations::collect(controller, jobs, pool);
         dirty |= watches.poll(&mut controller.app, pool, started.elapsed());
         dirty |= controller.reconcile_footer();
         dirty |= clipboard::collect(controller, &mut clipboard);
-        submit_deferred_listings(&mut controller.app, pool);
+        requests::deferred_listings(&mut controller.app, pool);
         dirty |= schedule_metadata(controller, pool, &mut metadata);
         #[cfg(windows)]
         {
@@ -142,28 +148,25 @@ fn drive(
             dirty = false;
         }
         if crossterm::event::poll(Duration::from_millis(16))? {
-            for request in controller.handle(
-                crossterm::event::read()?,
+            requests::dispatch_event(
+                controller,
                 &renderer.geometry,
-                started.elapsed(),
-            ) {
-                pool.submit(request);
-            }
-            config.synchronize(controller);
-            operations::submit(controller, jobs);
-            clipboard::submit(controller, &mut clipboard);
+                started,
+                pool,
+                jobs,
+                config,
+                &mut clipboard,
+            )?;
             dirty = true;
         }
     }
+    pool.cancel_sftp_validations();
     clipboard::shutdown(controller, &mut clipboard)
 }
 
-fn submit_deferred_listings(app: &mut App, pool: &mut Pool) {
-    for pane in 0..2 {
-        if let Some(request) = app.take_refresh(pane) {
-            pool.submit(request);
-        }
-    }
+fn collect_io(controller: &mut Controller, pool: &mut Pool) -> io::Result<bool> {
+    Ok(collect(controller, pool, ssh::input_pending(controller)?)
+        | ssh_storage::collect(controller, pool))
 }
 
 fn schedule_metadata(
@@ -173,12 +176,13 @@ fn schedule_metadata(
 ) -> bool {
     let mut changed = false;
     for (pane, slot) in pending.iter_mut().enumerate() {
+        let generation = controller.app.details[pane].generation;
         if let Some(request) = controller.app.request_metadata(pane) {
-            pool.cancel(pane, RequestKind::Metadata);
+            pool.cancel(pane, request.kind.clone());
             pool.cancel(pane, RequestKind::Totals);
             *slot = Some((request, Instant::now()));
-            changed = true;
         }
+        changed |= generation != controller.app.details[pane].generation;
         if !controller.app.details[pane].counting {
             pool.cancel(pane, RequestKind::Totals);
         }
@@ -189,6 +193,7 @@ fn schedule_metadata(
                 .as_ref()
                 .is_some_and(|(_, time)| time.elapsed() >= Duration::from_millis(80))
             && let Some((request, _)) = slot.take()
+            && controller.app.metadata_request_current(&request)
         {
             pool.submit(request);
         }
@@ -223,15 +228,19 @@ mod tests {
     }
 
     pub(super) fn collect_until_idle(controller: &mut Controller, pool: &mut Pool) {
+        assert!(drain_until_idle(controller, pool));
+    }
+
+    pub(super) fn drain_until_idle(controller: &mut Controller, pool: &mut Pool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut changed = false;
         while pool.active_count() != 0 {
             assert!(Instant::now() < deadline, "worker completion timed out");
-            changed |= collect(controller, pool);
+            changed |= collect(controller, pool, false);
             std::thread::yield_now();
         }
-        assert!(changed);
-        assert!(!collect(controller, pool));
+        assert!(!collect(controller, pool, false));
+        changed
     }
 
     #[test]
@@ -248,9 +257,10 @@ mod tests {
             let request = match kind {
                 RequestKind::Listing => controller.app.request_listing(0, root.path().into()),
                 RequestKind::ParentListing(_) => controller.app.parent().unwrap(),
-                RequestKind::ParentIdentity => unreachable!(),
+
                 RequestKind::Metadata => metadata,
                 RequestKind::Totals => controller.app.request_totals().unwrap(),
+                _ => unreachable!("native requests only"),
             };
             let mut pool = Pool::new(IgnoreContext::isolated()).unwrap();
             pool.before_execute = Some(Arc::new(|_, _| panic!("visible panic")));
@@ -260,7 +270,7 @@ mod tests {
                 RequestKind::Listing | RequestKind::ParentListing(_) => {
                     controller.app.panes[0].error.as_ref().unwrap()
                 }
-                RequestKind::ParentIdentity => unreachable!(),
+
                 RequestKind::Metadata => controller.app.details[0]
                     .entry
                     .as_ref()
@@ -274,6 +284,7 @@ mod tests {
                     .unwrap()
                     .as_ref()
                     .unwrap_err(),
+                _ => unreachable!("native requests only"),
             };
             assert!(error.contains("visible panic"));
             assert!(!controller.app.details[0].counting);
@@ -347,7 +358,7 @@ mod tests {
         );
         assert_eq!(
             detail.canonical,
-            Some(std::fs::canonicalize(&request.path).unwrap())
+            Some(std::fs::canonicalize(request.local_path()).unwrap())
         );
         assert!(controller.app.details[1].entry.is_none());
         assert!(!controller.preferences_changed);
@@ -359,8 +370,8 @@ mod tests {
         let mut controller = counting_controller(root.path());
         let request = controller.app.request_metadata(0).unwrap();
         assert!(controller.app.details[0].canonical_pending);
-        std::fs::remove_dir_all(&request.path).unwrap();
-        assert!(std::fs::canonicalize(&request.path).is_err());
+        std::fs::remove_dir_all(request.local_path()).unwrap();
+        assert!(std::fs::canonicalize(request.local_path()).is_err());
         let mut pool = Pool::new(IgnoreContext::isolated()).unwrap();
         pool.submit(request.clone());
         collect_until_idle(&mut controller, &mut pool);
@@ -397,7 +408,7 @@ mod tests {
             assert!(!detail.counting);
         }
         let request = controller.app.request_totals().unwrap();
-        std::fs::remove_dir_all(&request.path).unwrap();
+        std::fs::remove_dir_all(request.local_path()).unwrap();
         pool.submit(request);
         collect_until_idle(&mut controller, &mut pool);
         assert!(controller.app.details[0].totals.as_ref().unwrap().is_err());

@@ -1,5 +1,9 @@
 //! Git oracle fixtures, adapted from lsplus's MIT-licensed gitignore regressions.
+#[path = "gitignore/compatibility.rs"]
+mod compatibility;
+
 use std::{
+    ffi::OsStr,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -30,19 +34,8 @@ impl Repository {
     }
 
     fn command(&self, directory: &Path) -> Command {
-        let mut command = Command::new("git");
-        command.current_dir(directory).env_clear();
-        for key in ["PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "TMP", "TEMP"] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
-            }
-        }
+        let mut command = self.isolated_command("git", directory);
         command
-            .env("HOME", self.temp.path())
-            .env("USERPROFILE", self.temp.path())
-            .env("XDG_CONFIG_HOME", self.temp.path())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", self.temp.path().join("absent-config"))
             .args([
                 "-c",
                 "commit.gpgsign=false",
@@ -53,6 +46,24 @@ impl Repository {
                 "-c",
             ])
             .arg(format!("core.excludesFile={}", self.global.display()));
+        command
+    }
+
+    fn isolated_command(&self, program: impl AsRef<OsStr>, directory: &Path) -> Command {
+        let mut command = Command::new(program);
+        command.current_dir(directory).env_clear();
+        for key in ["PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "TMP", "TEMP"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        command
+            .env("HOME", self.temp.path())
+            .env("USERPROFILE", self.temp.path())
+            .env("APPDATA", self.temp.path())
+            .env("XDG_CONFIG_HOME", self.temp.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.temp.path().join("absent-config"));
         command
     }
 
@@ -97,7 +108,7 @@ impl Repository {
         let entry = snapshot
             .entries
             .iter()
-            .find(|entry| entry.path == path)
+            .find(|entry| *entry.local_path() == path)
             .unwrap();
         assert_eq!(
             entry.ignored,
@@ -219,7 +230,7 @@ fn real_linked_worktree_uses_common_excludes_and_native_paths() {
 }
 
 #[test]
-fn invalid_or_unreadable_rule_sources_are_unknown_not_unignored() {
+fn unreadable_rule_sources_are_unknown_not_unignored() {
     let repo = Repository::new();
     fs::write(repo.path.join("visible"), "fixture").unwrap();
     for rule in [
@@ -228,9 +239,9 @@ fn invalid_or_unreadable_rule_sources_are_unknown_not_unignored() {
         repo.global.clone(),
     ] {
         let previous = fs::read(&rule).ok();
-        fs::write(&rule, "{a,b\n").unwrap();
-        assert_unknown(&repo);
-        fs::remove_file(&rule).unwrap();
+        if previous.is_some() {
+            fs::remove_file(&rule).unwrap();
+        }
         fs::create_dir(&rule).unwrap();
         assert_unknown(&repo);
         fs::remove_dir(&rule).unwrap();
@@ -248,6 +259,35 @@ fn assert_unknown(repo: &Repository) {
     let snapshot = list(&repo.path, &context, &AtomicBool::new(false)).unwrap();
     assert!(!snapshot.errors.is_empty());
     assert!(snapshot.entries.iter().all(|entry| entry.ignored.is_none()));
+}
+
+#[test]
+fn regex_set_size_limit_reports_unknown_ignore_status() {
+    let repo = Repository::new();
+    fs::write(repo.path.join("visible.log"), "fixture").unwrap();
+    let mut rules = String::from("*.log\n");
+    for i in 0..20_000 {
+        use std::fmt::Write as _;
+        writeln!(rules, "fixture-{i:05}-a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*").unwrap();
+    }
+    fs::write(repo.path.join(".gitignore"), rules).unwrap();
+
+    let snapshot = list(
+        &repo.path,
+        &IgnoreContext::isolated(),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(
+        snapshot
+            .errors
+            .iter()
+            .any(|error| error.contains("Compiled regex exceeds size limit")),
+        "{:?}",
+        snapshot.errors
+    );
+    assert!(snapshot.entries.iter().all(|entry| entry.ignored.is_none()));
+    assert_ignore_modes(snapshot, &repo.path.join("visible.log"), false);
 }
 
 #[cfg(target_os = "linux")]
@@ -274,7 +314,7 @@ fn assert_ignore_modes(snapshot: Snapshot, path: &Path, ignored: bool) {
         assert_eq!(
             pane.visible
                 .iter()
-                .any(|index| pane.entries[*index].path == path),
+                .any(|index| pane.entries[*index].local_path() == path),
             visible,
             "{mode:?}: {path:?}"
         );

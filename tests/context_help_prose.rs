@@ -208,6 +208,18 @@ fn copy_help_keeps_clipboard_limits_compatibility_and_failure_guarantees() {
     }
 }
 
+#[test]
+fn copy_help_distinguishes_recovery_from_replacing_the_connection() {
+    assert_safety_text(
+        HelpTopic::PathCopy,
+        [
+            "Save and quit or --save-session saves it.",
+            "Recovery keeps the chosen base until you disconnect or replace the connection.",
+            "preserve path bytes that plain text cannot carry.",
+        ],
+    );
+}
+
 fn assert_safety_text(topic: HelpTopic, needles: [&str; 3]) {
     let mut c = controller(&Default::default());
     c.app.context_help.as_mut().unwrap().topic = topic;

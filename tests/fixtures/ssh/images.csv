@@ -1,0 +1,10 @@
+server,image,platform
+ubuntu,ubuntu:26.04,
+debian,debian:trixie-slim,
+fedora,fedora:45,
+almalinux,almalinux:10,
+arch,archlinux:base,linux/amd64
+alpine,alpine:3.24,
+opensuse,opensuse/leap:16.0,
+asyncssh,python:3.14-slim,
+sftpgo,drakkan/sftpgo:v2.7.6,

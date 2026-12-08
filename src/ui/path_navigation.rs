@@ -1,19 +1,18 @@
-//! Measured native path controls shared by drawing and input.
+//! Measured path controls shared by drawing and input.
 use crate::{
-    app::App,
+    app::{App, NavigationTarget},
     color::{Role, Theme},
-    navigation::path_segments,
 };
 use ratatui::{Frame, layout::Rect, widgets::Paragraph};
-use std::path::PathBuf;
 
 /// One rendered path slice; None targets the full-path picker.
 #[derive(Clone, Debug)]
 pub struct PathControl {
     pub area: Rect,
     pub pane: usize,
-    pub source: PathBuf,
-    pub target: Option<PathBuf>,
+    pub source: NavigationTarget,
+    pub(crate) context: u64,
+    pub target: Option<NavigationTarget>,
     pub text: String,
 }
 
@@ -25,23 +24,16 @@ pub(super) fn headers(app: &App, panes: &[Option<Rect>; 2]) -> Vec<PathControl> 
         .collect()
 }
 
-fn header(app: &App, pane: usize, area: Rect) -> Vec<PathControl> {
-    let prefix = format!(
-        "{} Pane {}: ",
-        if pane == app.active { ">" } else { " " },
-        pane + 1
-    );
-    let loading = if app.panes[pane].pending.is_some() {
-        10
-    } else {
-        0
-    };
-    let width = area.width.saturating_sub(2 + prefix.len() as u16 + loading);
+fn header(app: &App, id: usize, area: Rect) -> Vec<PathControl> {
+    let pane = &app.panes[id];
+    let inner_width = area.width.saturating_sub(2);
+    let (marker, width, _) = super::path_title::header_parts(pane, id == app.active, inner_width);
     if area.height == 0 || width == 0 {
         return Vec::new();
     }
-    let mut x = area.x + 1 + prefix.len() as u16;
-    pieces(&app.panes[pane].path, width)
+    let mut x = area.x + 1 + marker.len() as u16;
+    let source = NavigationTarget::directory(pane);
+    pieces(&source, width)
         .into_iter()
         .filter_map(|(text, target)| {
             let width = super::modal::width(&text);
@@ -53,8 +45,9 @@ fn header(app: &App, pane: usize, area: Rect) -> Vec<PathControl> {
             let hit_width = super::modal::width(&text);
             let control = PathControl {
                 area: Rect::new(x, area.y, hit_width, 1),
-                pane,
-                source: app.panes[pane].path.clone(),
+                pane: id,
+                source: source.clone(),
+                context: pane.context,
                 target,
                 text,
             };
@@ -64,10 +57,10 @@ fn header(app: &App, pane: usize, area: Rect) -> Vec<PathControl> {
         .collect()
 }
 
-fn pieces(path: &std::path::Path, width: u16) -> Vec<(String, Option<PathBuf>)> {
-    let (shown, leading, ending) = super::path_title::shortened(path, usize::from(width));
-    let full = super::clean(&path.to_string_lossy());
-    let segments = path_segments(path);
+fn pieces(path: &NavigationTarget, width: u16) -> Vec<(String, Option<NavigationTarget>)> {
+    let (shown, leading, ending) = super::path_title::measured(path, width);
+    let full = super::clean(&super::path_title::display(path));
+    let segments = path.segments();
     let mut result = slices(&segments, 0, leading);
     if shown != full {
         let suffix_len = full.len() - ending;
@@ -79,10 +72,10 @@ fn pieces(path: &std::path::Path, width: u16) -> Vec<(String, Option<PathBuf>)> 
 }
 
 fn slices(
-    segments: &[crate::navigation::PathSegment],
+    segments: &[crate::navigation::PathSegment<NavigationTarget>],
     start: usize,
     end: usize,
-) -> Vec<(String, Option<PathBuf>)> {
+) -> Vec<(String, Option<NavigationTarget>)> {
     let mut offset = 0;
     let mut result = Vec::new();
     for segment in segments {

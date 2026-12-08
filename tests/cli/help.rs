@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn help_describes_local_browsing_with_aligned_options_and_interactive_help() {
+fn help_describes_browsing_with_aligned_options_and_interactive_help() {
     for arguments in [&["--help"][..], &["-h"][..]] {
         let output = tfm(arguments);
         assert!(output.status.success());
@@ -9,7 +9,7 @@ fn help_describes_local_browsing_with_aligned_options_and_interactive_help() {
         assert!(text.contains("Usage: tfm"));
         assert_eq!(
             text.split_once("\n\n").unwrap().0,
-            "Manage local files in one or two panes. The current directory is the default."
+            "Manage local files and browse over SSH in one or two panes.\nSSH browsing is read-only. The current directory is the default."
         );
         assert!(text.contains("? or F1 for interactive help"));
         for removed in [

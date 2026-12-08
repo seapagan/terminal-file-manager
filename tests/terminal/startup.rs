@@ -113,27 +113,42 @@ fn fresh_script_matches_wrapped_cells_at_the_resized_session_width() {
 #[test]
 fn browser_starts_at_cwd_and_explicit_path_and_restores_terminal() {
     let storage = tempfile::tempdir().unwrap();
-    let root = tempfile::tempdir_in(storage.path()).unwrap();
-    fs::write(root.path().join("browser-sentinel"), "read only").unwrap();
-    for explicit in [false, true] {
+    let working = storage.path().join("working");
+    let target = storage.path().join("target");
+    fs::create_dir(&working).unwrap();
+    fs::create_dir(&target).unwrap();
+    for (root, sentinel, peer) in [
+        (&working, "working-sentinel", "working-peer"),
+        (&target, "target-sentinel", "target-peer"),
+    ] {
+        fs::write(root.join(sentinel), "read only").unwrap();
+        fs::create_dir(root.join("peer-check")).unwrap();
+        fs::write(root.join("peer-check").join(peer), "read only").unwrap();
+    }
+    for (explicit, expected, other, peer) in [
+        (false, "working-sentinel", "target-sentinel", "working-peer"),
+        (true, "target-sentinel", "working-sentinel", "target-peer"),
+    ] {
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_tfm"));
         if explicit {
-            command.arg(root.path());
+            command.arg(&target);
         }
-        command.cwd(root.path());
+        command.cwd(&working);
         isolate(&mut command, storage.path());
         let output = drive(
             command,
             &[
-                ("browser-sentinel", "\x1b[B\r"),
+                (expected, "\x1b[B\x1b[B\r"),
                 ("The file viewer is not available yet.", "\u{1b}p"),
-                ("Pane 2", "q"),
+                ("┐┌", "\t\x1b[B\r"),
+                (peer, "q"),
             ],
             true,
         );
-        assert!(output.contains("browser-sentinel"));
+        assert!(output.contains(expected));
+        assert!(!output.contains(other));
         assert_eq!(
-            fs::read(root.path().join("browser-sentinel")).unwrap(),
+            fs::read(if explicit { &target } else { &working }.join(expected)).unwrap(),
             b"read only"
         );
         assert_checked(storage.path());

@@ -1,0 +1,218 @@
+//! Admission for session channels on one authenticated transport.
+mod measure;
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use tokio::{
+    sync::{OnceCell, watch},
+    time::{Instant, sleep_until},
+};
+
+pub(super) use measure::measure;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Evidence {
+    #[default]
+    Pending,
+    Usable(usize),
+    Inconclusive,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::ssh) enum Work {
+    Browse,
+    Ignore,
+    Probe,
+    Measure,
+    Waiting,
+}
+
+#[derive(Clone)]
+pub(in crate::ssh) struct Capacity {
+    state: watch::Sender<State>,
+    pub(super) evidence: Arc<OnceCell<Evidence>>,
+}
+
+struct State {
+    limit: usize,
+    active: [usize; 5],
+    unconfirmed_release: bool,
+    measure_deadline: Option<Instant>,
+}
+
+impl Default for Capacity {
+    fn default() -> Self {
+        Self {
+            state: watch::channel(State {
+                limit: 1,
+                active: [0; 5],
+                unconfirmed_release: false,
+                measure_deadline: None,
+            })
+            .0,
+            evidence: Arc::default(),
+        }
+    }
+}
+
+impl State {
+    fn count(&self, work: Work) -> usize {
+        self.active[work as usize]
+    }
+
+    fn admits(&self, work: Work) -> bool {
+        use Work::{Browse, Ignore, Measure, Probe, Waiting};
+        let browsing = self.count(Browse);
+        let background = self.count(Ignore) + self.count(Probe);
+        if self.count(Measure) != 0 || browsing + background >= self.limit {
+            return false;
+        }
+        match work {
+            Browse => browsing < 2,
+            Ignore | Probe => self.admits_background(work, background),
+            Measure => browsing + background + self.count(Waiting) == 0,
+            Waiting => true,
+        }
+    }
+
+    fn admits_background(&self, work: Work, background: usize) -> bool {
+        use Work::{Ignore, Probe, Waiting};
+        let reserved = self.limit.saturating_sub(1).clamp(1, 2);
+        self.count(Waiting) == 0
+            && background < (self.limit - reserved).max(1)
+            && self.count(work) == 0
+            && (work == Ignore || self.limit > 1 && work == Probe)
+    }
+}
+
+impl Capacity {
+    pub(in crate::ssh) async fn acquire(&self, work: Work) -> Arc<Slot> {
+        let mut changes = self.state.subscribe();
+        let _waiting = (work == Work::Browse).then(|| self.enter(Work::Waiting));
+        loop {
+            if self.state.send_if_modified(|state| {
+                if !state.admits(work) {
+                    return false;
+                }
+                state.active[work as usize] += 1;
+                true
+            }) {
+                return Arc::new(Slot {
+                    capacity: self.clone(),
+                    work,
+                });
+            }
+            let _ = changes.changed().await;
+        }
+    }
+
+    fn enter(&self, work: Work) -> Slot {
+        self.state
+            .send_modify(|state| state.active[work as usize] += 1);
+        Slot {
+            capacity: self.clone(),
+            work,
+        }
+    }
+
+    pub(in crate::ssh) async fn yield_to_browsing(&self, work: Work) {
+        if work == Work::Browse {
+            return std::future::pending().await;
+        }
+        let _ = self
+            .state
+            .subscribe()
+            .wait_for(|state| {
+                state.count(Work::Waiting) > 0
+                    && (work == Work::Measure || work == Work::Ignore && state.limit == 1)
+            })
+            .await;
+    }
+
+    pub(super) fn measured(&self, evidence: Evidence) {
+        if let Evidence::Usable(limit) = evidence {
+            self.state.send_modify(|state| state.limit = limit);
+        }
+    }
+
+    pub(super) fn usable(&self) -> usize {
+        self.state.borrow().limit
+    }
+
+    pub(super) fn can_probe(&self) -> bool {
+        self.usable() > 1
+    }
+
+    pub(in crate::ssh) async fn wait_for_unconfirmed_release(&self, work: Work) {
+        if work != Work::Browse {
+            return std::future::pending().await;
+        }
+        let _ = self
+            .state
+            .subscribe()
+            .wait_for(|state| state.unconfirmed_release)
+            .await;
+    }
+
+    pub(in crate::ssh) async fn wait_for_overdue_measurement(&self) {
+        let mut changes = self.state.subscribe();
+        loop {
+            let deadline = changes
+                .wait_for(|state| state.measure_deadline.is_some())
+                .await
+                .expect("capacity state is owned")
+                .measure_deadline
+                .expect("measurement deadline");
+            tokio::select! {
+                biased;
+                _ = changes.changed() => {}
+                () = sleep_until(deadline) => return,
+            }
+        }
+    }
+}
+
+pub(in crate::ssh) struct Slot {
+    capacity: Capacity,
+    work: Work,
+}
+
+impl Slot {
+    fn mark_measurement(&self, deadline: Instant) {
+        self.capacity
+            .state
+            .send_modify(|state| state.measure_deadline = Some(deadline));
+    }
+
+    pub(in crate::ssh) fn is_sole(&self) -> bool {
+        self.capacity.state.borrow().limit == 1
+    }
+
+    pub(in crate::ssh) fn mark_unconfirmed_release(&self) {
+        self.capacity
+            .state
+            .send_modify(|state| state.unconfirmed_release = true);
+    }
+
+    pub(in crate::ssh) fn retain_uncertain_slot(&self) {
+        self.capacity.state.send_modify(|state| {
+            state.limit = state.limit.saturating_sub(1).max(1);
+        });
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.capacity.state.send_modify(|state| {
+            state.active[self.work as usize] -= 1;
+            if matches!(self.work, Work::Browse | Work::Ignore) {
+                state.unconfirmed_release = false;
+            }
+            if self.work == Work::Measure {
+                state.measure_deadline = None;
+            }
+        });
+    }
+}

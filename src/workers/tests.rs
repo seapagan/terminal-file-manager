@@ -12,7 +12,7 @@ fn listing_metrics_count_only_successful_targeted_refreshes() {
         pane: 0,
         kind: RequestKind::Listing,
         generation: 1,
-        path: root.path().into(),
+        path: Some(root.path().into()),
     };
     for (paths, cancelled, targeted, scans) in [
         (vec![path.clone()], false, 1, 0),
@@ -46,6 +46,37 @@ fn panic_releases_each_lane_and_runs_only_the_latest_pending_request() {
     }
 }
 
+#[test]
+fn sftp_worker_panic_completes_and_reuses_its_slot() {
+    let mut pool = Pool::new(IgnoreContext::isolated()).unwrap();
+    pool.before_sftp = Some(|request| {
+        if request.generation == 1 {
+            panic!("controlled worker failure");
+        }
+    });
+    let request = Request {
+        pane: 0,
+        kind: RequestKind::SftpMetadata("/fixture".into()),
+        generation: 1,
+        path: None,
+    };
+    pool.submit(request.clone());
+    pool.submit(Request {
+        generation: 2,
+        ..request
+    });
+    assert_eq!(pool.active_count(), 1);
+    assert_eq!(pool.pending_count(), 1);
+    assert_panic_completion(&mut pool, 1, "Metadata");
+    let latest = pool
+        .next(Duration::from_secs(10))
+        .expect("lane must recover");
+    assert_eq!(latest.request.generation, 2);
+    assert!(matches!(latest.value, Value::SftpMetadata(Err(_))));
+    assert_eq!(pool.active_count(), 0);
+    assert_eq!(pool.pending_count(), 0);
+}
+
 fn recover_lane(kind: RequestKind, label: &str) {
     let root = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(IgnoreContext::isolated()).unwrap();
@@ -58,7 +89,7 @@ fn recover_lane(kind: RequestKind, label: &str) {
         pane: 0,
         kind,
         generation: 1,
-        path: root.path().into(),
+        path: Some(root.path().into()),
     };
     for generation in 1..=slots {
         pool.submit(Request {

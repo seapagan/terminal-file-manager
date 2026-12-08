@@ -81,8 +81,9 @@ impl<T: Clone> Row<T> {
         self
     }
 
-    /// Display a native preview at the start of an otherwise empty editable field.
-    pub(crate) fn placeholder(mut self) -> Self {
+    /// Display a preview at the start of an otherwise empty editable field.
+    pub(crate) fn placeholder(mut self, role: Role) -> Self {
+        self.role = role;
         self.text = super::super::clean(&self.text);
         self.editor = Some((0, false));
         self
@@ -283,6 +284,9 @@ impl<T: Clone> Row<T> {
         let available = width.saturating_sub(super::width(&label));
         let (position, _) = self.editor.unwrap_or((self.text.len(), false));
         let (mut line, _) = super::super::text_input::value(&self.text, position, available, theme);
+        for span in &mut line.spans {
+            span.style = theme.style(self.role);
+        }
         line.spans
             .insert(0, Span::styled(label, theme.style(Role::Label)));
         line

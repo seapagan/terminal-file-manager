@@ -61,16 +61,20 @@ pub struct NavigationSession {
 }
 
 impl NavigationSession {
-    pub(crate) fn capture(app: &App) -> Self {
-        Self {
+    pub(crate) fn capture(app: &App) -> Result<Self, String> {
+        let locations = app.panes.each_ref().map(|pane| pane.native_path());
+        let [Some(left), Some(right)] = locations else {
+            return Err("An SSH pane cannot be saved as a session".into());
+        };
+        Ok(Self {
             version: 1,
-            locations: std::array::from_fn(|i| NativePath::capture(&app.panes[i].path)),
+            locations: [NativePath::capture(left), NativePath::capture(right)],
             relative_path_base: Some(NativePath::capture(&app.relative_path_base)),
             active: app.active,
             dual: app.dual,
             maximized: app.maximized,
             split_percent: app.split_percent,
-        }
+        })
     }
 
     /// Parse and validate without filesystem reads or fallback locations.
@@ -146,7 +150,7 @@ impl SessionStore {
     /// # Errors
     /// Leaves old bytes intact on staging errors; refuses linked/nonregular destinations.
     pub fn save(&self, app: &App) -> Result<(), String> {
-        let session = NavigationSession::capture(app);
+        let session = NavigationSession::capture(app)?;
         self.save_snapshot(&session)
     }
 

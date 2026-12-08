@@ -12,13 +12,14 @@ cancellation followed by renewed demand, completion races, stale epochs and
 bounded worker slots. Preserve cancellation and stale-result safety. Runtime
 changes require separate approval.
 
-## Replace Linux-only chrono
+## Replace chrono in Linux Trash timestamps
 
 Investigate replacing the Linux-only `chrono` dependency with the existing
 `time` crate following `RUSTSEC-2026-0543`. Identify and enable the features
 needed for local-time conversion and formatting. Preserve local Trash
 `DeletionDate` timestamps, their format and timezone/daylight-saving behaviour.
-Remove the advisory-specific exception from `deny.toml` after replacement.
+Keep the advisory-specific exception in `deny.toml` until both the Linux Trash
+dependency and the WASM-only dependency through `russh-util` are gone.
 Implementation requires separate approval.
 
 ## Terminal-default colour audit
@@ -93,6 +94,16 @@ relevant Recycle Bin/volume failure cases. Never silently permit permanent
 deletion, alter OS-wide settings or substitute keyboard/mouse dialog automation.
 If safe per-operation suppression cannot be proven, retain the Windows dialog
 and document why.
+
+## Future native interoperability infrastructure
+
+These approved improvements are deferred. They are neither M3 acceptance
+blockers nor M4 prerequisites.
+
+- Extend native-password testing to all eight hosted environments.
+- Provide safely isolated local native-password fixtures for Windows and
+  macOS developers.
+- Standardise cross-platform test invocation and verification.
 
 ## Post-v1 TODO
 

@@ -90,6 +90,45 @@ fn positioned_overwrites_and_erasure_remove_obsolete_markers() {
 }
 
 #[test]
+fn conpty_erases_the_stale_dialogue_title_before_reusing_endpoint_cells() {
+    let mut screen = Screen::default();
+    // The Server 2025 capture drew the right-pane connection form, erased its
+    // row, then reused an unchanged digit when opening SSH management.
+    screen
+        .observe("\x1b[6;18H┌─Connect to SSH · Right pane".as_bytes())
+        .unwrap();
+    screen
+        .observe("\x1b[6;18H│\x1b[22m\x1b[64".as_bytes())
+        .unwrap();
+    screen.observe("X\x1b[1m\x1b[64C│".as_bytes()).unwrap();
+    screen.observe(b"\x1b[6;45H1").unwrap();
+    screen.clear_fresh();
+    screen
+        .observe(
+            "\x1b[6;18H│\x1b[22m Connected to\x1b[1Crunneradmin@\x1b[1C27.0.0.1:65349".as_bytes(),
+        )
+        .unwrap();
+    assert!(screen.contains_fresh(b"Connectedtorunneradmin@127.0.0.1:65349"));
+    assert!(!screen.contains_fresh(b"Connectedtorunneradmin@27.0.0.1:65349"));
+    screen.clear_fresh();
+    assert!(!screen.contains_fresh(b"Connectedtorunneradmin@127.0.0.1:65349"));
+}
+
+#[test]
+fn erase_characters_stays_on_the_current_row_and_keeps_the_cursor() {
+    let mut screen = Screen::default();
+    screen.resize(6);
+    screen.observe(b"abcdef\r\nghijkl").unwrap();
+    screen.observe(b"\x1b[1;2H\x1b[2XB").unwrap();
+    assert!(screen.contains_fresh(b"aBdefghijkl"));
+    screen
+        .observe(b"\x1b[1;4H\x1b[X\x1b[1;5H\x1b[999X")
+        .unwrap();
+    assert!(screen.contains_fresh(b"aBghijkl"));
+    assert!(!screen.contains_fresh(b"def"));
+}
+
+#[test]
 fn split_sequences_and_wide_unicode_keep_ascii_marker_coordinates() {
     let mut screen = Screen::default();
     screen.observe(b"\x1b[2;").unwrap();

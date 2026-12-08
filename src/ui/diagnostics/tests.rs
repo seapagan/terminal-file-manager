@@ -138,6 +138,46 @@ fn report_reads_actual_cell_layers_instead_of_repeating_the_cursor_role() {
 }
 
 #[test]
+fn report_shows_the_selected_ssh_path_and_remote_mark_count() {
+    let (_root, mut app) = fixture();
+    let path = b"/repo".as_slice();
+    app.install_sftp(
+        1,
+        path.into(),
+        std::iter::empty(),
+        crate::ssh::endpoint::Endpoint::parse("user@host").unwrap(),
+        crate::ssh::FilesystemIdentity {
+            host_key: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                .parse()
+                .unwrap(),
+            authentication: crate::ssh::Authentication::Password,
+        },
+    );
+    let listing = app.request_remote_entry(1, path.into()).unwrap();
+    let entry = crate::fs::Entry::from_sftp_metadata(
+        b"/repo/raw-\xff".as_slice().into(),
+        b"raw-\xff".as_slice().into(),
+        Default::default(),
+        0,
+    );
+    assert!(app.complete_sftp(&listing, Ok(vec![entry])));
+    let theme = Theme::new(ColorLevel::NoColor);
+    app.panes[1].move_cursor(1, 20);
+    app.panes[1].select_all();
+    for (row, cursor) in [(1, "Cursor: /repo/raw-�"), (0, "Cursor: /")] {
+        app.panes[1].focus_row(row);
+        let (cells, geometry) = buffer(&app, &theme, 160, 40);
+        let lines = report(&cells, &app, &geometry, &theme);
+        let pane = lines
+            .iter()
+            .position(|line| line.starts_with("Pane 2 ·"))
+            .unwrap();
+        assert_eq!(lines[pane + 2], "Listing: 1 entries · 1 visible · 1 marked");
+        assert_eq!(lines[pane + 3], cursor);
+    }
+}
+
+#[test]
 fn tiny_panes_do_not_report_neighbouring_frame_cells_as_their_title() {
     let (_root, app) = fixture();
     let theme = Theme::new(ColorLevel::NoColor);

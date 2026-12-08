@@ -1,4 +1,7 @@
 //! Bounded I/O lanes for listings, parent identity lookups, metadata and totals.
+mod ssh;
+pub(crate) use ssh::{ConnectResult, RecoveryEvent};
+
 use crate::{
     app::{Request, RequestKind},
     fs::{self, Entry, Identity, IgnoreContext, Snapshot, Totals},
@@ -14,6 +17,8 @@ use std::{
     time::Duration,
 };
 
+use tokio::sync::{oneshot, watch};
+
 const PANE_COUNT: usize = 2;
 const LANE_COUNT: usize = 4 * PANE_COUNT;
 const WORKER_COUNT: usize = LANE_COUNT + PANE_COUNT;
@@ -21,6 +26,11 @@ const WORKER_COUNT: usize = LANE_COUNT + PANE_COUNT;
 /// Background values are installed only by generation-checked model transitions.
 pub enum Value {
     Listing(Result<Snapshot, String>),
+    SftpListing(Result<Vec<Entry>, String>),
+    SftpFile,
+    SftpMetadata(Result<crate::ssh::SftpMetadata, String>),
+    SftpIgnored(std::collections::HashSet<russh_sftp::protocol::SftpString>),
+    Cancelled,
     ParentIdentity(Option<Identity>),
     Metadata(Box<Entry>, Option<PathBuf>),
     Totals(Result<Totals, String>),
@@ -41,15 +51,33 @@ struct Finished {
 
 #[derive(Default)]
 struct Lane {
-    running: [Option<Arc<AtomicBool>>; 2],
+    running: [Option<Cancellation>; 2],
     pending: Option<Work>,
+}
+
+enum Cancellation {
+    Native(Arc<AtomicBool>),
+    Sftp(Option<oneshot::Sender<()>>),
+}
+
+impl Cancellation {
+    fn cancel(&mut self) {
+        match self {
+            Self::Native(flag) => flag.store(true, Ordering::Relaxed),
+            Self::Sftp(signal) => {
+                if let Some(signal) = signal.take() {
+                    let _ = signal.send(());
+                }
+            }
+        }
+    }
 }
 
 impl Lane {
     fn cancel(&mut self) {
         self.pending = None;
-        for cancelled in self.running.iter().flatten() {
-            cancelled.store(true, Ordering::Relaxed);
+        for cancelled in self.running.iter_mut().flatten() {
+            cancelled.cancel();
         }
     }
 
@@ -80,13 +108,26 @@ pub struct ListingMetrics {
 /// Each lane holds at most one replaceable pending request.
 pub struct Pool {
     runtime: Option<tokio::runtime::Runtime>,
+    pub(crate) ssh_storage: Option<crate::ssh::persistence::Worker>,
     lanes: [Lane; LANE_COUNT],
     sender: mpsc::SyncSender<Finished>,
     receiver: mpsc::Receiver<Finished>,
     context: IgnoreContext,
     metrics: Arc<Metrics>,
+    sftp: [Option<Arc<ssh::Connection>>; PANE_COUNT],
+    sftp_validations: [watch::Sender<()>; PANE_COUNT],
+    retire: Option<ssh::Retire>,
+    retirements: ssh::Retirements,
+    retiring_ssh: tokio::task::JoinSet<io::Result<()>>,
+    ssh_attempt: Option<ssh::Attempt>,
+    ssh_recoveries: Vec<ssh::Lost>,
+    ssh_duplicate: Option<tokio::task::JoinHandle<io::Result<crate::ssh::config::Draft>>>,
+    ssh_hosts: Option<tokio::task::JoinHandle<io::Result<crate::ssh::config::HostDiscovery>>>,
+    ssh_keys: Option<tokio::task::JoinHandle<io::Result<Vec<PathBuf>>>>,
     #[cfg(test)]
     pub(crate) before_execute: Option<BeforeExecute>,
+    #[cfg(test)]
+    before_sftp: Option<fn(&Request)>,
 }
 
 #[cfg(test)]
@@ -101,18 +142,38 @@ impl Pool {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .max_blocking_threads(WORKER_COUNT)
+            .enable_all()
             .build()?;
         let (sender, receiver) = mpsc::sync_channel(WORKER_COUNT);
+        let (retire, retirements) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
             runtime: Some(runtime),
+            ssh_storage: None,
             lanes: std::array::from_fn(|_| Lane::default()),
             sender,
             receiver,
             context,
             metrics: Arc::default(),
+            sftp: Default::default(),
+            sftp_validations: std::array::from_fn(|_| watch::channel(()).0),
+            retire: Some(retire),
+            retirements,
+            retiring_ssh: tokio::task::JoinSet::new(),
+            ssh_attempt: None,
+            ssh_recoveries: Vec::new(),
+            ssh_duplicate: None,
+            ssh_hosts: None,
+            ssh_keys: None,
             #[cfg(test)]
             before_execute: None,
+            #[cfg(test)]
+            before_sftp: None,
         })
+    }
+
+    /// Attach a borrowed session for integration tests that also inspect the same session.
+    pub fn attach_sftp(&mut self, session: Arc<crate::ssh::Session>) {
+        self.install_connection(1, ssh::Connection::borrowed(session));
     }
 
     /// Replace queued work and cooperatively cancel the old read; never block input.
@@ -138,7 +199,9 @@ impl Pool {
         let Some(index) = lane_index(*pane, kind) else {
             return;
         };
+        // Activation can leave the selected entry and its metadata in place.
         if kind.is_listing()
+            && !matches!(kind, RequestKind::SftpActivate(_))
             && let Some(lookup_index) = lane_index(*pane, &RequestKind::ParentIdentity)
         {
             let lookup = &mut self.lanes[lookup_index];
@@ -148,7 +211,7 @@ impl Pool {
                     request: Request {
                         pane: *pane,
                         generation: work.request.generation,
-                        path: path.clone(),
+                        path: Some(path.clone()),
                         kind: RequestKind::ParentIdentity,
                     },
                     refresh: None,
@@ -207,17 +270,35 @@ impl Pool {
             let Some((slot, Work { request, refresh })) = lane.take_work() else {
                 continue;
             };
-            let cancelled = Arc::new(AtomicBool::new(false));
-            lane.running[slot] = Some(cancelled.clone());
-            let context = self.context.clone();
-            let metrics = self.metrics.clone();
+            let runtime = self.runtime.as_ref().expect("live runtime");
             let sender = self.sender.clone();
-            #[cfg(test)]
-            let before_execute = self.before_execute.clone();
-            self.runtime
-                .as_ref()
-                .expect("live runtime")
-                .spawn(async move {
+            if request.kind.sftp_path().is_some() {
+                let (signal, cancelled) = oneshot::channel();
+                lane.running[slot] = Some(Cancellation::Sftp(Some(signal)));
+                let sftp = self.sftp[request.pane].clone();
+                #[cfg(test)]
+                let before_sftp = self.before_sftp;
+                runtime.spawn(async move {
+                    let work = request.clone();
+                    let result = tokio::spawn(async move {
+                        #[cfg(test)]
+                        if let Some(before_sftp) = before_sftp {
+                            before_sftp(&work);
+                        }
+                        ssh::execute_sftp(sftp, &work.kind, cancelled).await
+                    })
+                    .await;
+                    let value = worker_result(&request.kind, result);
+                    let _ = sender.send(finished(index, slot, request, value));
+                });
+            } else {
+                let cancelled = Arc::new(AtomicBool::new(false));
+                lane.running[slot] = Some(Cancellation::Native(cancelled.clone()));
+                let context = self.context.clone();
+                let metrics = self.metrics.clone();
+                #[cfg(test)]
+                let before_execute = self.before_execute.clone();
+                runtime.spawn(async move {
                     let work = request.clone();
                     let result = tokio::task::spawn_blocking(move || {
                         #[cfg(test)]
@@ -227,19 +308,25 @@ impl Pool {
                         execute_work(&work, &context, &cancelled, refresh, &metrics)
                     })
                     .await;
-                    let value = result.unwrap_or_else(|error| {
-                        Value::Failed(format!(
-                            "{} worker failed: {error}",
-                            request.kind.worker_name()
-                        ))
-                    });
-                    let _ = sender.send(Finished {
-                        lane: index,
-                        slot,
-                        completion: Completion { request, value },
-                    });
+                    let value = worker_result(&request.kind, result);
+                    let _ = sender.send(finished(index, slot, request, value));
                 });
+            }
         }
+    }
+}
+
+fn worker_result(kind: &RequestKind, result: Result<Value, tokio::task::JoinError>) -> Value {
+    result.unwrap_or_else(|error| {
+        Value::Failed(format!("{} worker failed: {error}", kind.worker_name()))
+    })
+}
+
+fn finished(lane: usize, slot: usize, request: Request, value: Value) -> Finished {
+    Finished {
+        lane,
+        slot,
+        completion: Completion { request, value },
     }
 }
 
@@ -260,17 +347,23 @@ fn lane_index(pane: usize, kind: &RequestKind) -> Option<usize> {
         return None;
     }
     let kind = match kind {
-        RequestKind::Listing | RequestKind::ParentListing(_) => 0,
-        RequestKind::Metadata => 1,
+        RequestKind::Listing
+        | RequestKind::SftpListing(_)
+        | RequestKind::SftpActivate(_)
+        | RequestKind::ParentListing(_) => 0,
+        RequestKind::Metadata | RequestKind::SftpIgnore { .. } => 1,
         RequestKind::Totals => 2,
-        RequestKind::ParentIdentity => 3,
+        RequestKind::ParentIdentity | RequestKind::SftpMetadata(_) => 3,
     };
     Some(kind * PANE_COUNT + pane)
 }
 
 impl RequestKind {
     fn is_listing(&self) -> bool {
-        matches!(self, Self::Listing | Self::ParentListing(_))
+        matches!(
+            self,
+            Self::Listing | Self::SftpListing(_) | Self::SftpActivate(_) | Self::ParentListing(_)
+        )
     }
 
     fn worker_capacity(&self) -> usize {
@@ -279,10 +372,10 @@ impl RequestKind {
 
     fn worker_name(&self) -> &'static str {
         match self {
-            Self::Listing => "Directory listing",
+            Self::Listing | Self::SftpListing(_) | Self::SftpActivate(_) => "Directory listing",
             Self::ParentListing(_) => "Parent listing",
             Self::ParentIdentity => "Parent identity lookup",
-            Self::Metadata => "Metadata",
+            Self::Metadata | Self::SftpMetadata(_) | Self::SftpIgnore { .. } => "Metadata",
             Self::Totals => "Directory totals",
         }
     }
@@ -312,22 +405,31 @@ fn execute_work(
 }
 
 fn execute(request: &Request, context: &IgnoreContext, cancelled: &AtomicBool) -> Value {
+    let Some(path) = request.path.as_deref() else {
+        return Value::Failed("Native worker request has no native path".into());
+    };
     match &request.kind {
+        RequestKind::SftpListing(_)
+        | RequestKind::SftpActivate(_)
+        | RequestKind::SftpIgnore { .. }
+        | RequestKind::SftpMetadata(_) => {
+            unreachable!("SFTP requests execute asynchronously")
+        }
         RequestKind::Listing | RequestKind::ParentListing(_) => {
-            Value::Listing(fs::list(&request.path, context, cancelled).map_err(|e| e.to_string()))
+            Value::Listing(fs::list(path, context, cancelled).map_err(|e| e.to_string()))
         }
         RequestKind::ParentIdentity => Value::ParentIdentity(
             fs::check_cancelled(cancelled)
                 .ok()
-                .and_then(|()| fs::inspect_identity(&request.path).identity)
+                .and_then(|()| fs::inspect_identity(path).identity)
                 .filter(|identity| identity.object.is_some()),
         ),
         RequestKind::Metadata => Value::Metadata(
-            Box::new(fs::inspect(&request.path)),
-            std::fs::canonicalize(&request.path).ok(),
+            Box::new(fs::inspect(path)),
+            std::fs::canonicalize(path).ok(),
         ),
         RequestKind::Totals => {
-            Value::Totals(fs::totals(&request.path, cancelled).map_err(|e| e.to_string()))
+            Value::Totals(fs::totals(path, cancelled).map_err(|e| e.to_string()))
         }
     }
 }

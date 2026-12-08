@@ -30,6 +30,7 @@ mod policy_menu;
 pub use policy_menu::{PolicyControl, PolicyLayout};
 mod profiles;
 pub use pattern::{PatternControl, PatternLayout};
+pub(crate) mod ssh;
 mod summary;
 mod text;
 pub(crate) mod text_input;
@@ -142,6 +143,9 @@ fn render_overlays(frame: &mut Frame, app: &App, geometry: &Geometry, theme: &Th
     path_picker::render(frame, app, theme, geometry.path_picker.as_ref());
     pattern::render(frame, app, theme, geometry.pattern.as_ref());
     operations::render(frame, app, theme, geometry);
+    if let Some(layout) = &geometry.ssh {
+        ssh::render(frame, layout, theme);
+    }
     help::context::render(frame, app, theme, geometry.context_help.as_ref());
     notifications::render(frame, app, geometry, theme);
     compound_check::render(frame, app, geometry, theme);

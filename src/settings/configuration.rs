@@ -44,6 +44,10 @@ impl Configuration {
         self.settings.clone()
     }
 
+    pub(crate) fn ssh_storage_path(&self) -> Option<PathBuf> {
+        self.path.clone()
+    }
+
     /// Persist creation, preference changes and completed compatibility checks together.
     /// Consume each change request once; unrelated input never retries a failed write.
     pub fn synchronize(&mut self, controller: &mut Controller) {

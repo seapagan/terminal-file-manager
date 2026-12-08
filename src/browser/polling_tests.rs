@@ -1,4 +1,4 @@
-use super::tests::{collect_until_idle, counting_controller, hold_first_count};
+use super::tests::{collect_until_idle, counting_controller, drain_until_idle, hold_first_count};
 use super::*;
 
 #[cfg(windows)]
@@ -23,7 +23,7 @@ fn ownership_presentation_updates_do_not_invalidate_unchanged_directory_counts()
         if finished {
             app.complete_totals(
                 &count,
-                Ok(crate::fs::totals(&count.path, &AtomicBool::new(false)).unwrap()),
+                Ok(crate::fs::totals(count.local_path(), &AtomicBool::new(false)).unwrap()),
             );
         }
         app.metadata_scroll = 3;
@@ -67,7 +67,7 @@ fn reconcile(controller: &mut Controller, pool: &mut Pool) {
 fn finish_listing(controller: &mut Controller, pool: &mut Pool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while controller.app.panes[0].listing {
-        collect(controller, pool);
+        collect(controller, pool, false);
         assert!(Instant::now() < deadline, "listing timed out");
         std::thread::yield_now();
     }
@@ -103,7 +103,7 @@ fn await_native_listing(
             pool,
             clock.elapsed().min(Duration::from_secs(20)),
         );
-        collect(controller, pool);
+        collect(controller, pool, false);
         if controller.app.panes[0].generation > generation && !controller.app.panes[0].listing {
             schedule_metadata(controller, pool, &mut [None, None]);
             return;
@@ -258,7 +258,7 @@ fn automatic_changes_cancel_running_counts_and_reject_late_results() {
         }
         release.send(()).unwrap();
         stopped.recv_timeout(Duration::from_secs(10)).unwrap();
-        collect_until_idle(&mut controller, &mut pool);
+        assert!(!drain_until_idle(&mut controller, &mut pool), "{change}");
         assert!(!controller.app.details[0].counting, "{change}");
         assert!(controller.app.details[0].totals.is_none(), "{change}");
         assert!(
@@ -393,7 +393,7 @@ fn explicit_refresh_invalidates_running_and_completed_directory_counts() {
     );
     release.send(()).unwrap();
     stopped.recv_timeout(Duration::from_secs(10)).unwrap();
-    collect_until_idle(&mut controller, &mut pool);
+    assert!(!drain_until_idle(&mut controller, &mut pool));
     assert!(
         !controller
             .app

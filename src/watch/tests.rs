@@ -25,7 +25,7 @@ pub(super) fn prepared() -> (tempfile::TempDir, App, Pool, Runtime) {
         );
         let slot = &mut runtime.slots[pane];
         slot.worker = None;
-        slot.path = Some(app.panes[pane].path.clone());
+        slot.path = Some(app.panes[pane].local_path().clone());
         slot.context = app.panes[pane].context;
         slot.sweep = Duration::from_secs(30);
     }
@@ -69,6 +69,35 @@ fn healthy_silent_watcher_reconciles_unconditionally_at_thirty_seconds() {
     }));
     runtime.poll(&mut app, &mut pool, Duration::from_secs(31));
     assert_eq!(pool.active_count(), 0);
+}
+
+#[test]
+fn native_watcher_skips_remote_pane_hints_and_reconciles_the_local_pane() {
+    let (root, mut app, mut pool, mut runtime) = prepared();
+    app.install_sftp(
+        1,
+        "/remote".into(),
+        std::iter::empty(),
+        crate::ssh::endpoint::Endpoint::parse("user@host").unwrap(),
+        crate::ssh::FilesystemIdentity {
+            host_key: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                .parse()
+                .unwrap(),
+            authentication: crate::ssh::Authentication::Password,
+        },
+    );
+    let generation = app.panes[1].generation;
+    let stale_watch = runtime.slots[1].signals.clone();
+    stale_watch.publish(ERROR | DIRTY);
+    std::fs::write(root.path().join("local-change"), "data").unwrap();
+    assert!(!runtime.poll(&mut app, &mut pool, Duration::from_secs(30)));
+    assert_eq!(pool.active_count(), 1);
+    finish(&mut app, &mut pool);
+    assert_eq!(app.panes[0].entries[0].name, "local-change");
+    assert_eq!(app.panes[1].generation, generation);
+    assert!(app.panes[1].entries.is_empty());
+    assert!(app.notifications.history.is_empty());
+    assert_eq!(stale_watch.bits.load(Ordering::Acquire), ERROR | DIRTY);
 }
 
 #[test]
@@ -183,7 +212,7 @@ fn old_subscription_cannot_dirty_a_new_context_or_override_pending_navigation() 
     old.bits.store(DIRTY | ERROR, Ordering::Release);
     runtime.poll(&mut app, &mut pool, Duration::from_secs(32));
     assert_eq!(pool.active_count(), 0);
-    assert_eq!(app.panes[0].path, next.path());
+    assert_eq!(*app.panes[0].local_path(), next.path());
 }
 
 #[test]

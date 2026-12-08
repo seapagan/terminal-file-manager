@@ -1,6 +1,6 @@
 //! Native driver adapted from Labeldeck 8c0fdea tests/common/terminal.rs (MIT, Grant Ramsay).
 #[path = "terminal_driver/screen.rs"]
-mod screen;
+pub(crate) mod screen;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::{
     io::{self, Read, Write},
@@ -10,10 +10,31 @@ use std::{
 };
 const TIMEOUT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(20);
+const LEAVE_ALTERNATE_SCREEN: &[u8] = b"\x1b[?1049l";
+
+#[cfg(unix)]
+pub(crate) static PTY_SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(unix)]
+pub(crate) fn with_pty_spawn_lock<T>(operation: impl FnOnce() -> T) -> T {
+    // portable-pty sets FD_CLOEXEC after openpty. A concurrent fixture
+    // process can otherwise inherit the slave and keep the reader from EOF.
+    let _guard = PTY_SPAWN.lock().unwrap();
+    operation()
+}
 
 pub fn drive(command: CommandBuilder, steps: &[(&str, &str)], resize: bool) -> String {
+    drive_with_restoration(command, steps, resize, LEAVE_ALTERNATE_SCREEN)
+}
+
+pub fn drive_with_restoration(
+    command: CommandBuilder,
+    steps: &[(&str, &str)],
+    resize: bool,
+    restoration: &'static [u8],
+) -> String {
     let mut transcript = Vec::new();
-    let result = Session::open(command).and_then(|mut session| {
+    let result = Session::open_with_restoration(command, restoration).and_then(|mut session| {
         session.drive(steps, Instant::now() + TIMEOUT, &mut transcript, resize)
     });
     let text = String::from_utf8_lossy(&transcript).into_owned();
@@ -51,19 +72,31 @@ pub struct Session {
     _sender: mpsc::Sender<io::Result<Vec<u8>>>,
     exited: bool,
     cols: u16,
+    restoration: &'static [u8],
 }
 
 impl Session {
     pub fn open(command: CommandBuilder) -> io::Result<Self> {
+        Self::open_with_restoration(command, LEAVE_ALTERNATE_SCREEN)
+    }
+
+    pub fn open_with_restoration(
+        command: CommandBuilder,
+        restoration: &'static [u8],
+    ) -> io::Result<Self> {
         let cols = screen::INITIAL_COLUMNS;
-        let pair = native_pty_system()
-            .openpty(PtySize {
+        let open_pair = || {
+            native_pty_system().openpty(PtySize {
                 rows: 24,
                 cols,
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .map_err(io::Error::other)?;
+        };
+        #[cfg(unix)]
+        let pair = with_pty_spawn_lock(open_pair).map_err(io::Error::other)?;
+        #[cfg(not(unix))]
+        let pair = open_pair().map_err(io::Error::other)?;
         let reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
         let writer = pair.master.take_writer().map_err(io::Error::other)?;
         let child = pair
@@ -81,6 +114,7 @@ impl Session {
             _sender: sender.clone(),
             exited: false,
             cols,
+            restoration,
         };
         session.reader = Some(thread::Builder::new().spawn(move || {
             read_output(reader, sender);
@@ -116,7 +150,7 @@ impl Session {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!(
-                        "terminal driver timed out; next step: {:?}; last sent: {:?}",
+                        "terminal driver timed out; child status: {status:?}; PTY EOF: {eof}; next step: {:?}; last sent: {:?}",
                         steps.get(script.step),
                         script
                             .step
@@ -136,7 +170,7 @@ impl Session {
                 }
             }
         }
-        script.finish(steps, &status.unwrap(), transcript)
+        script.finish(steps, &status.unwrap(), transcript, self.restoration)
     }
     pub fn read_step(
         &mut self,
@@ -232,6 +266,7 @@ impl Script {
         steps: &[(&str, &str)],
         status: &portable_pty::ExitStatus,
         transcript: &[u8],
+        restoration: &[u8],
     ) -> io::Result<()> {
         if let Some((marker, _)) = steps.get(self.step) {
             return Err(io::Error::other(format!(
@@ -241,7 +276,7 @@ impl Script {
         if !status.success() {
             return Err(io::Error::other(format!("child exit status {status}")));
         }
-        if !contains(transcript, b"\x1b[?1049l") {
+        if !contains(transcript, restoration) {
             return Err(io::Error::other("alternate screen was not restored"));
         }
         Ok(())

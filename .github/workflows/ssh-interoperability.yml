@@ -1,0 +1,199 @@
+name: SSH interoperability
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/ssh-interoperability.yml
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - tests/fixtures/ssh/**
+      - tests/ssh.rs
+      - tests/ssh/**
+      - tests/terminal_driver.rs
+      - tests/terminal_driver/**
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Coverage tier
+        type: choice
+        options: [smoke, full]
+        default: smoke
+      target:
+        description: 'both, container, native, native-password, server:<CSV name>, or runner:<GitHub label>'
+        type: string
+        default: both
+  schedule:
+    - cron: '23 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ssh-interop-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  select:
+    name: Select interoperability tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      container: ${{ steps.matrix.outputs.container }}
+      native: ${{ steps.matrix.outputs.native }}
+      hosted-password: ${{ steps.matrix.outputs.hosted-password }}
+    steps:
+      - name: Select tiers and runners
+        id: matrix
+        env:
+          TIER: ${{ github.event_name == 'schedule' && 'full' || inputs.tier || 'smoke' }}
+          TARGET: ${{ inputs.target || 'both' }}
+        run: |
+          core='["ubuntu-24.04","macos-15","windows-2025"]'
+          extra='["ubuntu-26.04","ubuntu-24.04-arm","macos-15-intel","windows-2022","windows-11-arm"]'
+          full=$(jq -cn --argjson core "$core" --argjson extra "$extra" '$core + $extra')
+          hosted_password=false
+          case "$TIER" in
+            smoke) native=$core ;;
+            full) native=$full ;;
+            *) exit 2 ;;
+          esac
+          case "$TARGET" in
+            both) container=$TIER ;;
+            container) container=$TIER; native='[]' ;;
+            native) container='' ;;
+            native-password)
+              [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+              container=''
+              native=$(jq -ce 'map(select(startswith("macos-") or startswith("windows-")))' <<< "$native")
+              hosted_password=true
+              ;;
+            server:*)
+              container=${TARGET#server:}
+              if [[ ! $container =~ ^[a-z][a-z0-9-]*$ || $container == smoke || $container == full ]]; then
+                echo "Invalid server selection. Use a name from tests/fixtures/ssh/images.csv." >&2
+                exit 2
+              fi
+              native='[]'
+              ;;
+            runner:*)
+              container=''
+              label=${TARGET#runner:}
+              native=$(jq -ce --arg label "$label" 'map(select(. == $label)) | select(length == 1)' <<< "$full") || {
+                echo "Unknown native interoperability runner." >&2
+                exit 2
+              }
+              ;;
+            *) echo "Invalid interoperability target." >&2; exit 2 ;;
+          esac
+          {
+            printf 'container=%s\n' "$container"
+            printf 'native=%s\n' "$native"
+            printf 'hosted-password=%s\n' "$hosted_password"
+          } >> "$GITHUB_OUTPUT"
+
+  container:
+    name: Container SSH (${{ needs.select.outputs.container }})
+    needs: select
+    if: needs.select.outputs.container != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run server matrix
+        env:
+          SELECTION: ${{ needs.select.outputs.container }}
+        run: tests/fixtures/ssh/run.sh "$SELECTION" 2>&1 | tee "$RUNNER_TEMP/ssh-interop.log"
+      - name: Upload failure log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ssh-container-failure
+          path: ${{ runner.temp }}/ssh-interop.log
+          retention-days: 7
+
+  native:
+    name: Native SSH (${{ matrix.os }})
+    needs: select
+    if: needs.select.outputs.native != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.select.outputs.native) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      # Exercise current stable on native hosts alongside the CI and release compiler and exact MSRV.
+      RUST_VERSION: 1.100.1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux OpenSSH
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server
+          sudo install -d -m 0755 /run/sshd
+      - name: Ensure Windows OpenSSH is installed
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $openSsh = Join-Path $env:SystemRoot 'System32/OpenSSH'
+          $tools = @{ 'ssh-keygen.exe' = 'Client'; 'sshd.exe' = 'Server' }
+          foreach ($tool in $tools.Keys) {
+              if (-not (Test-Path -LiteralPath (Join-Path $openSsh $tool))) {
+                  & dism.exe /Online /Add-Capability "/CapabilityName:OpenSSH.$($tools[$tool])~~~~0.0.1.0" /NoRestart
+                  if ($LASTEXITCODE -ne 0) { throw "Could not install $tool (DISM exit $LASTEXITCODE)." }
+              }
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $openSsh
+      - name: Install the pinned native Rust toolchain
+        shell: pwsh
+        run: |
+          $arch = @{ 'X64' = 'x86_64'; 'ARM64' = 'aarch64' }[$env:RUNNER_ARCH]
+          $platform = @{ 'Linux' = 'unknown-linux-gnu'; 'macOS' = 'apple-darwin'; 'Windows' = 'pc-windows-msvc' }[$env:RUNNER_OS]
+          if (-not $arch -or -not $platform) {
+              throw "Unsupported Rust host: $env:RUNNER_OS $env:RUNNER_ARCH."
+          }
+          $target = "$arch-$platform"
+          $toolchain = "$env:RUST_VERSION-$target"
+          & rustup toolchain install $toolchain --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw "Could not install Rust $toolchain." }
+          $version = & rustc "+$toolchain" --version --verbose
+          $version
+          if ($LASTEXITCODE -ne 0 -or $version -cnotcontains "release: $env:RUST_VERSION" -or $version -cnotcontains "host: $target") {
+              throw "Expected Rust $toolchain."
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "RUSTUP_TOOLCHAIN=$toolchain"
+      - name: Restore native Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: ssh-interop-v1-${{ matrix.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      - name: Run native SSH tests
+        shell: pwsh
+        env:
+          HOSTED_PASSWORD: ${{ needs.select.outputs.hosted-password }}
+        run: |
+          $fixtureArgs = @()
+          if ($env:HOSTED_PASSWORD -ceq 'true') { $fixtureArgs += '-HostedPassword' }
+          & pwsh -NoProfile -File tests/fixtures/ssh/run-native.ps1 @fixtureArgs 2>&1 |
+              Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'ssh-interop.log')
+          exit $LASTEXITCODE
+      - name: Upload failure log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ssh-native-${{ matrix.os }}-failure
+          path: ${{ runner.temp }}/ssh-interop.log
+          retention-days: 7
