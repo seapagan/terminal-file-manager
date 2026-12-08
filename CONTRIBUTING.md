@@ -169,7 +169,8 @@ container engine:
 ```
 
 Smoke is the default and covers Debian OpenSSH, AsyncSSH and SFTPGo. Full
-runs all nine servers. Pick a single server from
+runs 65 scenarios across all nine servers, including Debian MFA and ProxyJump.
+Pick a single server from
 [images.csv](tests/fixtures/ssh/images.csv). Arch requires AMD64 emulation on
 ARM64 Docker engines. See the [fixture guide](tests/fixtures/ssh/README.md) for
 isolation, native fixture prerequisites and the interactive SSH/TOTP walkthrough.
@@ -183,6 +184,12 @@ shared tests against a native loopback server. Check the
 ```sh
 pwsh -NoProfile -File tests/fixtures/ssh/run-native.ps1
 ```
+
+On Linux, add `-IsolatedPassword` to that command for a disposable
+password-enabled OpenSSH account. It requires the additional host
+prerequisites in the fixture guide. The hosted `native-password` workflow
+target covers disposable macOS and Windows accounts without changing a
+contributor's local SSH service or credentials.
 
 ### Hosted matrix
 

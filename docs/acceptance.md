@@ -1,5 +1,31 @@
 # Acceptance gates
 
+## M3 accepted and merged — 8 December 2026
+
+The maintainer formally accepted secure, read-only SSH/SFTP browsing and its
+backend primitives, then merged [PR #21](https://github.com/seapagan/terminal-file-manager/pull/21)
+as `c8ba9f5c33d5a13e57fce0a22789edd5258bd386`. The merge preserved all
+151 feature commits through `d9db5a62fce4f999597ee64ef8d87bdd824fc974`.
+M3 does not enable remote file mutations or transfers; M4 requires separate
+authorization. No public release occurred.
+
+On the final feature head, `cargo make verify` passed 1,735 ordinary and
+1,735 instrumented Rust tests with 12 skips in each run, one doctest, and the
+Windows MSVC cross checks. `cargo make verify-infra` passed. Clean-tree
+`cargo make verify-postcommit` passed exact Rust 1.95.0 with 1,735 tests,
+12 ignored and one doctest; both strict package builds verified 553 files.
+The full Docker interoperability matrix passed 65/65 scenarios across nine
+servers. Native Linux OpenSSH passed 6/6 key-only and 6/6 isolated-password
+scenarios, with daemon-side accepted and rejected password records. All 37
+accepted Lizard advisory identities and metric values matched exactly.
+Linux LCOV covered 32,289/33,278 executable lines (97.03%); cumulative
+second-review executable diff coverage was 3,525/3,638 (96.89%). The
+maintainer accepted the hosted results before merge. The local, ignored
+`plans/tfm-m3-live-progress-2026-11-28.md` retains the
+review dispositions, commands, per-platform limits and raw evidence paths.
+The Stage 8 rehearsal below establishes an earlier ABI checkpoint; M8 still
+owns final shipping-artifact and release acceptance.
+
 ## M3 Stage 8E platform and packaging evidence
 
 The [non-publishing rehearsal](https://github.com/seapagan/terminal-file-manager/actions/runs/47537461050)

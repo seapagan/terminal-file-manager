@@ -26,9 +26,10 @@ reuses BuildKit Cargo caches and builds with `Cargo.lock`.
 The Docker runner creates credentials, the agent and remote files inside
 containers. It publishes no ports and cleans up its private network, containers
 and fixture volume. The log records server versions, image IDs and timings.
-Each server must run all seven contract scenarios. Debian also runs separate
-MFA and ProxyJump scenarios. The launcher fails if a test filter matches fewer
-scenarios than expected and reports fixture-specific assertion availability.
+The full matrix runs seven contract scenarios on each of nine servers, plus
+Debian MFA and ProxyJump, for 65 total. The launcher fails if a test filter
+matches fewer scenarios than expected and reports fixture-specific assertion
+availability.
 
 ## Native OpenSSH fixture
 

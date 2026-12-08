@@ -89,9 +89,10 @@ stale and retries. Use Alt+s to cancel or reconnect by hand. Enter fresh
 credentials if prompted.
 
 Remote panes are read-only. Browsing needs only SFTP on the server. You can
-inspect metadata and copy paths. File changes and transfers are local only.
-Remote ownership appears as numeric IDs when available. Recursive directory
-totals are local only. The file viewer and editor are planned.
+navigate and mark remote entries, inspect metadata and copy paths. File
+changes and transfers are local only. Remote ownership appears as numeric IDs
+when available. Recursive directory totals are local only. Remote file
+viewing and editing are planned for later milestones.
 
 ## Work with files
 

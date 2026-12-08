@@ -71,30 +71,6 @@ the only remaining payload, quarantine uncertainty, avoid deleting user files
 and require validated evidence before cleanup or any new mutation. See the
 [M2 correction checkpoint](docs/acceptance.md#m2-deepseek-correction-round--23-october-2026).
 
-## Pre-M3 Windows Trash confirmation UX
-
-**Deferred by the maintainer — 12 November 2026:** Move this investigation to a
-separate Windows-focused polish phase, planned before M3 implementation. It no
-longer blocks M3-GATE. Preserve the existing Windows Trash behaviour and safety
-guarantees. This deferral does not authorise investigation or implementation.
-
-Investigate removing the extra Windows Shell confirmation after TFM's own
-`F8` -> `T` Trash approval, without changing global Recycle Bin settings or
-requiring mouse interaction. The existing `IFileOperation` uses
-`FOFX_RECYCLEONDELETE` and `FOF_WANTNUKEWARNING`; evaluate per-operation
-`FOF_NOCONFIRMATION`, which auto-answers confirmations more broadly than the
-ordinary Recycle Bin dialog. Do not enable it based on flags alone.
-
-Acceptance: with Windows delete confirmation enabled, use disposable native
-Windows fixtures to prove quiet, recoverable recycling; refusal/cancellation
-and unchanged source identity whenever recycling is unavailable or could become
-permanent deletion; and unchanged safety checks, Shell callback/receipt handling
-and critical-incident reporting. Cover files, directories, links/junctions and
-relevant Recycle Bin/volume failure cases. Never silently permit permanent
-deletion, alter OS-wide settings or substitute keyboard/mouse dialog automation.
-If safe per-operation suppression cannot be proven, retain the Windows dialog
-and document why.
-
 ## Future native interoperability infrastructure
 
 These approved improvements are deferred. They are neither M3 acceptance

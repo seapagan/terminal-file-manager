@@ -316,11 +316,13 @@ verified functionality and path-specific permission. Browsing remains usable
 on SFTP-only servers and with one session slot.
 
 Remote metadata reports available fields, including numeric ownership, link
-targets and canonical paths. M3 verifies remote zoxide availability. M5 owns
-ranked loading and navigation. Remote recursive totals belong to M6 and remain
-required for v1. The SFTP backend provides acknowledged staging and publication
-primitives for M4. The browser remains read-only. The
-[M0 dependency handover](m0-dependency-feasibility.md) records earlier experiments.
+targets and canonical paths. The capability probe verifies remote zoxide
+availability; M5 owns ranked loading and navigation. Remote recursive totals
+belong to M6 and remain required for v1. The SFTP backend provides acknowledged
+staging and publication primitives for M4. The merged M3 browser remains
+read-only; M4 must integrate remote mutations with the shared operation safety
+contract. The [M0 dependency handover](m0-dependency-feasibility.md) records
+earlier experiments.
 
 ## Local operations and future application contracts
 
