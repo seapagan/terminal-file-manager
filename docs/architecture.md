@@ -397,9 +397,9 @@ skipped, failed, partial, cancelled, unknown and critical outcomes separately.
 An all-skipped or empty result does not count as completed work. Retry and
 reconciliation controls share guards with the browser bridge and queue;
 reconciliation requires an unknown entry with retained ownership evidence.
-Unknown outcomes quarantine claims and block retry/exit. Q freezes the navigation
-snapshot before waiting for acknowledgement; a new exit request abandons the
-earlier waiting intent.
+On the merged baseline, unknown outcomes quarantine claims and block retry or
+exit. Q freezes the navigation snapshot before waiting for acknowledgement. A new
+exit request abandons the earlier waiting intent.
 While an exit waits, visible conflict and Jobs controls remain usable; ordinary
 pane actions, retries and reconciliation stay blocked, including under
 diagnostics. Esc cancels a visible conflict, closes Jobs, or abandons a pending
@@ -533,12 +533,24 @@ residual risk. A successful delete callback with no recycled item is a critical
 incident, never Trash success. Native recoverability tests use owned fixtures and
 supported Shell moves; Linux cross-builds do not establish this native proof.
 
-V1 transfers include local/embedded-SFTP paths and explicitly approved, labelled
-client relay. Genuine server-to-server transfer is post-v1. A relay is never
-reported as direct. The default scheduler permits two jobs. Viewer/search/
-comparison must remain bounded and cancellable; incomplete or failed scans never
-prove equality or authorize deletion. Optional capabilities expose unavailable
-reasons without preventing unrelated basic browsing.
+M4 will use the shared operation queue for local and SFTP transfers. Its active
+limit will come from the existing configuration file at startup, default to two,
+and accept integers from one without an arbitrary application maximum. SSH
+channel admission remains independent. Both same-endpoint client streaming and
+cross-endpoint relay require explicit route approval. Genuine server-to-server
+transfer remains post-v1.
+
+The approved M4 exit policy distinguishes active local writers from remote
+requests with unconfirmed outcomes and abandoned stages. Stop local writers,
+bound remote draining and attempt practical reconciliation. If uncertainty
+remains, the manager will explain the known and unknown outcomes and permit
+explicitly confirmed exit with proportionate retained recovery information.
+The existing critical-incident acknowledgement remains in force. This policy
+awaits implementation.
+
+Viewer, search and comparison must remain bounded and cancellable. Incomplete
+or failed scans never prove equality or authorize deletion. Optional
+capabilities expose unavailable reasons without preventing unrelated browsing.
 
 Jobs uses a responsive viewport derived from terminal size, with fixed history,
 safety and action regions. Job selection, action eligibility and Summary/Evidence

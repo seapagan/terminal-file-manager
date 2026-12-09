@@ -52,17 +52,28 @@ offers read-only SSH panes. M4 owns remote mutations and transfers.
 
 ## M3-GATE closed — 12 November 2026
 
-PM3-01 through PM3-07 are accepted and merged. The maintainer has deferred the
-[Windows Trash confirmation UX investigation](../TODO.md#pre-m3-windows-trash-confirmation-ux)
-to a separate Windows-focused polish phase, planned before M3 implementation.
-Its full investigation and acceptance requirements remain in TODO.md; existing
-Windows Trash behaviour and safety guarantees remain unchanged.
+PM3-01 through PM3-07 are accepted and merged. On 12 November 2026 the
+maintainer deferred the local Windows Trash confirmation UX investigation to
+separate Windows-focused polish before M3, preserving the existing safety
+requirements.
+
+[PR #17](https://github.com/seapagan/terminal-file-manager/pull/17), merged as
+`d6bd4eb`, resolved the implementation deferral. Native ConPTY evidence
+covers recycling, cancellation and replaced-object refusal. Manual restoration
+and the permanent-warning Yes/No cases remain separate evidence requirements.
 
 All four M3-GATE criteria are satisfied: merged milestone acceptance, reconciled
 implemented-behaviour documentation, full repository QC and native-platform
 evidence with stated limits, and the scope/binding/limitation handoff. The
 internal file-operation clipboard and snapshot testing remain explicitly deferred.
-Windows polish and M3 implementation each require a separate approved scope.
+At gate closure, Windows polish and M3 implementation each still required
+separate authorisation. Both have since been completed and merged.
+
+### Pre-M3 baseline — 26 November 2026
+
+Windows polish shipped in PRs #15 and #16. PR #17 resolved the local Windows
+Trash confirmation deferral with the native evidence and manual limits above.
+The pre-M3 baseline includes PRs #15–20 through `b2c244a`.
 
 ## PM3-07 accepted and merged — 12 November 2026
 
@@ -1002,12 +1013,12 @@ on 24 October 2026. Local live refresh is complete through PR #4, with Windows
 manual refresh, and PM3-01 through PM3-06 are merged. The PR #11/#12 follow-ups
 and PR #13 navigation closeout are recorded above. PM3-07 OS path copy is complete
 and merged through PR #14 at `7e55683`; its final review dispositions and feature/
-merge evidence appear above. M3-GATE is a separate readiness assessment, not SSH
-implementation authority. M3-GATE is closed following the maintainer's explicit
-Windows Trash investigation deferral recorded above. The Windows-focused polish
-phase is planned before M3 implementation. M3–M8 cover the remaining application
-and final release.
-Genuine direct SSH-to-SSH transfer remains post-v1 work.
+merge evidence appear above. M2 local operations are accepted. M3-GATE closed on
+12 November 2026. Windows polish and the local Trash confirmation work shipped
+before M3. See the [pre-M3 baseline](#pre-m3-baseline--26-november-2026).
+The maintainer accepted and merged M3 SSH/SFTP in
+[PR #21](#m3-accepted-and-merged--8-december-2026). M4–M8 cover the remaining
+application and release work. Genuine direct SSH-to-SSH transfer remains post-v1.
 
 | Checkpoint | Completed proof |
 | --- | --- |
@@ -1024,16 +1035,16 @@ or future release artifacts.
 
 ## M1 implementation and current proof
 
-The browser supports cwd/explicit-path startup, two independent session panes,
-width- and cached-content-based columns, single/dual/sidebar restoration,
-all local sort/grouping modes, hidden/ignore/filter policies, visible-only marks
-and counts, session history,
-metadata popup/sidebar and cancellable on-demand totals. File mutations, SSH,
-viewer/editor and automatic launching are unavailable by design. Preferences
-are lazy/atomic. `-2`, two explicit paths or `two_panes = true` request dual
-startup. Navigation-session restoration is opt-in; `Q` saves both locations/layout
-and quits. Ordinary quit preserves the saved session. Shell cwd handoff remains
-future work.
+At M1 closure, the browser supported cwd/explicit-path startup, two independent
+session panes, width- and cached-content-based columns, single/dual/sidebar
+restoration, all local sort/grouping modes, hidden/ignore/filter policies,
+visible-only marks and counts, session history, metadata popup/sidebar and
+cancellable on-demand totals. File mutations, SSH, viewer/editor and automatic
+launching were outside that checkpoint. Preference persistence was lazy and
+atomic. At that checkpoint, `-2`, two explicit paths or `two_panes = true`
+requested dual startup. Navigation-session restoration was opt-in. `Q` saved
+both locations and the layout and quit. Ordinary quit preserved the saved
+session. Shell cwd handoff was still future work.
 
 ### M1 closure checkpoint, 18 October 2026
 
@@ -1184,10 +1195,11 @@ Codacy cleared the native unsafe-audit findings after approved line-scoped
 dispositions. Its existing Lizard false positive in `tests/operation_controls.rs`
 remains reported; no threshold or project policy changed.
 
-M2 is not accepted yet. This checkpoint covers the native Trash correction;
-it does not establish live UNC/SMB recycling, minimum-OS compatibility or every
-mount topology. Reconciliation tests cover retained sources, committed
-destinations, owned staging and unresolved evidence without repeating removals.
+M2 acceptance was still pending at this checkpoint. It covered the native Trash
+correction. Live UNC/SMB recycling, minimum-OS compatibility and other mount
+topologies remained outside its evidence. Reconciliation tests cover retained
+sources, committed destinations, owned staging and unresolved evidence without
+repeating removals.
 Preserve the three-layer mutation contract in [architecture](architecture.md).
 
 The existing Theme/Role boundary supplies all operation styles. Selectable
@@ -1623,9 +1635,9 @@ do not establish execution on those older systems. No public release exists yet.
 | Milestone | Required behaviour and proof |
 | --- | --- |
 | M1 (merged) | Local panes, raw identity, natural sorting, selection/filters, key protocol and terminal lifecycle; Unix PTY and Windows ConPTY, resize and restored state |
-| M2 (in progress) | Shared operation planner/conflicts, two-job queue, staging/commit/source-removal and restricted Trash; race/fault/cancel/uncertainty/source-preservation tests |
-| M3 | Embedded byte-preserving SFTP; trust/auth/config, opaque handles, short writes/acknowledged close, bounded pooling/teardown and native clients with real isolated server fixtures |
-| M4 | Local/SSH transfer and explicit labelled client relay; validation, honest sent-request uncertainty, safe retry/removal; no genuine direct route |
+| M2 (accepted and merged) | Shared operation planner/conflicts, two-job queue, staging/commit/source-removal and restricted Trash; race/fault/cancel/uncertainty/source-preservation tests |
+| M3 (accepted and merged) | Embedded byte-preserving SFTP; trust/auth/config, opaque handles, short writes/acknowledged close, bounded pooling/teardown and native clients with real isolated server fixtures |
+| M4 (implementation pending) | Local/SSH transfer and explicit labelled client relay; validation, honest sent-request uncertainty, safe retry/removal; no genuine direct route |
 | M5 | Navigation/history/bookmarks, optional zoxide/fzf/clipboard/shell integration; missing capabilities, exact payloads, isolation, no implicit shell configuration changes |
 | M6 | Bounded incremental viewer, recursive filename search and directory comparison; huge files/lines, decoder/range boundaries, cancellation and incomplete/error results |
 | M7 | Full UX/native compatibility, settings/key conflicts, colour/monochrome policy and representative terminals/multiplexers |
