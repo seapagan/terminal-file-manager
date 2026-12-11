@@ -127,8 +127,12 @@ pub(super) fn details(app: &App) -> Vec<Row> {
 fn results(record: &crate::operations::Record, operands: &[crate::fs::Entry]) -> Vec<Row> {
     let mut rows = Vec::new();
     rows.push(Row::plain(format!("Observed bytes: {}", record.bytes())));
-    let root =
-        crate::ui::modal::common_root(record.entries.iter().map(|entry| entry.source.as_path()));
+    let root = crate::ui::modal::common_root(
+        record
+            .entries
+            .iter()
+            .filter_map(|entry| entry.source.as_local()),
+    );
     if let Some(root) = &root {
         rows.push(Row::styled(
             format!("Results from: {}", root.display()),
@@ -137,13 +141,16 @@ fn results(record: &crate::operations::Record, operands: &[crate::fs::Entry]) ->
     }
     let operands: std::collections::HashMap<_, _> = operands
         .iter()
-        .map(|entry| (entry.local_path().as_path(), entry))
+        .filter_map(|entry| Some((entry.native_path()?.as_path(), entry)))
         .collect();
     for entry in &record.entries {
         rows.extend(result(
             entry,
             root.as_deref(),
-            operands.get(entry.source.as_path()).copied(),
+            entry
+                .source
+                .as_local()
+                .and_then(|path| operands.get(path).copied()),
         ));
     }
     rows
@@ -219,20 +226,24 @@ fn result(
         Outcome::PermanentlyDeleted => Role::Warning,
         _ => Role::Value,
     };
-    let source = root
-        .and_then(|root| entry.source.strip_prefix(root).ok())
-        .unwrap_or(&entry.source);
-    let mut heading = result_heading(entry, source, operand);
+    let mut heading = if let Some(source) = entry.source.as_local() {
+        let relative = root
+            .and_then(|root| source.strip_prefix(root).ok())
+            .unwrap_or(source);
+        result_heading(entry, relative, operand)
+    } else {
+        Row::plain(entry.source.to_string())
+    };
     heading.role = role;
     let mut rows = vec![heading, Row::styled(outcome(entry.outcome), role)];
     rows.push(Row::plain(format!(
         "  Source: {}",
-        native_path(&entry.source)
+        evidence_path(&entry.source)
     )));
     if let Some(destination) = &entry.destination {
         rows.push(Row::plain(format!(
             "  Destination: {}",
-            native_path(destination)
+            evidence_path(destination)
         )));
     }
     rows.push(Row::plain(format!("  {}", entry.detail)));
@@ -341,6 +352,11 @@ pub(super) fn stage_name(stage: Stage) -> &'static str {
         Stage::Committed => "Committed",
         Stage::Removing => "Removing source",
     }
+}
+
+fn evidence_path(path: &crate::operations::OperationPath) -> String {
+    path.as_local()
+        .map_or_else(|| path.to_string(), native_path)
 }
 
 fn native_path(path: &std::path::Path) -> String {

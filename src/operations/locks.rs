@@ -6,7 +6,7 @@ use std::{
 };
 
 #[derive(Debug)]
-struct Claim {
+struct NativeClaim {
     path: PathBuf,
     object: Option<(u64, u64)>,
     write: bool,
@@ -14,15 +14,34 @@ struct Claim {
     objects: HashSet<(u64, u64)>,
 }
 
+#[derive(Debug)]
+enum Claim {
+    Native(NativeClaim),
+    Sftp { path: super::SftpPath, write: bool },
+}
+
 mod aliases;
 
-/// One process-wide coordinator for all local mutation kinds, with two active jobs.
-#[derive(Default)]
+/// One process-wide coordinator for operation claims and active worker slots.
 pub struct Coordinator {
+    limit: std::num::NonZeroUsize,
     claims: BTreeMap<u64, (Vec<Claim>, bool)>,
 }
 
+impl Default for Coordinator {
+    fn default() -> Self {
+        Self::with_concurrency(super::DEFAULT_CONCURRENCY)
+    }
+}
+
 impl Coordinator {
+    pub(super) fn with_concurrency(limit: std::num::NonZeroUsize) -> Self {
+        Self {
+            limit,
+            claims: BTreeMap::new(),
+        }
+    }
+
     /// Acquire every claim together, or acquire none. Run on a worker.
     ///
     /// # Errors
@@ -31,7 +50,7 @@ impl Coordinator {
         if self.claims.contains_key(&job) {
             return Err(invalid("Job already holds claims"));
         }
-        if self.active() >= 2 {
+        if self.active() >= self.limit.get() {
             return Ok(false);
         }
         let claims = footprint(plan)?;
@@ -65,7 +84,7 @@ impl Coordinator {
     }
 
     pub(super) fn resume(&mut self, job: u64) -> io::Result<bool> {
-        if self.active() >= 2 {
+        if self.active() >= self.limit.get() {
             return Ok(false);
         }
         let (_, active) = self
@@ -91,7 +110,10 @@ impl Coordinator {
     ) -> io::Result<bool> {
         super::safety::revalidate(root, false).map_err(|error| io::Error::other(error.detail))?;
         super::safety::revalidate(payload, true).map_err(|error| io::Error::other(error.detail))?;
-        let additions = vec![stage_claim(root)?, stage_claim(payload)?];
+        let additions = [
+            Claim::Native(stage_claim(root)?),
+            Claim::Native(stage_claim(payload)?),
+        ];
         if self
             .claims
             .iter()
@@ -110,7 +132,7 @@ impl Coordinator {
     }
 }
 
-fn stage_claim(entry: &crate::fs::Entry) -> io::Result<Claim> {
+fn stage_claim(entry: &crate::fs::Entry) -> io::Result<NativeClaim> {
     let mut claim = source_claim(entry, Operation::Delete, None)?;
     claim
         .object
@@ -120,6 +142,9 @@ fn stage_claim(entry: &crate::fs::Entry) -> io::Result<Claim> {
 }
 
 fn footprint(plan: &Plan) -> io::Result<Vec<Claim>> {
+    if plan.sftp.is_some() {
+        return sftp_footprint(plan);
+    }
     let mut claims = Vec::new();
     #[cfg(target_os = "linux")]
     if plan.operation == Operation::Trash {
@@ -134,10 +159,48 @@ fn footprint(plan: &Plan) -> io::Result<Vec<Claim>> {
     }
     operand_claims(plan, &mut claims)?;
     claims.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(claims.into_iter().map(Claim::Native).collect())
+}
+
+fn sftp_footprint(plan: &Plan) -> io::Result<Vec<Claim>> {
+    let mut claims = Vec::new();
+    if let Some(staging) = staging_claim(plan)? {
+        claims.push(Claim::Native(staging));
+    }
+    for entry in &plan.operands {
+        let (source, target) = plan.operation_paths(entry)?;
+        claims.push(sftp_source_claim(plan, entry, source)?);
+        claims.push(transfer_destination_claim(
+            target.ok_or_else(|| invalid("Missing transfer destination"))?,
+        )?);
+    }
     Ok(claims)
 }
 
-fn operand_claims(plan: &Plan, claims: &mut Vec<Claim>) -> io::Result<()> {
+fn sftp_source_claim(
+    plan: &Plan,
+    entry: &crate::fs::Entry,
+    path: super::OperationPath,
+) -> io::Result<Claim> {
+    match path {
+        super::OperationPath::Local(_) => {
+            source_claim(entry, plan.operation, None).map(Claim::Native)
+        }
+        super::OperationPath::Sftp(path) => Ok(Claim::Sftp {
+            path,
+            write: plan.operation != Operation::Copy,
+        }),
+    }
+}
+
+fn transfer_destination_claim(path: super::OperationPath) -> io::Result<Claim> {
+    match path {
+        super::OperationPath::Local(path) => destination_claim(&path, true).map(Claim::Native),
+        super::OperationPath::Sftp(path) => Ok(Claim::Sftp { path, write: true }),
+    }
+}
+
+fn operand_claims(plan: &Plan, claims: &mut Vec<NativeClaim>) -> io::Result<()> {
     for entry in &plan.operands {
         claims.push(source_claim(entry, plan.operation, plan.preview.as_ref())?);
         if let Some(destination) = plan.target(entry) {
@@ -153,8 +216,8 @@ fn operand_claims(plan: &Plan, claims: &mut Vec<Claim>) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn trash_claim(root: &Path) -> io::Result<Claim> {
-    Ok(Claim {
+fn trash_claim(root: &Path) -> io::Result<NativeClaim> {
+    Ok(NativeClaim {
         path: future_namespace(root)?,
         object: crate::fs::inspect(root)
             .identity
@@ -195,7 +258,7 @@ fn source_claim(
     entry: &crate::fs::Entry,
     operation: Operation,
     preview: Option<&super::Preview>,
-) -> io::Result<Claim> {
+) -> io::Result<NativeClaim> {
     let identity = entry
         .identity
         .as_ref()
@@ -207,7 +270,7 @@ fn source_claim(
         Some(preview) => preview.claim_objects(entry),
         None => aliases::capture(entry),
     };
-    Ok(Claim {
+    Ok(NativeClaim {
         path: namespace(entry.local_path())?,
         object: identity.object,
         write: operation != Operation::Copy,
@@ -216,7 +279,7 @@ fn source_claim(
     })
 }
 
-fn staging_claim(plan: &Plan) -> io::Result<Option<Claim>> {
+fn staging_claim(plan: &Plan) -> io::Result<Option<NativeClaim>> {
     if !matches!(plan.operation, Operation::Copy | Operation::Move) {
         return Ok(None);
     }
@@ -227,7 +290,7 @@ fn staging_claim(plan: &Plan) -> io::Result<Option<Claim>> {
     destination_claim(directory, false).map(Some)
 }
 
-fn destination_claim(path: &Path, recursive: bool) -> io::Result<Claim> {
+fn destination_claim(path: &Path, recursive: bool) -> io::Result<NativeClaim> {
     let entry = match std::fs::symlink_metadata(path) {
         Ok(_) => Some(crate::fs::inspect(path)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -242,7 +305,7 @@ fn destination_claim(path: &Path, recursive: bool) -> io::Result<Claim> {
     // An absent target belongs to its native parent, including through bind/junction aliases.
     let owner = entry.unwrap_or_else(|| crate::fs::inspect(path.parent().unwrap_or(&path)));
     let object = owner.identity.and_then(|id| id.object);
-    Ok(Claim {
+    Ok(NativeClaim {
         path,
         object,
         write: true,
@@ -263,6 +326,23 @@ pub(super) fn namespace(path: &Path) -> io::Result<PathBuf> {
 }
 
 fn conflicts(a: &Claim, b: &Claim) -> bool {
+    match (a, b) {
+        (Claim::Native(a), Claim::Native(b)) => native_conflicts(a, b),
+        (
+            Claim::Sftp {
+                path: a,
+                write: a_write,
+            },
+            Claim::Sftp {
+                path: b,
+                write: b_write,
+            },
+        ) => (*a_write || *b_write) && a.overlaps(b),
+        _ => false,
+    }
+}
+
+fn native_conflicts(a: &NativeClaim, b: &NativeClaim) -> bool {
     if !a.write && !b.write {
         return false;
     }
@@ -283,7 +363,7 @@ fn conflicts(a: &Claim, b: &Claim) -> bool {
     }
 }
 
-fn object_conflicts(a: &Claim, b: &Claim) -> bool {
+fn object_conflicts(a: &NativeClaim, b: &NativeClaim) -> bool {
     a.object
         .into_iter()
         .chain(a.objects.iter().copied())
@@ -316,7 +396,66 @@ mod tests {
         let mut target = destination_claim(&root.path().join("new"), true).unwrap();
         // Bind aliases can preserve native identity without sharing a lexical prefix.
         target.path = PathBuf::from("opaque-native-alias/new");
-        assert!(conflicts(&source, &target));
+        assert!(native_conflicts(&source, &target));
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+    fn sftp_target(plan: &mut Plan, host: &str, key: u8, path: &[u8]) {
+        use crate::ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint};
+        use russh::keys::ssh_key::Fingerprint;
+        let destination = super::super::SftpPath::new(
+            Endpoint::parse(host).unwrap(),
+            FilesystemIdentity {
+                host_key: Fingerprint::Sha256([key; 32]),
+                authentication: Authentication::Password,
+            },
+            path,
+        )
+        .unwrap();
+        plan.destination = None;
+        plan.sftp = Some(super::super::backend::SftpPlan {
+            source: None,
+            destination: Some(destination),
+            route: super::super::SftpRoute::Upload,
+            options: super::super::Options::default(),
+        });
+    }
+
+    #[test]
+    fn sftp_overlap_through_host_alias_and_case_retains_only_acquired_claims() {
+        let root = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = ["holding", "waiting", "independent"]
+            .into_iter()
+            .map(|directory| {
+                let directory = root.path().join(directory);
+                std::fs::create_dir(&directory).unwrap();
+                std::fs::create_dir(directory.join("Item")).unwrap();
+                directory.join("Item")
+            })
+            .collect();
+        let upload = |index: usize| {
+            Plan::paths(
+                Operation::Move,
+                vec![paths[index].clone()],
+                Some(root.path().into()),
+            )
+            .unwrap()
+        };
+        let mut holding = upload(0_usize);
+        let mut waiting = upload(1_usize);
+        let mut independent = upload(2_usize);
+        sftp_target(&mut holding, "one@host", 1, b"/data");
+        sftp_target(&mut waiting, "two@alias", 1, b"/DATA/item/child");
+        sftp_target(&mut independent, "two@other", 2, b"/DATA/item/child");
+
+        let mut coordinator = Coordinator::default();
+        assert!(coordinator.acquire(1, &holding).unwrap());
+        coordinator.quarantine(1);
+        assert!(!coordinator.acquire(2, &waiting).unwrap());
+        assert!(coordinator.acquire(3, &independent).unwrap());
+        let local = Plan::paths(Operation::Delete, vec![paths[1].clone()], None).unwrap();
+        assert!(coordinator.acquire(4, &local).unwrap());
+        coordinator.release(4);
+        coordinator.release(1);
+        assert!(coordinator.acquire(2, &waiting).unwrap());
     }
 }

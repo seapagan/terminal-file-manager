@@ -79,7 +79,11 @@ fn symlink_parent_alias_refusal_preserves_native_spelling_and_data() {
             "Source and destination refer to the same item."
         );
         assert_eq!(
-            record.entries[0].destination.as_ref().unwrap(),
+            record.entries[0]
+                .destination
+                .as_ref()
+                .and_then(|path| path.as_local())
+                .unwrap(),
             &alias.join("source")
         );
         assert_eq!(std::fs::read(&source).unwrap(), b"owned");
@@ -104,7 +108,11 @@ fn same_parent_allows_explicit_names_and_keep_both_outputs() {
                 choice.clone(),
             );
             assert_eq!(record.entries[0].outcome, Outcome::Completed, "{record:?}");
-            let target = record.entries[0].destination.as_ref().unwrap();
+            let target = record.entries[0]
+                .destination
+                .as_ref()
+                .and_then(|path| path.as_local())
+                .unwrap();
             assert_ne!(target, &source);
             assert_eq!(std::fs::read(target).unwrap(), b"incoming");
             assert_eq!(source.exists(), operation == Operation::Copy);

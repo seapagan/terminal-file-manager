@@ -410,7 +410,7 @@ fn critical_banner_outlives_notices_without_covering_the_footer_or_taking_focus(
         entries: vec![EntryResult {
             trash: None,
             recovery: None,
-            source: "/controlled/item".into(),
+            source: std::path::PathBuf::from("/controlled/item").into(),
             destination: None,
             kind: EntryKind::File,
             outcome: Outcome::SafetyIncident,

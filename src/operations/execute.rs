@@ -18,6 +18,9 @@ pub fn execute(
     cancel: &AtomicBool,
     notify: impl FnMut(Event) -> Decision,
 ) -> Record {
+    if plan.sftp.is_some() {
+        return super::queue::unsuccessful(plan, Outcome::Failed, "SFTP transfers are unavailable");
+    }
     let mut refreshed;
     let plan = if plan.retrying {
         refreshed = plan.clone();
@@ -93,8 +96,8 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         let mut result = EntryResult {
             recovery: None,
             trash: None,
-            source: source.local_path().clone(),
-            destination: destination.map(Path::to_owned),
+            source: source.local_path().clone().into(),
+            destination: destination.map(|path| path.to_owned().into()),
             kind: source.kind,
             outcome: Outcome::Completed,
             bytes: 0,
@@ -130,7 +133,7 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
             result.outcome = Outcome::Skipped;
             return Ok(());
         };
-        result.destination = Some(destination.clone());
+        result.destination = Some(destination.clone().into());
         if source.may_recurse() {
             return self.directory(source, &destination, previous.as_ref(), depth, result);
         }

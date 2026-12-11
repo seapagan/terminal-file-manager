@@ -366,6 +366,30 @@ impl App {
 }
 
 impl Pane {
+    pub(crate) fn sftp_operation_location(
+        &self,
+    ) -> std::io::Result<(
+        &crate::ssh::endpoint::Endpoint,
+        &crate::ssh::FilesystemIdentity,
+        &[u8],
+    )> {
+        let ready = self.remote.as_ref().filter(|remote| {
+            remote.link == Link::Online
+                && remote.pending.is_none()
+                && self.error.is_none()
+                && !self.listing
+        });
+        ready
+            .and_then(|remote| {
+                Some((
+                    remote.endpoint.as_ref()?,
+                    remote.identity.as_ref()?,
+                    remote.path.as_bytes(),
+                ))
+            })
+            .ok_or_else(|| std::io::Error::other("Wait for a current authenticated SFTP listing"))
+    }
+
     pub(crate) fn ssh_endpoint(&self) -> Option<&crate::ssh::endpoint::Endpoint> {
         self.remote.as_ref()?.endpoint.as_ref()
     }

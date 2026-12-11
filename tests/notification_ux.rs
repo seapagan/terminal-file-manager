@@ -267,8 +267,8 @@ fn permission_failure_keeps_raw_native_diagnostics_only_in_history_and_jobs() {
         id: 1,
         record: Record {
             entries: vec![EntryResult {
-                source: path.clone(),
-                destination: Some(path),
+                source: path.clone().into(),
+                destination: Some(path.into()),
                 kind: terminal_file_manager::fs::EntryKind::Directory,
                 outcome: Outcome::Failed,
                 bytes: 0,

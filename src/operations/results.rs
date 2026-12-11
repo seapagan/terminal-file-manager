@@ -79,8 +79,8 @@ impl Outcome {
 pub struct EntryResult {
     pub trash: Option<TrashResult>,
     pub recovery: Option<Box<super::Recovery>>,
-    pub source: PathBuf,
-    pub destination: Option<PathBuf>,
+    pub source: super::OperationPath,
+    pub destination: Option<super::OperationPath>,
     pub kind: EntryKind,
     pub outcome: Outcome,
     pub bytes: u64,

@@ -141,7 +141,15 @@ fn failure(job: &Job, name: &str) -> String {
     });
     let name = failed
         .filter(|_| !job.plan.operation.creates_entry())
-        .map_or_else(|| name.to_owned(), |entry| display_name(&entry.source));
+        .map_or_else(
+            || name.to_owned(),
+            |entry| {
+                entry
+                    .source
+                    .as_local()
+                    .map_or_else(|| entry.source.to_string(), display_name)
+            },
+        );
     let directory = failed.is_some_and(|entry| entry.kind == crate::fs::EntryKind::Directory);
     if let Some(message) = overlap_message(job.plan.operation, &name, detail, directory) {
         return message;

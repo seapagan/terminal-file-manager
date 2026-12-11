@@ -21,6 +21,7 @@ pub enum Operation {
 /// Approval-time native operands. Workers never consult the current pane.
 #[derive(Clone, Debug)]
 pub struct Plan {
+    pub(super) sftp: Option<super::backend::SftpPlan>,
     pub operation: Operation,
     pub(crate) originating_pane: Option<usize>,
     pub operands: Vec<Entry>,
@@ -53,6 +54,7 @@ impl Plan {
     pub fn mkdir(destination: PathBuf) -> Self {
         Self {
             operation: Operation::Mkdir,
+            sftp: None,
             originating_pane: None,
             operands: Vec::new(),
             destination: Some(destination),
@@ -128,6 +130,7 @@ impl Plan {
         }
         Ok(Self {
             operation,
+            sftp: None,
             originating_pane: None,
             operands,
             destination,
@@ -139,6 +142,114 @@ impl Plan {
             destination_directory: None,
             retained_directories: Vec::new(),
         })
+    }
+
+    /// Freeze a transfer involving one or two authenticated SFTP panes.
+    ///
+    /// # Errors
+    /// Refuses stale listings, mismatched sessions, invalid names and unapproved routes.
+    pub fn capture_sftp_transfer(
+        app: &crate::app::App,
+        pool: &crate::workers::Pool,
+        source: usize,
+        destination: usize,
+        operation: Operation,
+        route: super::SftpRoute,
+        options: super::Options,
+    ) -> io::Result<super::SftpApproval> {
+        use super::backend::{SftpPlan, capture_location};
+
+        let from = pane_at(app, source)?;
+        let to = pane_at(app, destination)?;
+        let source = capture_location(pool, source, from)?;
+        let destination = capture_location(pool, destination, to)?;
+        let sftp = SftpPlan::capture(source.as_ref(), destination.as_ref(), route, options)?;
+        let plan = Self::capture_transfer_operands(from, to, operation, sftp)?;
+        let leases = source
+            .into_iter()
+            .chain(destination)
+            .map(|location| location.lease)
+            .collect();
+        Ok(super::SftpApproval { plan, leases })
+    }
+
+    fn capture_transfer_operands(
+        from: &Pane,
+        to: &Pane,
+        operation: Operation,
+        sftp: super::backend::SftpPlan,
+    ) -> io::Result<Self> {
+        if !matches!(operation, Operation::Copy | Operation::Move) {
+            return Err(invalid("Expected a copy or move operation"));
+        }
+        let mut plan = if from.is_remote() {
+            sftp.capture_operands(
+                from,
+                operation,
+                (!to.is_remote()).then(|| to.local_path().clone()),
+            )?
+        } else {
+            let mut plan = Self::capture(from, operation, Some(from.local_path().clone()))?;
+            plan.destination = None;
+            plan
+        };
+        if !to.is_remote() {
+            plan.capture_destination(to)?;
+        }
+        plan.sftp = Some(sftp);
+        for entry in &plan.operands {
+            plan.operation_paths(entry)?;
+        }
+        Ok(plan)
+    }
+
+    /// Return the frozen SFTP route and verification options.
+    pub fn approved_sftp_route(&self) -> Option<(super::SftpRoute, super::Options)> {
+        self.sftp.as_ref().map(|sftp| (sftp.route, sftp.options))
+    }
+
+    /// Return exact source and destination paths for a captured operand.
+    ///
+    /// # Errors
+    /// Refuses a filename that cannot be represented by its destination backend.
+    pub fn operation_paths(
+        &self,
+        entry: &Entry,
+    ) -> io::Result<(super::OperationPath, Option<super::OperationPath>)> {
+        let source = match &entry.remote {
+            Some(remote) => {
+                let root = self
+                    .sftp
+                    .as_ref()
+                    .and_then(|plan| plan.source.as_ref())
+                    .ok_or_else(|| invalid("Missing SFTP source namespace"))?;
+                super::OperationPath::Sftp(root.listed_child(remote)?)
+            }
+            None => super::OperationPath::Local(entry.local_path().clone()),
+        };
+        Ok((source, self.operation_target(entry)?))
+    }
+
+    fn operation_target(&self, entry: &Entry) -> io::Result<Option<super::OperationPath>> {
+        use super::OperationPath::{Local, Sftp};
+
+        if let Some(root) = self
+            .sftp
+            .as_ref()
+            .and_then(|plan| plan.destination.as_ref())
+        {
+            return Ok(Some(Sftp(
+                root.child(super::backend::protocol_name(entry)?)?,
+            )));
+        }
+        if let Some(remote) = &entry.remote {
+            return self
+                .destination
+                .as_ref()
+                .map(|parent| super::backend::download_target(parent, remote).map(Local))
+                .transpose();
+        }
+        Ok(self.target(entry).map(Local))
     }
 
     /// Retry incomplete roots from scratch; already committed entries remain excluded.
@@ -168,7 +279,7 @@ impl Plan {
                 .entries
                 .iter()
                 .filter(|entry| entry.outcome.successful())
-                .map(|entry| entry.source.clone()),
+                .filter_map(|entry| entry.source.as_local().map(std::path::Path::to_owned)),
         );
         retry
             .operands
@@ -177,6 +288,9 @@ impl Plan {
     }
 
     pub(super) fn retry_eligibility(&self, record: &super::Record) -> io::Result<()> {
+        if self.sftp.is_some() {
+            return Err(invalid("SFTP transfer retry is unavailable"));
+        }
         if record.unresolved() {
             return Err(invalid("Outcome unknown; reconcile before retry"));
         }
@@ -194,10 +308,11 @@ impl Plan {
             .entries
             .iter()
             .filter(|entry| entry.outcome.successful())
-            .map(|entry| &entry.source)
+            .filter_map(|entry| entry.source.as_local())
             .collect();
         if !self.operands.iter().any(|entry| {
-            !self.completed.contains(entry.local_path()) && !completed.contains(entry.local_path())
+            !self.completed.contains(entry.local_path())
+                && !completed.contains(entry.local_path().as_path())
         }) {
             return Err(invalid("No incomplete operands to retry"));
         }
@@ -288,6 +403,12 @@ impl Plan {
         }
         Ok(())
     }
+}
+
+fn pane_at(app: &crate::app::App, index: usize) -> io::Result<&Pane> {
+    app.panes
+        .get(index)
+        .ok_or_else(|| invalid("Unknown operation pane"))
 }
 
 pub(crate) fn file_name_error(name: &std::ffi::OsStr) -> Option<&'static str> {

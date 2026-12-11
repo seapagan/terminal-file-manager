@@ -127,7 +127,7 @@ fn incident() -> (tempfile::TempDir, Controller) {
         id: 7,
         record: Record {
             entries: vec![EntryResult {
-                source: root.path().join("owned"),
+                source: root.path().join("owned").into(),
                 destination: None,
                 kind: EntryKind::Directory,
                 outcome: Outcome::SafetyIncident,

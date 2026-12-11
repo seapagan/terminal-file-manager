@@ -175,10 +175,11 @@ fn dropping_the_queue_cancels_and_joins_actual_workers() {
 
 fn waiting_conflicts(
     queue: &mut Queue,
-    ids: [u64; 2],
+    ids: impl AsRef<[u64]>,
 ) -> Vec<std::sync::mpsc::SyncSender<Decision>> {
+    let ids = ids.as_ref();
     let mut replies = Vec::new();
-    while replies.len() < 2 {
+    while replies.len() < ids.len() {
         match queue.next(Duration::from_secs(5)).expect("worker event") {
             Update::Conflict { id, reply, .. } => {
                 assert!(ids.contains(&id));
@@ -189,4 +190,41 @@ fn waiting_conflicts(
         }
     }
     replies
+}
+
+#[test]
+fn startup_concurrency_controls_independent_workers_waiting_on_conflicts() {
+    use terminal_file_manager::settings::Settings;
+
+    assert_eq!(Settings::parse("").unwrap().operation_concurrency.get(), 2);
+    assert!(Settings::parse("operation_concurrency = 0").is_err());
+    assert!(Settings::parse("operation_concurrency = 1000").is_ok());
+
+    for limit in [1, 3] {
+        let root = tempfile::tempdir().unwrap();
+        let settings = Settings::parse(&format!("operation_concurrency = {limit}")).unwrap();
+        let mut queue = Queue::with_concurrency(settings.operation_concurrency).unwrap();
+        let ids: Vec<_> = (0..=limit)
+            .map(|i| {
+                queue
+                    .submit(conflict(root.path(), &i.to_string()), Options::default())
+                    .unwrap()
+            })
+            .collect();
+        let replies = waiting_conflicts(&mut queue, &ids[..limit]);
+        queue.cancel(ids[limit]);
+        loop {
+            if let Update::Finished { id, record } = queue
+                .next(Duration::from_secs(5))
+                .expect("queued cancellation")
+            {
+                assert_eq!(id, ids[limit]);
+                assert_eq!(record.entries[0].outcome, Outcome::Cancelled);
+                break;
+            }
+        }
+        for reply in replies {
+            reply.send(Decision::Skip).unwrap();
+        }
+    }
 }

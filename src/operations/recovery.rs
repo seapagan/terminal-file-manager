@@ -145,18 +145,21 @@ impl Recovery {
 /// Reinspect a stopped job under its retained claims; never reissue its mutations.
 /// Missing or changed ownership evidence remains unknown and keeps claims quarantined.
 pub fn reconcile(plan: &Plan, mut record: Record, cancel: &AtomicBool) -> Record {
+    if plan.sftp.is_some() {
+        return record;
+    }
     let mut pending: BTreeSet<_> = record
         .entries
         .iter()
         .filter(|entry| entry.outcome == Outcome::OutcomeUnknown)
-        .map(|entry| entry.source.clone())
+        .filter_map(|entry| entry.source.as_local().map(Path::to_owned))
         .collect();
     for index in 0..record.entries.len() {
         let entry = &record.entries[index];
         if entry.outcome != Outcome::OutcomeUnknown {
             continue;
         }
-        let Some(evidence) = &entry.recovery else {
+        let (Some(evidence), Some(path)) = (&entry.recovery, entry.source.as_local()) else {
             continue;
         };
         if waiting_on_children(evidence, &pending) {
@@ -165,16 +168,16 @@ pub fn reconcile(plan: &Plan, mut record: Record, cancel: &AtomicBool) -> Record
         let result = crate::fs::check_cancelled(cancel)
             .map_err(Into::into)
             .and_then(|()| evidence.inspect(plan.operation));
-        let entry = &mut record.entries[index];
         match result {
             Ok((outcome, detail)) => {
+                pending.remove(path);
+                let entry = &mut record.entries[index];
                 entry.outcome = outcome;
                 annotate(entry, detail);
-                pending.remove(&entry.source);
             }
             Err(error) => {
                 annotate(
-                    entry,
+                    &mut record.entries[index],
                     &format!("Reconciliation remains unknown: {}", error.detail),
                 );
             }

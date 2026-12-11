@@ -19,11 +19,11 @@ impl JobSummary {
             .plan
             .operands
             .iter()
-            .map(|operand| (operand.local_path().as_path(), None))
+            .map(|operand| (operand_key(operand), None))
             .collect();
         if let Some(record) = record {
             for entry in &record.entries {
-                if let Some(outcome) = outcomes.get_mut(entry.source.as_path()) {
+                if let Some(outcome) = outcomes.get_mut(&entry.source.source_key()) {
                     *outcome = Some(entry.outcome);
                 }
             }
@@ -32,7 +32,7 @@ impl JobSummary {
             .plan
             .operands
             .iter()
-            .map(|operand| outcomes[operand.local_path().as_path()])
+            .map(|operand| outcomes[&operand_key(operand)])
             .collect();
         let groups = record.map_or_else(Vec::new, |record| record.failure_groups());
         Self {
@@ -55,6 +55,13 @@ impl JobSummary {
             incident: record.is_some_and(super::Record::incident),
         }
     }
+}
+
+fn operand_key(operand: &crate::fs::Entry) -> (Option<&std::path::Path>, Option<&[u8]>) {
+    (
+        operand.native_path().map(std::path::PathBuf::as_path),
+        operand.remote_path(),
+    )
 }
 
 impl Job {

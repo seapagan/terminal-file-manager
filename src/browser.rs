@@ -70,9 +70,11 @@ fn browse(
     let mut theme = Theme::for_stdout();
     theme.apply_settings(&settings).map_err(|e| e.to_string())?;
     let mut pool = Pool::new(IgnoreContext::default()).map_err(|e| e.to_string())?;
-    let mut jobs = crate::operations::Queue::new().map_err(|error| error.to_string())?;
+    let mut jobs = crate::operations::Queue::with_concurrency(settings.operation_concurrency)
+        .map_err(|error| error.to_string())?;
     requests::initialize(&mut controller, &mut pool, config, sftp);
     let result = run_terminal(&mut controller, &mut pool, &mut jobs, &theme, config);
+    drop(jobs);
     let persisted = pool.finish_ssh_storage().map_err(|error| error.to_string());
     let closed = pool.shutdown_ssh().map_err(|error| error.to_string());
     result.and(persisted).and(closed)?;

@@ -1,7 +1,11 @@
+mod records;
+pub(super) use records::unsuccessful;
+
 use super::{Coordinator, Decision, EntryResult, Event, Options, Outcome, Plan, Record};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     io,
+    num::NonZeroUsize,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -38,6 +42,7 @@ pub enum Update {
 struct Submission {
     id: u64,
     plan: Plan,
+    leases: Vec<Arc<crate::workers::Connection>>,
     options: Options,
     cancel: Arc<AtomicBool>,
     preview: bool,
@@ -56,6 +61,13 @@ impl Submission {
         }
         record
     }
+
+    fn fail(self, outcome: Outcome, detail: &str) -> Update {
+        Update::Finished {
+            id: self.id,
+            record: self.failed(outcome, detail),
+        }
+    }
 }
 
 struct Running {
@@ -73,7 +85,7 @@ enum Message {
     },
 }
 
-/// Bounded local scheduler. Drop cancels and joins actual writers before returning.
+/// Bounded operation scheduler. Drop cancels and joins actual writers before returning.
 pub struct Queue {
     sender: mpsc::SyncSender<Submission>,
     receiver: mpsc::Receiver<Update>,
@@ -81,6 +93,7 @@ pub struct Queue {
     tokens: HashMap<u64, Arc<AtomicBool>>,
     handle: Option<JoinHandle<()>>,
     next_id: u64,
+    admission_limit: usize,
 }
 
 impl Queue {
@@ -89,13 +102,21 @@ impl Queue {
     /// # Errors
     /// Returns a thread/resource allocation error without starting any mutation.
     pub fn new() -> io::Result<Self> {
+        Self::with_concurrency(super::DEFAULT_CONCURRENCY)
+    }
+
+    /// Start the shared queue with a configured active worker limit.
+    ///
+    /// # Errors
+    /// Returns a thread/resource allocation error without starting any mutation.
+    pub fn with_concurrency(limit: NonZeroUsize) -> io::Result<Self> {
         let (sender, submissions) = mpsc::sync_channel(64);
         let (updates, receiver) = mpsc::sync_channel(64);
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let handle = thread::Builder::new()
             .name("tfm-operations".into())
-            .spawn(move || schedule(submissions, updates, stopping))?;
+            .spawn(move || schedule(submissions, updates, stopping, limit))?;
         Ok(Self {
             sender,
             receiver,
@@ -103,6 +124,7 @@ impl Queue {
             tokens: HashMap::new(),
             handle: Some(handle),
             next_id: 1,
+            admission_limit: limit.get().max(64),
         })
     }
 
@@ -111,7 +133,21 @@ impl Queue {
     /// # Errors
     /// A full queue or disconnected coordinator rejects the request visibly.
     pub fn submit(&mut self, plan: Plan, options: Options) -> io::Result<u64> {
-        self.submit_kind(plan, options, false)
+        if plan.sftp.is_some() {
+            return Err(super::plan::invalid(
+                "SFTP submission requires its approved connection leases",
+            ));
+        }
+        self.submit_kind(plan, options, false, Vec::new())
+    }
+
+    /// Queue the approved SFTP plan and keep its original connections alive while it waits.
+    ///
+    /// # Errors
+    /// A full queue or disconnected coordinator rejects the submission.
+    pub fn submit_sftp(&mut self, approval: super::SftpApproval) -> io::Result<u64> {
+        let (_, options) = approval.plan.approved_sftp_route().expect("SFTP approval");
+        self.submit_kind(approval.plan, options, false, approval.leases)
     }
 
     /// Count and validate a recursive deletion scope without submitting mutations.
@@ -119,7 +155,12 @@ impl Queue {
     /// # Errors
     /// Reports a full queue or unavailable coordinator.
     pub fn preview(&mut self, plan: Plan) -> io::Result<u64> {
-        self.submit_kind(plan, Options::default(), true)
+        if plan.sftp.is_some() {
+            return Err(super::plan::invalid(
+                "SFTP mutation previews are unavailable",
+            ));
+        }
+        self.submit_kind(plan, Options::default(), true, Vec::new())
     }
 
     /// Reinspect a stopped unknown job under the same retained claims and identity.
@@ -127,7 +168,13 @@ impl Queue {
     /// # Errors
     /// Refuses active jobs, resolved records, a full queue or an unavailable coordinator.
     pub fn reconcile(&mut self, id: u64, plan: Plan, record: Record) -> io::Result<()> {
-        if self.tokens.contains_key(&id) || !record.reconcilable() || self.tokens.len() >= 64 {
+        if plan.sftp.is_some() {
+            return Err(super::plan::invalid("SFTP reconciliation is unavailable"));
+        }
+        if self.tokens.contains_key(&id)
+            || !record.reconcilable()
+            || self.tokens.len() >= self.admission_limit
+        {
             return Err(io::Error::other(
                 "Only a stopped unknown job can be reconciled",
             ));
@@ -137,6 +184,7 @@ impl Queue {
             .try_send(Submission {
                 id,
                 plan,
+                leases: Vec::new(),
                 options: Options::default(),
                 cancel: cancel.clone(),
                 preview: false,
@@ -147,9 +195,18 @@ impl Queue {
         Ok(())
     }
 
-    fn submit_kind(&mut self, plan: Plan, options: Options, preview: bool) -> io::Result<u64> {
-        if self.tokens.len() >= 64 {
-            return Err(io::Error::other("Operation queue full (64 jobs)"));
+    fn submit_kind(
+        &mut self,
+        plan: Plan,
+        options: Options,
+        preview: bool,
+        leases: Vec<Arc<crate::workers::Connection>>,
+    ) -> io::Result<u64> {
+        if self.tokens.len() >= self.admission_limit {
+            return Err(io::Error::other(format!(
+                "Operation queue full ({} jobs)",
+                self.admission_limit
+            )));
         }
         let id = self.next_id;
         self.next_id = id
@@ -160,6 +217,7 @@ impl Queue {
             .try_send(Submission {
                 id,
                 plan,
+                leases,
                 options,
                 cancel: cancel.clone(),
                 preview,
@@ -215,11 +273,12 @@ fn schedule(
     submissions: mpsc::Receiver<Submission>,
     updates: mpsc::SyncSender<Update>,
     stop: Arc<AtomicBool>,
+    limit: NonZeroUsize,
 ) {
     let (results, events) = mpsc::sync_channel(8);
     let mut pending = VecDeque::new();
     let mut active = BTreeMap::<u64, Running>::new();
-    let mut coordinator = Coordinator::default();
+    let mut coordinator = Coordinator::with_concurrency(limit);
     loop {
         while let Ok(message) = events.try_recv() {
             receive(message, &mut active, &mut coordinator, &updates);
@@ -315,13 +374,10 @@ fn pump(
             job.cancel.store(true, Ordering::Relaxed);
         }
         if job.cancel.load(Ordering::Relaxed) {
-            let _ = updates.send(Update::Finished {
-                id: job.id,
-                record: job.failed(
-                    Outcome::Cancelled,
-                    "Queued job cancelled; no mutations submitted",
-                ),
-            });
+            let _ = updates.send(job.fail(
+                Outcome::Cancelled,
+                "Queued job cancelled; no mutations submitted",
+            ));
             continue;
         }
         let acquired = if job.reconciliation.is_some() {
@@ -333,10 +389,7 @@ fn pump(
             Ok(true) => start(job, active, coordinator, events, updates),
             Ok(false) => pending.push_back(job),
             Err(error) => {
-                let _ = updates.send(Update::Finished {
-                    id: job.id,
-                    record: job.failed(Outcome::Failed, &error.to_string()),
-                });
+                let _ = updates.send(job.fail(Outcome::Failed, &error.to_string()));
             }
         }
     }
@@ -404,6 +457,15 @@ fn run(
     if job.preview {
         return prepare(job);
     }
+    if job.leases.iter().any(|lease| lease.is_closed()) {
+        return Update::Finished {
+            id: job.id,
+            record: job.failed(
+                Outcome::Failed,
+                "Approved SSH connection closed before execution",
+            ),
+        };
+    }
     let record = super::execute(&job.plan, job.options, &job.cancel, |event| match event {
         Event::OwnedStage { root, payload } => claim(job.id, root, payload, events, &job.cancel),
         Event::Conflict { .. } => conflict(job.id, event, events, &job.cancel),
@@ -469,42 +531,6 @@ fn claim(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
-}
-
-pub(super) fn unsuccessful(plan: &Plan, outcome: Outcome, detail: &str) -> Record {
-    let mut record = Record {
-        entries: plan
-            .operands
-            .iter()
-            .map(|source| EntryResult {
-                recovery: None,
-                trash: None,
-                source: source.local_path().clone(),
-                destination: plan.destination.clone(),
-                kind: source.kind,
-                outcome,
-                bytes: 0,
-                checksum_verified: false,
-                created_directory: false,
-                detail: detail.into(),
-            })
-            .collect(),
-    };
-    if record.entries.is_empty() {
-        record.entries.push(EntryResult {
-            recovery: None,
-            trash: None,
-            source: plan.destination.clone().unwrap_or_default(),
-            destination: plan.destination.clone(),
-            kind: crate::fs::EntryKind::Directory,
-            outcome,
-            bytes: 0,
-            checksum_verified: false,
-            created_directory: false,
-            detail: detail.into(),
-        });
-    }
-    record
 }
 
 fn prepare(mut job: Submission) -> Update {

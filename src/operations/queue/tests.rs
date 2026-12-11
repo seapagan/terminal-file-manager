@@ -68,6 +68,7 @@ fn reconciliation_without_evidence_keeps_the_original_quarantined_claims() {
     let mut pending = VecDeque::from([Submission {
         id: 1,
         plan: plan.clone(),
+        leases: Vec::new(),
         options: Options::default(),
         cancel: Arc::new(false.into()),
         preview: false,
@@ -126,6 +127,7 @@ impl Driver {
                 tokens: HashMap::new(),
                 handle: None,
                 next_id: 1,
+                admission_limit: 64,
             },
             submissions,
             updates,

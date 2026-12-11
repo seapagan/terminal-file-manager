@@ -220,6 +220,7 @@ owner = false
 | `mouse` | Enable mouse input. Default `true`. |
 | `fuzzy_timestamps`, `owner_display` | Relative times with `true`, dates by default. Owners use `"names"` or `"numeric"`. |
 | `path_hover`, `inactive_pane_border`, `ssh_pane_border` | Hex colours such as `"#70e080"` for path hover, inactive borders and the active SSH border. The SSH border defaults to bright green. |
+| `operation_concurrency` | Active file operation jobs. Default 2, minimum 1. Changes take effect when you restart tfm. |
 | `toast_placement`, `toast_expiry_seconds` | `"top-left"`, `"top-right"`, `"bottom-left"` or `"bottom-right"` (default). Expiry 1–60 seconds, default 5. |
 | `clipboard.osc52_fallback` | Set `osc52_fallback = true` under `[clipboard]` to allow local terminal clipboard fallback. Default `false`. |
 | `pattern_mode`, `pattern_case_sensitive` | Startup pattern defaults. Use `"wildcard"` (default) or `"regex"`, with case sensitivity on by default. |

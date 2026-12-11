@@ -120,7 +120,7 @@ fn outcome(
         entries: vec![terminal_file_manager::operations::EntryResult {
             recovery: None,
             trash: None,
-            source: source.local_path().clone(),
+            source: source.local_path().clone().into(),
             destination: None,
             kind: source.kind,
             outcome,
