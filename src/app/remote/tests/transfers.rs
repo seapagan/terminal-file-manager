@@ -63,7 +63,7 @@ fn single_pane_transfer_defaults_to_its_source_and_can_select_ssh_or_local() {
         panic!("expected SSH destination");
     };
     assert_eq!(path.as_bytes(), REMOTE_PATH);
-    assert_eq!(request.operation, Operation::Copy);
+    assert_eq!(request.plan.operation, Operation::Copy);
 
     controller.app.active = 1;
     transfer_key(&mut controller, KeyCode::F(6));
@@ -79,16 +79,14 @@ fn single_pane_transfer_defaults_to_its_source_and_can_select_ssh_or_local() {
     );
     let area = Rect::new(0, 0, 167, 28);
     let geometry = ui::geometry(&controller.app, area);
-    assert!(!geometry.operation_enabled(KeyCode::Enter));
+    assert!(geometry.operation_enabled(KeyCode::Enter));
     assert!(geometry.operation_enabled(KeyCode::F(3)));
-    transfer_key(&mut controller, KeyCode::Enter);
-    assert!(controller.app.transfer.request.is_none());
     transfer_key(&mut controller, KeyCode::F(3));
     assert!(ui::geometry(&controller.app, area).operation_enabled(KeyCode::Enter));
     transfer_key(&mut controller, KeyCode::Enter);
     let request = controller.app.transfer.request.take().unwrap();
     assert_eq!(request.destination.as_local(), Some(root.path()));
-    assert_eq!(request.operation, Operation::Move);
+    assert_eq!(request.plan.operation, Operation::Move);
 }
 
 #[test]
@@ -108,7 +106,7 @@ fn visible_dual_panes_use_the_opposite_backend_without_destination_selection() {
     transfer_key(&mut controller, KeyCode::F(6));
     let download = controller.app.transfer.request.take().unwrap();
     assert_eq!((download.source, download.destination_pane), (1, Some(0)));
-    assert_eq!(download.operation, Operation::Move);
+    assert_eq!(download.plan.operation, Operation::Move);
     assert!(controller.app.operations.dialog.is_none());
 }
 
@@ -158,7 +156,7 @@ fn editing_ssh_destination_preserves_endpoint_checksum_and_incoming_name() {
     );
     assert_eq!(request.destination_pane, None);
     assert!(request.options.checksum);
-    assert_eq!(request.incoming_name.unwrap(), "new-name");
+    assert_eq!(request.plan.incoming_name.unwrap(), "new-name");
     assert!(controller.app.transfer.form.is_none());
 }
 
@@ -199,6 +197,7 @@ fn transfer_scope_change_requires_a_second_approval_and_clears_single_item_name(
             .request
             .take()
             .unwrap()
+            .plan
             .incoming_name
             .is_none()
     );
@@ -258,13 +257,16 @@ fn editing_an_ssh_destination_requires_its_original_listing() {
 }
 
 #[test]
-fn two_ssh_panes_require_an_explicit_local_destination_in_single_pane_view() {
+fn different_ssh_endpoints_require_an_explicit_local_destination_in_single_pane_view() {
     use crossterm::event::KeyCode;
 
     let root = tempfile::tempdir().unwrap();
     let mut controller = transfer_controller(root.path());
-    let (endpoint, identity, _) = controller.app.panes[1].sftp_operation_location().unwrap();
-    let (endpoint, identity) = (endpoint.clone(), identity.clone());
+    let (_, identity, _) = controller.app.panes[1].sftp_operation_location().unwrap();
+    let (endpoint, identity) = (
+        crate::ssh::endpoint::Endpoint::parse("user@other").unwrap(),
+        identity.clone(),
+    );
     controller
         .app
         .install_sftp(0, "/other".into(), std::iter::empty(), endpoint, identity);
@@ -275,7 +277,7 @@ fn two_ssh_panes_require_an_explicit_local_destination_in_single_pane_view() {
     assert!(controller.app.operations.dialog.is_none());
     assert_eq!(
         controller.app.operations.last_error.as_deref(),
-        Some("SSH-to-SSH transfers are unavailable")
+        Some("Transfers between different SSH endpoints are unavailable")
     );
 
     controller.app.dual = false;
@@ -285,4 +287,98 @@ fn two_ssh_panes_require_an_explicit_local_destination_in_single_pane_view() {
     let request = controller.app.transfer.request.take().unwrap();
     assert_eq!(request.destination.as_local(), Some(root.path()));
     assert_eq!(request.destination_pane, None);
+}
+
+fn same_endpoint_controller(root: &std::path::Path) -> Controller {
+    let mut controller = transfer_controller(root);
+    let (endpoint, identity, _) = controller.app.panes[1].sftp_operation_location().unwrap();
+    controller.app.install_sftp(
+        0,
+        "/destination".into(),
+        std::iter::empty(),
+        endpoint.clone(),
+        identity.clone(),
+    );
+    controller.app.active = 1;
+    controller.app.dual = true;
+    controller
+}
+
+#[test]
+fn shift_copy_still_requires_explicit_client_stream_approval_when_copy_data_is_unconfirmed() {
+    use crate::operations::SftpRoute;
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut controller = same_endpoint_controller(root.path());
+    transfer_event(
+        &mut controller,
+        Event::Key(KeyEvent::new(KeyCode::F(5), KeyModifiers::SHIFT)),
+    );
+    assert!(controller.app.transfer.request.is_none());
+    transfer_key(&mut controller, KeyCode::Enter);
+    assert!(controller.app.transfer.request.is_none());
+    assert!(controller.app.status.to_string().contains("copy-data"));
+
+    transfer_key(&mut controller, KeyCode::F(4));
+    assert!(controller.app.transfer.request.is_none());
+    transfer_key(&mut controller, KeyCode::F(2));
+    transfer_key(&mut controller, KeyCode::Enter);
+    let request = controller.app.transfer.request.take().unwrap();
+    assert_eq!(request.route, SftpRoute::SameEndpointStream);
+    assert!(request.options.checksum);
+    assert_eq!(request.destination_pane, Some(0));
+    assert_eq!(
+        request.plan.operands[0].remote_path().unwrap(),
+        b"/remote-\xff/raw-\xff"
+    );
+}
+
+#[test]
+fn native_move_refuses_checksum_without_switching_routes() {
+    use crate::operations::SftpRoute;
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut controller = same_endpoint_controller(root.path());
+    transfer_event(
+        &mut controller,
+        Event::Key(KeyEvent::new(KeyCode::F(6), KeyModifiers::SHIFT)),
+    );
+    assert!(controller.app.transfer.request.is_none());
+    transfer_key(&mut controller, KeyCode::F(2));
+    transfer_key(&mut controller, KeyCode::Enter);
+    assert!(controller.app.transfer.request.is_none());
+    assert!(
+        controller
+            .app
+            .status
+            .to_string()
+            .contains("no independent SHA-256")
+    );
+    let form = controller.app.transfer.form.as_ref().unwrap();
+    assert_eq!(form.route(), Some(SftpRoute::SameEndpoint));
+
+    transfer_key(&mut controller, KeyCode::F(2));
+    transfer_key(&mut controller, KeyCode::Enter);
+    let request = controller.app.transfer.request.take().unwrap();
+    assert_eq!(request.route, SftpRoute::SameEndpoint);
+    assert!(!request.options.checksum);
+}
+
+#[test]
+fn advertised_native_copy_accepts_independent_checksum() {
+    use crate::operations::SftpRoute;
+    use crossterm::event::KeyCode;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut controller = same_endpoint_controller(root.path());
+    controller.app.transfer.copy_data = true;
+    transfer_key(&mut controller, KeyCode::F(5));
+    transfer_key(&mut controller, KeyCode::F(2));
+    transfer_key(&mut controller, KeyCode::Enter);
+
+    let request = controller.app.transfer.request.take().unwrap();
+    assert_eq!(request.route, SftpRoute::SameEndpoint);
+    assert!(request.options.checksum);
 }

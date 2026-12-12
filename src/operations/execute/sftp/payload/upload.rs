@@ -71,7 +71,8 @@ async fn stage_upload<T: Transport>(
     result: &mut EntryResult,
 ) -> safety::Result<(T::Stage, SftpRecovery)> {
     if let Some(target) = link_target {
-        return stage_link_upload(worker, transport, source, destination, target, result).await;
+        safety::revalidate(source, true)?;
+        return stage_link_upload(worker, transport, destination, target, result).await;
     }
     let stage = stage_regular_upload(worker, transport, source, destination, result).await?;
     let evidence = claim_verified_upload(worker, destination, stage.path(), result)?;
@@ -93,7 +94,7 @@ fn approve_publication(
     safety::revalidate(source, true)
 }
 
-fn claim_verified_upload(
+pub(super) fn claim_verified_upload(
     worker: &mut impl JobContext,
     destination: &SftpPath,
     stage: &[u8],
@@ -146,15 +147,13 @@ fn link_bytes(path: &Path) -> safety::Result<&[u8]> {
         .ok_or_else(|| unsupported("Native symlink target has no lossless SFTP representation"))
 }
 
-async fn stage_link_upload<T: Transport>(
+pub(super) async fn stage_link_upload<T: Transport>(
     worker: &mut impl JobContext,
     transport: &mut T,
-    source: &Entry,
     destination: &SftpPath,
     target: &SftpString,
     result: &mut EntryResult,
 ) -> safety::Result<(T::Stage, SftpRecovery)> {
-    safety::revalidate(source, true)?;
     let stage_path = transport
         .link_stage_path(destination)
         .map_err(mutation_failure)?;
@@ -204,7 +203,7 @@ async fn stage_regular_upload<T: Transport>(
     Ok(stage)
 }
 
-fn record_stage_failure(
+pub(super) fn record_stage_failure(
     worker: &mut impl JobContext,
     destination: &SftpPath,
     failure: SftpStageFailure,
@@ -215,7 +214,7 @@ fn record_stage_failure(
     let lost_write = matches!(
         &failure.error,
         SftpMutation::OutcomeUnknown {
-            operation: "SFTP write",
+            operation: "SFTP write" | "SFTP copy-data",
             ..
         }
     );
@@ -273,7 +272,11 @@ fn open_upload(source: &Entry) -> safety::Result<File> {
     Ok(file)
 }
 
-fn upload_options(source: &Entry, checksum: bool, result: &mut EntryResult) -> SftpStageOptions {
+pub(super) fn upload_options(
+    source: &Entry,
+    checksum: bool,
+    result: &mut EntryResult,
+) -> SftpStageOptions {
     let times = source
         .accessed
         .and_then(sftp_time)
@@ -294,7 +297,11 @@ fn upload_options(source: &Entry, checksum: bool, result: &mut EntryResult) -> S
     }
 }
 
-fn report_upload_atime(source: &Entry, committed: &FileAttributes, result: &mut EntryResult) {
+pub(super) fn report_upload_atime(
+    source: &Entry,
+    committed: &FileAttributes,
+    result: &mut EntryResult,
+) {
     if source
         .accessed
         .and_then(sftp_time)
@@ -325,7 +332,7 @@ fn publication_evidence(path: OperationPath, bytes: u64) -> SftpRecovery {
     }
 }
 
-async fn publish_upload(
+pub(super) async fn publish_upload(
     worker: &mut impl JobContext,
     transport: &mut impl Transport,
     stage: impl UploadStage,
@@ -430,7 +437,7 @@ fn retain_stage(error: &mut Failure, result: &mut EntryResult, evidence: SftpRec
     result.recovery = Some(Recovery::Sftp(Box::new(evidence)));
 }
 
-async fn discard_upload(
+pub(super) async fn discard_upload(
     stage: impl UploadStage,
     mut evidence: SftpRecovery,
     result: &mut EntryResult,

@@ -1,6 +1,6 @@
 use super::Pane;
-use crate::operations::{Operation, OperationPath, Options, SftpPath};
-use std::{ffi::OsString, io, path::PathBuf};
+use crate::operations::{OperationPath, Options, Plan, SftpPath, SftpRoute};
+use std::{io, path::PathBuf};
 
 #[derive(Clone)]
 pub(crate) struct TransferTarget {
@@ -44,6 +44,8 @@ pub(crate) struct TransferForm {
     pub source: TransferTarget,
     pub destinations: Vec<TransferTarget>,
     pub selected: usize,
+    pub stream: bool,
+    pub copy_data: bool,
 }
 
 impl TransferForm {
@@ -51,23 +53,74 @@ impl TransferForm {
         &self.destinations[self.selected]
     }
 
-    pub fn unavailable(&self) -> Option<&'static str> {
-        (self.source.is_remote() && self.target().is_remote())
-            .then_some("SSH-to-SSH transfers are unavailable")
+    pub fn route(&self) -> Option<SftpRoute> {
+        match (&self.source.path, &self.target().path) {
+            (OperationPath::Local(_), OperationPath::Sftp(_)) => Some(SftpRoute::Upload),
+            (OperationPath::Sftp(_), OperationPath::Local(_)) => Some(SftpRoute::Download),
+            (OperationPath::Sftp(source), OperationPath::Sftp(target))
+                if source.same_endpoint(target) =>
+            {
+                Some(if self.stream {
+                    SftpRoute::SameEndpointStream
+                } else {
+                    SftpRoute::SameEndpoint
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn same_endpoint(&self) -> bool {
+        matches!(
+            self.route(),
+            Some(SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream)
+        )
+    }
+
+    pub fn unavailable(&self, plan: &Plan, options: Options) -> Option<&'static str> {
+        match self.route() {
+            Some(route) => plan.sftp_route_unavailable(route, options, self.copy_data),
+            None if self.source.is_remote() && self.target().is_remote() => {
+                Some("Transfers between different SSH endpoints are unavailable")
+            }
+            None => None,
+        }
+    }
+
+    pub fn request(
+        &self,
+        plan: Plan,
+        destination: OperationPath,
+        options: Options,
+    ) -> TransferRequest {
+        let target = self.target();
+        TransferRequest {
+            source: self.source.pane.expect("transfer source pane"),
+            source_path: self.source.path.clone(),
+            destination_pane: (destination == target.path)
+                .then_some(target.pane)
+                .flatten(),
+            destination,
+            route: self.route().expect("approved SFTP route"),
+            plan,
+            options,
+        }
     }
 }
 
 pub(crate) struct TransferRequest {
     pub source: usize,
+    pub source_path: OperationPath,
     pub destination: OperationPath,
     pub destination_pane: Option<usize>,
-    pub operation: Operation,
+    pub route: SftpRoute,
+    pub plan: Plan,
     pub options: Options,
-    pub incoming_name: Option<OsString>,
 }
 
 #[derive(Default)]
 pub(crate) struct TransferState {
     pub form: Option<TransferForm>,
     pub request: Option<TransferRequest>,
+    pub copy_data: bool,
 }

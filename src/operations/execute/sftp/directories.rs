@@ -171,7 +171,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         &mut self,
         source: &Item,
         committed: &Item,
-        local: &Parents,
+        local: &Option<Parents>,
         result: &mut EntryResult,
     ) -> Result<()> {
         if self.plan.operation != Operation::Move {
@@ -179,7 +179,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
         self.progress(source, &committed.path, Stage::Removing, result.bytes);
         let directory = source.entry.may_recurse();
-        let removal = match local.validate() {
+        let removal = match local.as_ref().map_or(Ok(()), Parents::validate) {
             Ok(()) => {
                 self.remove_source(source, committed, directory, result)
                     .await

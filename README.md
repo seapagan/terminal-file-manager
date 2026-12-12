@@ -109,13 +109,19 @@ config. If you share the file with system OpenSSH, put
 
 File operations use the visible marked entries, or the highlighted entry if
 no marked entries are visible. Hidden or filtered-out marks stay selected but
-are excluded from operations. With two visible panes, copy and move target the other pane if both are local
-or one is local and the other is SSH. A single entry starts at once, and multiple entries
-ask for confirmation. Shift+F5 and Shift+F6 skip that confirmation. In
-one-pane mode, edit the destination in the dialog. Press F3 to select the
-other backend and its connected host. F2 in a transfer dialog
-toggles SHA-256 verification. Matching directories merge. Conflict prompts
-default to **Skip**, including when you use a quick transfer shortcut.
+are excluded from operations. With two visible panes, copy and move target
+the other pane. For local and local ↔ SSH transfers, a single entry starts at
+once and multiple entries ask for confirmation. Shift+F5 and Shift+F6 skip
+that routine confirmation. In one-pane mode, edit the destination in the
+dialog. Press F3 to select the other backend and its connected host. F2 in a
+transfer dialog toggles SHA-256 verification. Matching directories merge.
+Conflict prompts default to **Skip**, including with a quick shortcut.
+
+Within the same authenticated SSH endpoint, use **F5** to copy or **F6** to
+move. TFM uses server-side transfers where supported. If TFM offers to
+stream the data through your client, approve that route before starting.
+Shift cannot skip route approval. Transfers between different SSH endpoints
+are unavailable.
 
 Review the Trash or permanent-deletion preview before confirming. **Enter
 cancels permanent deletion.** If Windows asks whether to delete an item it

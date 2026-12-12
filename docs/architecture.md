@@ -548,13 +548,31 @@ residual risk. A successful delete callback with no recycled item is a critical
 incident, never Trash success. Native recoverability tests use owned fixtures and
 supported Shell moves; Linux cross-builds do not establish this native proof.
 
-The shared operation queue runs local and Local ↔ SSH transfers. Its active
-limit comes from configuration and defaults to two. SSH channel admission
-remains independent. File payloads stream through bounded buffers into an
-exclusive stage. Recursive copies merge directories. Moves recheck each
+The shared operation queue runs local, local ↔ SSH and same-endpoint SSH
+transfers. Its active limit comes from configuration and defaults to two.
+SSH channel admission remains independent. Streamed file payloads pass
+through bounded buffers into an exclusive stage. Recursive copies merge directories. Moves recheck each
 committed destination and its source before removal. Incomplete branches
 retain the source directory. Retry skips committed entries and requires the
 original verified endpoint and authentication identity.
+
+Same-endpoint operations bind the source and destination to one authenticated
+SSH connection. Eligible moves use a validated server-side rename on the same
+filesystem. Regular-file copies use the SFTP `copy-data` extension when the
+server supports the required semantics. The worker copies into an owned
+destination-side stage and uses the existing verification, conflict and
+publication rules. A server-side move still checks source, ancestry and
+destination evidence and records an uncertain rename reply for recovery.
+
+When TFM can offer client streaming, the approval identifies the route before
+the job starts. Shift cannot skip that approval. The plan retains the route,
+destination and verification options. A material route or destination change
+requires a fresh approval. TFM discloses when the route cannot provide
+requested SHA-256 verification and preserves the approved verification
+level. A rejected or uncertain request cannot authorise a route change.
+Client streaming uses the connection's channel admission. The same-endpoint
+route must work within a single SFTP slot.
+M4-5 covers relay between separate authenticated endpoints.
 
 TFM resolves the SFTP SYMLINK operand order before it sends a mutation. A
 recognised value from the `symlink-order@rjk.greenend.org.uk` extension takes

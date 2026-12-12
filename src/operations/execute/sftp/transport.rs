@@ -23,6 +23,23 @@ pub(super) trait TransferTransport: Sized {
         directory: bool,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation>;
+    async fn rename(
+        &self,
+        source: &SftpPath,
+        expected: &FileAttributes,
+        link_target: Option<&SftpString>,
+        destination: &SftpPath,
+        previous: Option<&FileAttributes>,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> std::result::Result<(), SftpMutation>;
+    async fn copy_remote(
+        worker: &mut Worker<'_, Self>,
+        source: &Item,
+        destination: &SftpPath,
+        previous: Option<&FileAttributes>,
+        streamed: bool,
+        result: &mut EntryResult,
+    ) -> Result<payload::upload::Uploaded>;
     async fn upload(
         worker: &mut Worker<'_, Self>,
         source: &Entry,
@@ -79,6 +96,37 @@ impl TransferTransport for Session {
     ) -> std::result::Result<(), SftpMutation> {
         self.remove_sftp_operation(path, expected, directory, cancelled)
             .await
+    }
+
+    async fn rename(
+        &self,
+        source: &SftpPath,
+        expected: &FileAttributes,
+        link_target: Option<&SftpString>,
+        destination: &SftpPath,
+        previous: Option<&FileAttributes>,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> std::result::Result<(), SftpMutation> {
+        self.rename_sftp_operation(
+            source.as_bytes(),
+            expected,
+            link_target.map(SftpString::as_bytes),
+            destination.as_bytes(),
+            previous,
+            cancelled,
+        )
+        .await
+    }
+
+    async fn copy_remote(
+        worker: &mut Worker<'_, Self>,
+        source: &Item,
+        destination: &SftpPath,
+        previous: Option<&FileAttributes>,
+        streamed: bool,
+        result: &mut EntryResult,
+    ) -> Result<payload::upload::Uploaded> {
+        payload::same_endpoint::copy(worker, source, destination, previous, streamed, result).await
     }
 
     async fn upload(

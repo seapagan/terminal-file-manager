@@ -178,7 +178,8 @@ pub(super) fn header(app: &App) -> Vec<Row> {
         if let Some(target) = target {
             rows.push(Row::key_value("Destination", &target.label).single_line());
         }
-        rows.extend(form(dialog, target));
+        let route = app.transfer.form.as_ref().and_then(|form| form.route());
+        rows.extend(form(dialog, target, route));
     }
     rows
 }
@@ -186,6 +187,7 @@ pub(super) fn header(app: &App) -> Vec<Row> {
 fn form(
     dialog: &OperationDialog,
     target: Option<&crate::app::transfer::TransferTarget>,
+    route: Option<crate::operations::SftpRoute>,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     if dialog.plan.operation.creates_entry() {
@@ -195,7 +197,7 @@ fn form(
     rows.extend(rename_notice(dialog));
     rows.push(primary_field(dialog, target));
     if matches!(dialog.plan.operation, Operation::Copy | Operation::Move) {
-        rows.extend(transfer(dialog));
+        rows.extend(transfer(dialog, route));
     }
     if matches!(
         dialog.plan.operation,
@@ -258,7 +260,7 @@ pub(super) fn footer(app: &App) -> Vec<Row> {
         .transfer
         .form
         .as_ref()
-        .and_then(crate::app::transfer::TransferForm::unavailable)
+        .and_then(|form| form.unavailable(&dialog.plan, dialog.options))
         && dialog.error.is_none()
     {
         rows.push(Row::styled(message, Role::Warning));
@@ -356,7 +358,7 @@ fn field_label(operation: Operation) -> &'static str {
     }
 }
 
-fn transfer(dialog: &OperationDialog) -> Vec<Row> {
+fn transfer(dialog: &OperationDialog, route: Option<crate::operations::SftpRoute>) -> Vec<Row> {
     let mut rows = Vec::new();
     if native_destination(dialog) {
         rows.push(Row::styled(
@@ -379,12 +381,43 @@ fn transfer(dialog: &OperationDialog) -> Vec<Row> {
             Role::Label,
         ));
     }
-    rows.push(Row::plain(if dialog.options.checksum {
-        "Verification: SHA-256 + metadata"
-    } else {
-        "Verification: Metadata"
-    }));
+    describe_transfer(&mut rows, dialog, route);
     rows
+}
+
+fn describe_transfer(
+    rows: &mut Vec<Row>,
+    dialog: &OperationDialog,
+    route: Option<crate::operations::SftpRoute>,
+) {
+    use crate::operations::SftpRoute;
+
+    let label = match (route, dialog.plan.operation) {
+        (Some(SftpRoute::SameEndpoint), Operation::Move) => {
+            rows.push(Row::key_value("Route", "Server-side rename"));
+            rows.push(Row::key_value(
+                "Verification",
+                "Source and destination checks. SHA-256 unavailable for rename.",
+            ));
+            return;
+        }
+        (Some(SftpRoute::SameEndpoint), _) => {
+            Some("Server-side copy (copy-data for regular files)")
+        }
+        (Some(SftpRoute::SameEndpointStream), _) => {
+            Some("Client streaming (downloads and uploads file data)")
+        }
+        _ => None,
+    };
+    if let Some(label) = label {
+        rows.push(Row::key_value("Route", label));
+    }
+    let verification = match (dialog.options.checksum, label.is_some()) {
+        (true, true) => "SHA-256 + metadata (independent regular-file rereads)",
+        (true, false) => "SHA-256 + metadata",
+        (false, _) => "Metadata",
+    };
+    rows.push(Row::key_value("Verification", verification));
 }
 
 fn destructive(dialog: &OperationDialog, frame: u8) -> Vec<Row> {

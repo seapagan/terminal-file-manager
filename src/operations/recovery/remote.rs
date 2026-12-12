@@ -17,6 +17,7 @@ pub enum SftpRecoveryPhase {
     StageVerified,
     StageCleanup,
     Publication,
+    NativeRename,
     SourceRemoval,
     DirectoryCreation,
 }

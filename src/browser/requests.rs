@@ -55,6 +55,8 @@ pub(super) fn dispatch_event(
     config: &mut Configuration,
     clipboard: &mut Runtime,
 ) -> io::Result<()> {
+    controller.app.transfer.copy_data =
+        crate::operations::Plan::sftp_copy_advertised(pool, controller.app.active);
     let requests = controller.handle(crossterm::event::read()?, geometry, started.elapsed());
     for request in requests {
         pool.submit(request);

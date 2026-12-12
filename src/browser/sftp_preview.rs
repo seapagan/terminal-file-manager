@@ -42,6 +42,7 @@ fn install(
 
 #[cfg(test)]
 mod tests {
+    mod same_endpoint;
     use super::*;
     use crate::{
         input::{Action, Bindings, Controller},
@@ -151,6 +152,7 @@ mod tests {
         check_browser_upload(&app, &pool);
         check_browser_download(&app, &pool);
         pool.install_connection(0, owner.clone());
+        same_endpoint::check_browser_same_endpoint_snapshot(&owner, &pool);
         let plan = approve_transfer(&app, &pool).unwrap();
         let cancelled = approve_transfer(&app, &pool).unwrap();
         assert!(plan.plan().approved_sftp_route().unwrap().1.checksum);
@@ -391,7 +393,7 @@ mod tests {
             1,
             0,
             Operation::Move,
-            SftpRoute::SameEndpoint,
+            SftpRoute::SameEndpointStream,
             Options { checksum: true },
         )
     }

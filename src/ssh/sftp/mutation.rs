@@ -1,6 +1,9 @@
 //! Guarded namespace requests for transfer operations.
 use super::*;
 
+#[path = "mutation/rename.rs"]
+mod rename;
+
 impl Session {
     /// Create a new directory at an exact path under verified parents.
     pub(crate) async fn mkdir_sftp_operation(

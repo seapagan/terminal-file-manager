@@ -1,5 +1,5 @@
 use super::*;
-use crate::operations;
+use crate::operations::{self, OperationPath, Options, SftpRoute};
 
 impl Plan {
     pub(crate) fn capture_transfer_source(pane: &Pane, operation: Operation) -> io::Result<Self> {
@@ -39,93 +39,143 @@ impl Plan {
         route: operations::SftpRoute,
         options: operations::Options,
     ) -> io::Result<operations::SftpApproval> {
-        use operations::backend::{SftpPlan, capture_location};
+        use crate::app::transfer::{TransferRequest, TransferTarget};
 
         let from = pane_at(app, source)?;
         let to = pane_at(app, destination)?;
-        let source = capture_location(pool, source, from)?;
-        let destination = capture_location(pool, destination, to)?;
-        let sftp = SftpPlan::capture(source.as_ref(), destination.as_ref(), route, options)?;
-        let plan = Self::capture_transfer_operands(from, to, operation, sftp)?;
-        let leases = source
-            .into_iter()
-            .chain(destination)
-            .map(|location| location.lease)
-            .collect();
-        approve_sftp(plan, leases, pool)
+        let request = TransferRequest {
+            source,
+            source_path: TransferTarget::from_pane(from, source)?.path,
+            destination: TransferTarget::from_pane(to, destination)?.path,
+            destination_pane: Some(destination),
+            route,
+            plan: Self::capture_transfer_source(from, operation)?,
+            options,
+        };
+        Self::approve_sftp_request(request, app, pool)
     }
 
-    pub(crate) fn approve_sftp_target(
+    pub(crate) fn approve_sftp_request(
+        mut request: crate::app::transfer::TransferRequest,
         app: &crate::app::App,
         pool: &crate::workers::Pool,
-        source: usize,
-        destination: operations::OperationPath,
-        operation: Operation,
-        options: operations::Options,
-        incoming_name: Option<std::ffi::OsString>,
     ) -> io::Result<operations::SftpApproval> {
-        use operations::{
-            OperationPath, SftpRoute,
-            backend::{SftpLocation, SftpPlan, capture_location},
-        };
+        use crate::app::transfer::TransferTarget;
+        use operations::backend::{SftpPlan, capture_location};
 
-        let from = pane_at(app, source)?;
-        let mut plan = Self::capture_transfer_source(from, operation)?;
-        let remote_source = capture_location(pool, source, from)?;
-        let (route, lease) = match (remote_source, destination) {
-            (Some(source), OperationPath::Local(target)) => {
-                plan.destination = Some(target);
-                (
-                    SftpPlan::capture(Some(&source), None, SftpRoute::Download, options)?,
-                    source.lease,
-                )
-            }
-            (None, OperationPath::Sftp(path)) => {
-                let lease = approved_lease(&path, pool)?;
-                let target = SftpLocation {
-                    path,
-                    lease: lease.clone(),
-                };
-                plan.destination = None;
-                (
-                    SftpPlan::capture(None, Some(&target), SftpRoute::Upload, options)?,
-                    lease,
-                )
-            }
-            _ => return Err(invalid("Select one local and one SSH endpoint")),
-        };
-        plan.sftp = Some(route);
-        plan.incoming_name = incoming_name;
-        plan.validate_incoming_name()
+        let from = pane_at(app, request.source)?;
+        if TransferTarget::from_pane(from, request.source)?.path != request.source_path {
+            return Err(invalid("Source directory changed. Reopen the transfer."));
+        }
+        let source = capture_location(pool, request.source, from)?;
+        let destination = request.capture_destination(app, pool, source.as_ref())?;
+        request.plan.sftp = Some(SftpPlan::capture(
+            source.as_ref(),
+            destination.as_ref(),
+            request.route,
+            request.options,
+        )?);
+        request.plan.validate_sftp_route(
+            request.route,
+            request.options,
+            Self::sftp_copy_advertised(pool, request.source),
+        )?;
+        request
+            .plan
+            .validate_incoming_name()
             .map_err(|error| invalid(&error.detail))?;
-        approve_sftp(plan, vec![lease], pool)
+        let lease = source.or(destination).expect("SFTP route lease").lease;
+        approve_sftp(request.plan, vec![lease], pool)
     }
 
-    fn capture_transfer_operands(
-        from: &Pane,
-        to: &Pane,
-        operation: Operation,
-        sftp: operations::backend::SftpPlan,
-    ) -> io::Result<Self> {
-        if !matches!(operation, Operation::Copy | Operation::Move) {
-            return Err(invalid("Expected a copy or move operation"));
+    pub(crate) fn sftp_copy_advertised(pool: &crate::workers::Pool, source: usize) -> bool {
+        matches!(
+            pool.ssh_capabilities(source).sftp,
+            crate::ssh::capabilities::Check::Complete(protocol) if protocol.copy
+        )
+    }
+
+    pub(crate) fn sftp_route_unavailable(
+        &self,
+        route: SftpRoute,
+        options: Options,
+        copy_data: bool,
+    ) -> Option<&'static str> {
+        use crate::fs::EntryKind;
+
+        match (route, self.operation) {
+            (SftpRoute::SameEndpoint, Operation::Move) if options.checksum => Some(
+                "Server-side rename has no independent SHA-256. Disable SHA-256 or select client streaming.",
+            ),
+            (SftpRoute::SameEndpoint, Operation::Copy)
+                if !copy_data
+                    && self.operands.iter().any(|entry| {
+                        matches!(entry.kind, EntryKind::File | EntryKind::Directory)
+                    }) =>
+            {
+                Some("Server-side copy-data is unconfirmed. Select client streaming to continue.")
+            }
+            (SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream, _)
+                if options.checksum
+                    && self
+                        .operands
+                        .iter()
+                        .any(|entry| entry.kind == EntryKind::Link) =>
+            {
+                Some(
+                    "SHA-256 is unavailable for symbolic links. Disable SHA-256 or change the selection.",
+                )
+            }
+            _ => None,
         }
-        let mut plan = if from.is_remote() {
-            operations::backend::capture_sftp_operands(
-                from,
-                operation,
-                (!to.is_remote()).then(|| to.local_path().clone()),
-            )?
-        } else {
-            let mut plan = Self::capture(from, operation, Some(from.local_path().clone()))?;
-            plan.destination = None;
-            plan
-        };
-        if !to.is_remote() {
-            plan.capture_destination(to)?;
+    }
+
+    fn validate_sftp_route(
+        &self,
+        route: SftpRoute,
+        options: Options,
+        copy_data: bool,
+    ) -> io::Result<()> {
+        if let Some(message) = self.sftp_route_unavailable(route, options, copy_data) {
+            return Err(invalid(message));
         }
-        plan.sftp = Some(sftp);
-        Ok(plan)
+        if matches!(
+            route,
+            SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream
+        ) {
+            self.validate_same_endpoint_targets()?;
+        }
+        Ok(())
+    }
+
+    fn validate_same_endpoint_targets(&self) -> io::Result<()> {
+        let approved = self.sftp.as_ref().expect("approved SFTP route");
+        let root = approved
+            .destination
+            .as_ref()
+            .expect("approved SSH destination");
+        let sources = self
+            .operands
+            .iter()
+            .map(|entry| self.operation_source(entry))
+            .collect::<io::Result<Vec<_>>>()?;
+        let names: HashSet<_> = sources.iter().map(|source| source.source_key().1).collect();
+        for (entry, source) in self.operands.iter().zip(&sources) {
+            let (OperationPath::Sftp(source), Some(OperationPath::Sftp(target))) =
+                (source, self.operation_target(entry)?)
+            else {
+                return Err(invalid("Same-endpoint transfer requires exact SSH paths"));
+            };
+            if names.contains(&Some(target.as_bytes()))
+                || (entry.may_recurse()
+                    && ((source.as_bytes().len() <= root.as_bytes().len()
+                        && source.overlaps(root))
+                        || source.overlaps(&target)))
+            {
+                return Err(invalid("Destination overlaps a selected SSH source"));
+            }
+        }
+        Ok(())
     }
 
     /// Return the frozen SFTP route and verification options.
@@ -215,7 +265,7 @@ impl Plan {
             operations::SftpRoute::Download => route.source.as_ref(),
             _ => None,
         }
-        .ok_or_else(|| invalid("Retry requires an approved Local ↔ SSH route"))?;
+        .ok_or_else(|| invalid("Retry requires an approved SFTP route"))?;
         let lease = approved_lease(endpoint, pool)?;
         approve_sftp(self, vec![lease], pool)
     }
@@ -245,6 +295,56 @@ impl Plan {
             operations::OperationPath::Local(path) => self.completed.contains(path),
             operations::OperationPath::Sftp(path) => self.completed_sftp.contains(path.as_bytes()),
         }
+    }
+}
+
+impl crate::app::transfer::TransferRequest {
+    fn capture_destination(
+        &mut self,
+        app: &crate::app::App,
+        pool: &crate::workers::Pool,
+        source: Option<&operations::backend::SftpLocation>,
+    ) -> io::Result<Option<operations::backend::SftpLocation>> {
+        use operations::backend::SftpLocation;
+
+        self.plan.destination = self.destination.as_local().map(PathBuf::from);
+        if let Some(index) = self.destination_pane {
+            return self.capture_destination_pane(app, pool, index);
+        }
+        let OperationPath::Sftp(path) = &self.destination else {
+            return Ok(None);
+        };
+        let lease = match source {
+            Some(source) if path.matches_connection(&source.lease) => source.lease.clone(),
+            Some(_) => {
+                return Err(invalid(
+                    "Transfers between different SSH endpoints are unavailable",
+                ));
+            }
+            None => approved_lease(path, pool)?,
+        };
+        Ok(Some(SftpLocation {
+            path: path.clone(),
+            lease,
+        }))
+    }
+
+    fn capture_destination_pane(
+        &mut self,
+        app: &crate::app::App,
+        pool: &crate::workers::Pool,
+        index: usize,
+    ) -> io::Result<Option<operations::backend::SftpLocation>> {
+        use crate::app::transfer::TransferTarget;
+
+        let pane = pane_at(app, index)?;
+        if TransferTarget::from_pane(pane, index)?.path != self.destination {
+            return Err(invalid("Destination changed. Reopen the transfer."));
+        }
+        if !pane.is_remote() {
+            self.plan.capture_destination(pane)?;
+        }
+        operations::backend::capture_location(pool, index, pane)
     }
 }
 
@@ -281,6 +381,7 @@ fn pane_at(app: &crate::app::App, index: usize) -> io::Result<&Pane> {
 
 #[cfg(test)]
 mod tests {
+    mod same_endpoint;
     use super::*;
     use crate::fs::EntryKind;
     use operations::{EntryResult, OperationPath, Outcome, Record, SftpPath, SftpRoute};

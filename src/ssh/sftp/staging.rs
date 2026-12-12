@@ -1,4 +1,5 @@
 //! Exclusive SFTP staging and acknowledgement tracking.
+mod copy;
 mod guards;
 mod link;
 #[path = "mutation.rs"]
@@ -6,6 +7,7 @@ mod mutation;
 mod publication;
 pub use publication::{SftpPublication, SftpPublicationFailure};
 mod receipt;
+mod writer;
 use super::{
     CONNECT_TIMEOUT, DISCONNECT_TIMEOUT, Session, Work, interrupted, sftp_error, timed_out, timeout,
 };
@@ -24,6 +26,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt},
     sync::oneshot,
 };
+use writer::{seal_writer, write_owned_stage};
 
 const CHUNK: usize = 16 * 1024;
 // Packet length and type, request ID, handle and data lengths, and file offset.
@@ -309,7 +312,7 @@ struct StageWrite {
 }
 
 struct Seal {
-    digest: Option<Sha256>,
+    digest: Option<sha2::digest::Output<Sha256>>,
     verification: SftpVerification,
     attributes: Option<FileAttributes>,
 }
@@ -321,95 +324,11 @@ async fn stage(
     write: StageWrite,
     pending: &mut Pending<'_>,
 ) -> Result<Seal, SftpMutation> {
-    pending.check_stopping()?;
-    pending.progress.state = SftpWriterState::CreateUnconfirmed;
-    let opened = pending
-        .request(
-            "SFTP exclusive open",
-            sftp.open(
-                path.clone(),
-                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
-                FileAttributes {
-                    permissions: Some(0o600),
-                    ..Default::default()
-                },
-            ),
-        )
-        .await;
-    if matches!(&opened, Err(SftpMutation::Failed(_))) {
-        pending.progress.state = SftpWriterState::Absent;
-    }
-    let handle = opened?.handle;
-    pending.progress.state = SftpWriterState::Open;
-    let result = finish_writer(sftp, &handle, source, write, pending).await;
-    match result {
-        Ok(verified) => {
-            pending.close(sftp, handle).await?;
-            Ok(verified)
-        }
-        Err(error) => {
-            pending.stage_to_close = Some(handle);
-            Err(error)
-        }
-    }
-}
-
-async fn finish_writer(
-    sftp: &RawSftpSession,
-    handle: &SftpHandle,
-    source: &mut (impl AsyncRead + Unpin),
-    write: StageWrite,
-    pending: &mut Pending<'_>,
-) -> Result<Seal, SftpMutation> {
-    let digest = write_stage(sftp, handle, source, write, pending).await?;
-    let metadata_supported = apply_attributes(sftp, handle, write.options, pending).await?;
-    if write.sync {
-        pending.request("SFTP fsync", sftp.fsync(handle)).await?;
-    }
-    let attributes = if write.verify_handle {
-        Some(
-            pending
-                .request("SFTP stage FSTAT", sftp.fstat(handle))
-                .await?
-                .attrs,
-        )
-    } else {
-        None
-    };
-    Ok(Seal {
-        digest,
-        attributes,
-        verification: SftpVerification {
-            checksum_verified: false,
-            metadata_supported,
-            file_synced: write.sync,
-        },
+    write_owned_stage(sftp, path, pending, async |handle, pending| {
+        let digest = write_stage(sftp, handle, source, write, pending).await?;
+        seal_writer(sftp, handle, write, digest.map(Digest::finalize), pending).await
     })
-}
-
-async fn apply_attributes(
-    sftp: &RawSftpSession,
-    handle: &SftpHandle,
-    options: SftpStageOptions,
-    pending: &mut Pending<'_>,
-) -> Result<bool, SftpMutation> {
-    if options.mode.is_none() && options.times.is_none() {
-        return Ok(true);
-    }
-    let attrs = FileAttributes {
-        permissions: options.mode.map(|mode| mode & 0o777),
-        atime: options.times.map(|(access, _)| access),
-        mtime: options.times.map(|(_, modified)| modified),
-        ..Default::default()
-    };
-    match pending
-        .request("SFTP stage metadata", sftp.fsetstat(handle, attrs))
-        .await
-    {
-        Ok(_) => Ok(true),
-        Err(SftpMutation::Failed(error)) if error.kind() == io::ErrorKind::Unsupported => Ok(false),
-        Err(error) => Err(error),
-    }
+    .await
 }
 
 async fn write_stage(
@@ -487,7 +406,7 @@ async fn verify_stage(
         let actual = super::primitives::stage_digest(sftp, path, write.size, write.limits)
             .await
             .map_err(SftpMutation::Failed)?;
-        if expected.finalize() != actual {
+        if expected != actual {
             return Err(invalid("SFTP stage checksum did not match the source"));
         }
         verification.checksum_verified = true;

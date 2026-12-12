@@ -15,6 +15,17 @@ pub(super) struct Remote {
     pub(super) collide_once: Cell<bool>,
     pub(super) lose_remove_reply: Cell<bool>,
     pub(super) cancel_at_remove: Option<Arc<AtomicBool>>,
+    pub(super) renames: RefCell<Vec<(Vec<u8>, Vec<u8>)>>,
+    pub(super) rename_fault: Cell<Option<RenameFault>>,
+    pub(super) copy_routes: RefCell<Vec<bool>>,
+    pub(super) copy_unsupported: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RenameFault {
+    CrossDevice,
+    LostReply,
+    SameObject,
 }
 
 impl Remote {
@@ -120,6 +131,75 @@ impl TransferTransport for Remote {
         Ok(())
     }
 
+    async fn rename(
+        &self,
+        source: &SftpPath,
+        expected: &FileAttributes,
+        link: Option<&SftpString>,
+        destination: &SftpPath,
+        previous: Option<&FileAttributes>,
+        _: Option<oneshot::Receiver<()>>,
+    ) -> std::result::Result<(), SftpMutation> {
+        let (source, destination) = (source.as_bytes(), destination.as_bytes());
+        self.renames
+            .borrow_mut()
+            .push((source.into(), destination.into()));
+        assert!(same_remote(
+            expected,
+            &self.stat(source).await.unwrap(),
+            true
+        ));
+        assert_eq!(self.links.borrow().get(source), link);
+        assert_eq!(self.contains(destination), previous.is_some());
+        let fault = self.rename_fault.take();
+        match fault {
+            Some(RenameFault::CrossDevice) => {
+                return Err(SftpMutation::Failed(io::ErrorKind::CrossesDevices.into()));
+            }
+            Some(RenameFault::SameObject) => return Ok(()),
+            _ => {}
+        }
+        rename_tree(&mut self.entries.borrow_mut(), source, destination);
+        rename_tree(&mut self.links.borrow_mut(), source, destination);
+        if matches!(fault, Some(RenameFault::LostReply)) {
+            return Err(SftpMutation::OutcomeUnknown {
+                operation: "SFTP rename",
+                error: io::ErrorKind::ConnectionReset.into(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn copy_remote(
+        worker: &mut Worker<'_, Self>,
+        source: &Item,
+        destination: &SftpPath,
+        previous: Option<&FileAttributes>,
+        streamed: bool,
+        result: &mut EntryResult,
+    ) -> Result<payload::upload::Uploaded> {
+        let remote = worker.session;
+        remote.copy_routes.borrow_mut().push(streamed);
+        if !streamed && remote.copy_unsupported.get() {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "copy-data unavailable").into());
+        }
+        assert_eq!(remote.contains(destination.as_bytes()), previous.is_some());
+        let attributes = source.attributes.clone().unwrap();
+        remote.put(destination.as_bytes(), attributes.clone());
+        if let Some(target) = &source.link_target {
+            remote
+                .links
+                .borrow_mut()
+                .insert(destination.as_bytes().into(), target.clone());
+        } else {
+            result.bytes = attributes.size.unwrap();
+        }
+        Ok(payload::upload::Uploaded {
+            attributes,
+            link_target: source.link_target.clone(),
+        })
+    }
+
     async fn upload(
         worker: &mut Worker<'_, Self>,
         source: &Entry,
@@ -180,6 +260,21 @@ impl TransferTransport for Remote {
     }
 }
 
+fn rename_tree<T>(entries: &mut BTreeMap<Vec<u8>, T>, source: &[u8], destination: &[u8]) {
+    let mut moved = Vec::new();
+    let prefix = [source, b"/"].concat();
+    let names: Vec<_> = entries
+        .keys()
+        .filter(|name| *name == source || name.starts_with(&prefix))
+        .cloned()
+        .collect();
+    for name in names {
+        let target = [destination, &name[source.len()..]].concat();
+        moved.push((target, entries.remove(&name).unwrap()));
+    }
+    entries.extend(moved);
+}
+
 pub(super) fn attributes(permissions: u32, size: u64) -> FileAttributes {
     FileAttributes {
         permissions: Some(permissions),
@@ -215,6 +310,21 @@ pub(super) fn download(remote: &Remote, local: &Path, names: &[&[u8]]) -> Plan {
         let attrs = remote.entries.borrow()[path.as_bytes()].clone();
         plan.operands.push(Item::remote(&path, attrs).entry);
     }
+    plan
+}
+
+pub(super) fn same_endpoint(
+    remote: &Remote,
+    names: &[&[u8]],
+    operation: Operation,
+    route: SftpRoute,
+) -> Plan {
+    let mut plan = download(remote, Path::new("unused"), names);
+    let sftp = plan.sftp.as_mut().unwrap();
+    sftp.route = route;
+    sftp.destination = Some(remote_path(b"/target"));
+    plan.destination = None;
+    plan.operation = operation;
     plan
 }
 

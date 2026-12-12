@@ -17,6 +17,15 @@ pub(in crate::operations::execute::sftp) trait Transport {
         target: &[u8],
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure>;
+    async fn stage_remote(
+        &mut self,
+        source: &SftpPath,
+        expected: &FileAttributes,
+        destination: &SftpPath,
+        options: SftpStageOptions,
+        streamed: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Self::Stage, SftpStageFailure>;
     async fn read(
         &mut self,
         path: &SftpPath,
@@ -116,6 +125,29 @@ impl<'session> Transport for &'session Session {
         let session = *self;
         cancellable(cancel, |cancelled| {
             session.stage_sftp_link(destination.as_bytes(), stage, target, cancelled)
+        })
+        .await
+    }
+
+    async fn stage_remote(
+        &mut self,
+        source: &SftpPath,
+        expected: &FileAttributes,
+        destination: &SftpPath,
+        options: SftpStageOptions,
+        streamed: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Self::Stage, SftpStageFailure> {
+        let session = *self;
+        cancellable(cancel, |cancelled| {
+            session.stage_sftp_copy(
+                source.as_bytes(),
+                expected,
+                destination.as_bytes(),
+                options,
+                streamed,
+                cancelled,
+            )
         })
         .await
     }

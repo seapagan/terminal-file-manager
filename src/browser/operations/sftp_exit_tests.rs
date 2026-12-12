@@ -148,11 +148,14 @@ fn changed_transfer_destination_is_rejected_before_queueing() {
     let (root, mut controller, mut queue, _) = fixture();
     controller.app.transfer.request = Some(TransferRequest {
         source: 1,
+        source_path: crate::app::transfer::TransferTarget::from_pane(&controller.app.panes[1], 1)
+            .unwrap()
+            .path,
         destination: root.path().join("old-destination").into(),
         destination_pane: Some(0),
-        operation: Operation::Move,
+        route: crate::operations::SftpRoute::Download,
+        plan: Plan::mkdir(root.path().into()),
         options: Options { checksum: true },
-        incoming_name: None,
     });
 
     let pool = Pool::new(Default::default()).unwrap();

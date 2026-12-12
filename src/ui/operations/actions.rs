@@ -129,6 +129,14 @@ fn operation(app: &App, dialog: &crate::operations::OperationDialog, narrow: boo
             {
                 buttons.push(("F3 Destination", KeyCode::F(3)));
             }
+            if app
+                .transfer
+                .form
+                .as_ref()
+                .is_some_and(|form| form.same_endpoint())
+            {
+                buttons.push(("F4 Route", KeyCode::F(4)));
+            }
             buttons
         }
     }
@@ -227,7 +235,7 @@ pub(super) fn enabled(app: &App, key: KeyCode) -> bool {
             .transfer
             .form
             .as_ref()
-            .and_then(crate::app::transfer::TransferForm::unavailable)
+            .and_then(|form| form.unavailable(&dialog.plan, dialog.options))
             .is_some()
     {
         return false;

@@ -133,6 +133,10 @@ impl SftpPath {
         })
     }
 
+    pub(crate) fn same_endpoint(&self, other: &Self) -> bool {
+        self.namespace == other.namespace
+    }
+
     pub(super) fn child(&self, name: &[u8]) -> io::Result<Self> {
         if !valid_component(name) || name.contains(&b'/') {
             return Err(invalid("Invalid SFTP operation filename"));
@@ -243,10 +247,7 @@ impl SftpPlan {
         let approved = match (source, destination, route) {
             (Some(_), None, SftpRoute::Download) | (None, Some(_), SftpRoute::Upload) => true,
             (Some(a), Some(b), SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream) => {
-                Arc::ptr_eq(&a.lease, &b.lease)
-            }
-            (Some(a), Some(b), SftpRoute::Relay) => {
-                a.path.namespace.endpoint != b.path.namespace.endpoint
+                a.path.same_endpoint(&b.path) && Arc::ptr_eq(&a.lease, &b.lease)
             }
             _ => false,
         };

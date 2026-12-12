@@ -29,6 +29,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 const CHUNK: usize = 64 * 1024;
 
 pub(super) mod download;
+pub(super) mod same_endpoint;
 pub(super) mod transport;
 pub(super) mod upload;
 use transport::{JobContext, Transport, UploadStage};

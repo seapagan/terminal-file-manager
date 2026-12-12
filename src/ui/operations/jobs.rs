@@ -222,7 +222,9 @@ pub(super) fn route_name(route: crate::operations::SftpRoute) -> &'static str {
     match route {
         SftpRoute::Upload => "local → SSH",
         SftpRoute::Download => "SSH → local",
-        SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream | SftpRoute::Relay => "SSH → SSH",
+        SftpRoute::SameEndpoint => "SSH → SSH (server-side)",
+        SftpRoute::SameEndpointStream => "SSH → SSH (client streaming)",
+        SftpRoute::Relay => "SSH → SSH",
     }
 }
 

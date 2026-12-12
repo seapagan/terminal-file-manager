@@ -2,6 +2,40 @@ use super::*;
 use std::{cmp::Ordering as Age, time::SystemTime};
 
 impl<T: TransferTransport> Worker<'_, T> {
+    pub(super) async fn attempt(
+        &mut self,
+        source: &Item,
+        destination: &OperationPath,
+        depth: usize,
+        result: &mut EntryResult,
+    ) -> Result<()> {
+        same_endpoint::require_distinct(&source.path, destination)?;
+        let Some((target, previous)) = self.resolve(source, destination).await? else {
+            result.outcome = Outcome::Skipped;
+            return Ok(());
+        };
+        let attempt = self
+            .transfer_resolved(source, target.clone(), previous.as_ref(), depth, result)
+            .await;
+        if !can_review_conflict(previous.as_ref(), result, &attempt)
+            || self.inspect(&target).await?.is_none()
+        {
+            return attempt;
+        }
+
+        // A contender took the approved new name. Return to the usual conflict
+        // flow once, with fresh evidence and no unsettled stage.
+        result.bytes = 0;
+        result.checksum_verified = false;
+        result.detail.clear();
+        let Some((target, previous)) = self.resolve(source, &target).await? else {
+            result.outcome = Outcome::Skipped;
+            return Ok(());
+        };
+        self.transfer_resolved(source, target, previous.as_ref(), depth, result)
+            .await
+    }
+
     pub(super) async fn resolve(
         &mut self,
         source: &Item,
@@ -75,6 +109,19 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
         Err(invalid("Keep-both namespace exhausted").into())
     }
+}
+
+fn can_review_conflict(
+    previous: Option<&Item>,
+    result: &EntryResult,
+    attempt: &Result<()>,
+) -> bool {
+    previous.is_none()
+        && !result.created_directory
+        && result.recovery.is_none()
+        && attempt
+            .as_ref()
+            .is_err_and(|error| error.outcome == Outcome::Changed)
 }
 
 fn modified_order(source: &Entry, target: &Entry) -> Option<Age> {

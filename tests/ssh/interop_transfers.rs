@@ -56,6 +56,147 @@ async fn local_ssh_moves_round_trip() {
     observer.disconnect().await.unwrap();
 }
 
+const SAME_HOST_OUT: &str = "/home/tfm/suite/staging/transfers/same-host/out";
+const NATIVE_COPY_ROUTE: &str = "Server-side copy (copy-data for regular files)";
+const NATIVE_MOVE_ROUTE: &str = "Server-side rename";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the Debian OpenSSH Docker fixture; use tests/fixtures/ssh/run.sh debian"]
+async fn same_host_native_routes() {
+    let fixture = Fixture::from_env();
+    let home = browsing_home(&fixture);
+    let observer = fixture.key_login().await;
+    let mut browser = same_host_browser(
+        &fixture,
+        home.path(),
+        "native-copy",
+        "Advertised extensions: copy",
+    );
+    same_host_destination(&mut browser, "\x1b[15~", NATIVE_COPY_ROUTE, SAME_HOST_OUT);
+    browser.until(&[("File already exists", "k"), ("Job 1: 1 file copied", "")]);
+    verify_native_copy(&observer).await;
+
+    select_same_host_source(&mut browser, "native-copy", "native-move");
+    same_host_destination(&mut browser, "\x1b[17~", NATIVE_MOVE_ROUTE, SAME_HOST_OUT);
+    browser.until(&[("Job 2: 1 file moved", "")]);
+    verify_native_move(&observer).await;
+
+    select_same_host_source(&mut browser, "native-move", "cross-move");
+    same_host_destination(
+        &mut browser,
+        "\x1b[17~",
+        NATIVE_MOVE_ROUTE,
+        "/dev/shm/tfm-same-host",
+    );
+    browser.finish(&[("Move failed", "q")]);
+    assert_remote_bytes(
+        &observer,
+        b"suite/staging/transfers/same-host/in/cross-move",
+        b"cross-device source\n",
+    )
+    .await;
+    assert_absent(&observer, b"/dev/shm/tfm-same-host/cross-move").await;
+    observer.disconnect().await.unwrap();
+}
+
+async fn verify_native_move(observer: &Session) {
+    assert_remote_bytes(
+        observer,
+        b"suite/staging/transfers/same-host/out/native-move",
+        b"native move\0\xfe\r\n",
+    )
+    .await;
+    assert_absent(
+        observer,
+        b"suite/staging/transfers/same-host/in/native-move",
+    )
+    .await;
+}
+
+async fn verify_native_copy(observer: &Session) {
+    let payload = b"native copy\0\xff\r\n";
+    assert_remote_bytes(
+        observer,
+        b"suite/staging/transfers/same-host/in/native-copy",
+        payload,
+    )
+    .await;
+    assert_remote_bytes(
+        observer,
+        b"suite/staging/transfers/same-host/out/native-copy (copy 1)",
+        payload,
+    )
+    .await;
+    assert_remote_bytes(
+        observer,
+        b"suite/staging/transfers/same-host/out/native-copy",
+        b"collision sentinel\n",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the Debian OpenSSH one-slot listener; use tests/fixtures/ssh/run.sh debian"]
+async fn same_host_one_slot_stream() {
+    const SOURCE: &[u8] = b"suite/staging/transfers/same-host/in/stream-copy";
+    const DESTINATION: &[u8] = b"suite/staging/transfers/same-host/out/stream-copy";
+    const BYTES: &[u8] = b"client stream\0\xfd\r\n";
+
+    let fixture = Fixture::from_env();
+    let home = browsing_home(&fixture);
+    let observer = fixture.key_login().await;
+    let mut browser = same_host_browser(
+        &fixture,
+        home.path(),
+        "stream-copy",
+        "SSH session slots: 1 (reduced)",
+    );
+    // Shift+F5 still opens the explicit route form. Enter on the native route
+    // must leave it open with the copy-data error and must not queue a job.
+    same_host_destination(&mut browser, "\x1b[15;2~", NATIVE_COPY_ROUTE, SAME_HOST_OUT);
+    browser.until(&[("copy-data is unconfirmed", "")]);
+    assert_absent(&observer, DESTINATION).await;
+    assert_remote_bytes(&observer, SOURCE, BYTES).await;
+
+    browser.send(b"\x1bOS");
+    browser.finish(&[("Client streaming", "\r"), ("Job 1: 1 file copied", "q")]);
+    assert_remote_bytes(&observer, SOURCE, BYTES).await;
+    assert_remote_bytes(&observer, DESTINATION, BYTES).await;
+    observer.disconnect().await.unwrap();
+}
+
+fn same_host_browser(
+    fixture: &Fixture,
+    home: &Path,
+    source: &str,
+    session_marker: &str,
+) -> Browser {
+    let mut browser = transfer_browser(fixture, home, home);
+    open_transfer_pane(&mut browser, fixture, "local-marker");
+    let clear = "\x7f".repeat("transfers".len());
+    let enter_same_host = format!("\x1bm/{clear}same-host\r\x1b[B\r");
+    let select_source = format!("/{source}\r\x01");
+    browser.until(&[
+        ("transfer-ready", &enter_same_host),
+        ("in/", "/in\r\x1b[B\r"),
+        (source, "\x1bs"),
+        (session_marker, "\r"),
+        (source, &select_source),
+    ]);
+    browser
+}
+
+fn select_same_host_source(browser: &mut Browser, previous: &str, source: &str) {
+    let clear = "\x7f".repeat(previous.len());
+    browser.send(format!("/{clear}{source}\r\x01").as_bytes());
+}
+
+fn same_host_destination(browser: &mut Browser, operation: &str, route: &str, path: &str) {
+    browser.send(operation.as_bytes());
+    let destination = format!("\x01{path}\r");
+    browser.until(&[(route, &destination)]);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the stock OpenSSH Docker fixture; use tests/fixtures/ssh/run.sh"]
@@ -261,13 +402,22 @@ async fn verify_partial_destination(observer: &Session) {
 }
 
 async fn assert_remote_bytes(observer: &Session, path: &[u8], expected: &[u8]) {
-    assert_eq!(
-        observer.read_sftp_range(path, 0, 4096, None).await.unwrap(),
-        expected
-    );
+    let actual = observer
+        .read_sftp_range(path, 0, 4096, None)
+        .await
+        .unwrap_or_else(|error| panic!("read SFTP path {}: {error}", path.escape_ascii()));
+    assert_eq!(actual, expected, "SFTP path {}", path.escape_ascii());
 }
 
 async fn assert_remote_absent(observer: &Session) {
-    let error = observer.lstat_sftp(REMOTE).await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    assert_absent(observer, REMOTE).await;
+}
+
+async fn assert_absent(observer: &Session, path: &[u8]) {
+    let result = observer.lstat_sftp(path).await;
+    assert!(
+        matches!(&result, Err(error) if error.kind() == io::ErrorKind::NotFound),
+        "expected SFTP path {} to be absent, got {result:?}",
+        path.escape_ascii()
+    );
 }

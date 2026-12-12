@@ -59,6 +59,9 @@ fn operation_key(
             super::operation_transfer::next_target(&mut controller.app, dialog);
             true
         }
+        KeyCode::F(4) if geometry.operation_enabled(KeyCode::F(4)) => {
+            super::operation_transfer::toggle_route(&mut controller.app, dialog)
+        }
         KeyCode::F(2) if matches!(dialog.plan.operation, Operation::Copy | Operation::Move) => {
             dialog.options.checksum = !dialog.options.checksum;
             true

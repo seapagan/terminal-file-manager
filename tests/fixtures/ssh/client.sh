@@ -89,6 +89,7 @@ run_contract() {
             ;;
     esac
     if [[ "$1" == debian ]]; then
+        run_counted_contract 1 45s --ignored --exact interoperability::transfers::same_host_native_routes
         wait_for_ssh 2023
         wait_for_ssh 2024
         wait_for_ssh 2025
@@ -99,6 +100,8 @@ run_contract() {
             run_counted_contract 1 45s --ignored --exact interoperability::primitives::extension_free_staging
         TFM_SSH_INTEROP_PORT=2025 \
             run_counted_contract 1 45s --ignored --exact interoperability::transfers::openssh_uploads_symlinks
+        TFM_SSH_INTEROP_PORT=2025 \
+            run_counted_contract 1 45s --ignored --exact interoperability::transfers::same_host_one_slot_stream
     fi
 }
 

@@ -2,7 +2,7 @@ use super::{Action, Controller};
 use crate::{
     app::{
         App,
-        transfer::{TransferForm, TransferRequest, TransferTarget},
+        transfer::{TransferForm, TransferTarget},
     },
     operations::{Intent, Operation, OperationDialog, OperationPath, Options, Plan, SftpPath},
 };
@@ -22,22 +22,19 @@ pub(super) fn open(
         source,
         destinations,
         selected: 0,
+        stream: false,
+        copy_data: app.transfer.copy_data,
     };
-    if dual && let Some(message) = form.unavailable() {
-        return Err(io::Error::other(message));
-    }
     let plan = Plan::capture_transfer_source(&app.panes[id], operation)?;
-    if dual && (plan.operands.len() == 1 || matches!(action, Action::CopyQuick | Action::MoveQuick))
-    {
-        app.transfer.request = Some(TransferRequest {
-            source: id,
-            destination: form.target().path.clone(),
-            destination_pane: form.target().pane,
-            operation,
-            options: Options::default(),
-            incoming_name: None,
-        });
-        return Ok(());
+    if dual && !form.same_endpoint() {
+        if let Some(message) = form.unavailable(&plan, Options::default()) {
+            return Err(io::Error::other(message));
+        }
+        if plan.operands.len() == 1 || matches!(action, Action::CopyQuick | Action::MoveQuick) {
+            app.transfer.request =
+                Some(form.request(plan, form.target().path.clone(), Options::default()));
+            return Ok(());
+        }
     }
     let native_target = form
         .target()
@@ -80,8 +77,19 @@ pub(super) fn next_target(app: &mut App, dialog: &mut OperationDialog) {
     };
     if form.destinations.len() > 1 {
         form.selected = (form.selected + 1) % form.destinations.len();
+        form.stream = false;
         reset_target(dialog, form.target());
     }
+}
+
+pub(super) fn toggle_route(app: &mut App, dialog: &mut OperationDialog) -> bool {
+    if let Some(form) = &mut app.transfer.form
+        && form.same_endpoint()
+    {
+        form.stream = !form.stream;
+        dialog.error = None;
+    }
+    true
 }
 
 fn reset_target(dialog: &mut OperationDialog, target: &TransferTarget) {
@@ -102,43 +110,28 @@ fn reset_target(dialog: &mut OperationDialog, target: &TransferTarget) {
 
 pub(super) fn submit(app: &mut App, dialog: &mut OperationDialog) -> io::Result<()> {
     let form = app.transfer.form.as_ref().expect("transfer form");
-    if let Some(message) = form.unavailable() {
+    let source = dialog.pane;
+    let mut plan = verify_scope(app, dialog, form)?;
+    if let Some(message) = form.unavailable(&plan, dialog.options) {
         return Err(io::Error::other(message));
     }
-    let source = dialog.pane;
-    let fresh = verify_scope(app, dialog, form)?;
-    let target = form.target();
-    let destination = destination(app, dialog, target)?;
-    let incoming_name = if dialog.incoming.is_empty() {
-        None
-    } else {
+    let destination = destination(app, dialog, form.target())?;
+    if !dialog.incoming.is_empty() {
         super::operation_dialog::validate_name(&dialog.incoming)?;
-        Some(dialog.incoming.clone().into())
-    };
+        plan.incoming_name = Some(dialog.incoming.clone().into());
+    }
     if let OperationPath::Local(path) = &destination
         && !form.source.is_remote()
     {
-        let mut plan = fresh;
         plan.set_destination(path.clone());
         if path == app.panes[source].local_path() {
             plan.capture_destination(&app.panes[source])?;
         }
-        plan.incoming_name = incoming_name;
         app.operations
             .outbox
             .push(Intent::Submit(plan, dialog.options));
     } else {
-        let destination_pane = (destination == target.path)
-            .then_some(target.pane)
-            .flatten();
-        app.transfer.request = Some(TransferRequest {
-            source,
-            destination,
-            destination_pane,
-            operation: fresh.operation,
-            options: dialog.options,
-            incoming_name,
-        });
+        app.transfer.request = Some(form.request(plan, destination, dialog.options));
     }
     app.operations.scroll = 0;
     Ok(())
@@ -171,6 +164,13 @@ fn destination(
     dialog: &OperationDialog,
     target: &TransferTarget,
 ) -> io::Result<OperationPath> {
+    if let Some(id) = target.pane
+        && TransferTarget::from_pane(&app.panes[id], id)?.path != target.path
+    {
+        return Err(io::Error::other(
+            "SSH destination changed. Reopen the transfer.",
+        ));
+    }
     if !dialog.edited {
         return Ok(target.path.clone());
     }
@@ -179,11 +179,6 @@ fn destination(
     }
     let id = target.pane.expect("SSH transfer target pane");
     let pane = &app.panes[id];
-    if TransferTarget::from_pane(pane, id)?.path != target.path {
-        return Err(io::Error::other(
-            "SSH destination changed. Reopen the transfer.",
-        ));
-    }
     let (endpoint, identity, base) = pane.sftp_operation_location()?;
     let raw = remote_destination(base, &dialog.text)?;
     SftpPath::new(endpoint.clone(), identity.clone(), &raw).map(OperationPath::Sftp)

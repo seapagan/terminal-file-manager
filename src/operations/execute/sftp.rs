@@ -30,6 +30,7 @@ mod conflicts;
 mod directories;
 mod payload;
 mod recovery;
+mod same_endpoint;
 mod transport;
 use transport::TransferTransport;
 
@@ -45,7 +46,9 @@ pub(in crate::operations) async fn execute(
 ) -> Record {
     let sftp = plan.sftp.as_ref().expect("approved SFTP plan");
     let root = match sftp.route {
-        SftpRoute::Download => sftp.source.as_ref(),
+        SftpRoute::Download | SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream => {
+            sftp.source.as_ref()
+        }
         SftpRoute::Upload => sftp.destination.as_ref(),
         _ => None,
     };
@@ -55,7 +58,7 @@ pub(in crate::operations) async fn execute(
         return queue::unsuccessful(
             plan,
             Outcome::Failed,
-            "Approved Local ↔ SSH route or connection unavailable",
+            "Approved SFTP route or connection unavailable",
         );
     };
     let session: &Session = connection;
@@ -72,7 +75,16 @@ async fn execute_with_transport(
     if let Err(error) = plan.validate_directories() {
         return queue::unsuccessful(plan, error.outcome, &error.detail);
     }
-    let mounts = match Mounts::capture(plan.operation) {
+    let mount_operation = if plan
+        .sftp
+        .as_ref()
+        .is_some_and(|route| route.source.is_some())
+    {
+        Operation::Copy
+    } else {
+        plan.operation
+    };
+    let mounts = match Mounts::capture(mount_operation) {
         Ok(mounts) => mounts,
         Err(error) => return queue::unsuccessful(plan, Outcome::Failed, &error.to_string()),
     };
@@ -236,39 +248,6 @@ impl<T: TransferTransport> Worker<'_, T> {
         self.attempt(source, destination, depth, result).await
     }
 
-    async fn attempt(
-        &mut self,
-        source: &Item,
-        destination: &OperationPath,
-        depth: usize,
-        result: &mut EntryResult,
-    ) -> Result<()> {
-        let Some((target, previous)) = self.resolve(source, destination).await? else {
-            result.outcome = Outcome::Skipped;
-            return Ok(());
-        };
-        let attempt = self
-            .transfer_resolved(source, target.clone(), previous.as_ref(), depth, result)
-            .await;
-        if !can_review_conflict(previous.as_ref(), result, &attempt)
-            || self.inspect(&target).await?.is_none()
-        {
-            return attempt;
-        }
-
-        // A contender took the approved new name. Return to the usual conflict
-        // flow once, with fresh evidence and no unsettled stage.
-        result.bytes = 0;
-        result.checksum_verified = false;
-        result.detail.clear();
-        let Some((target, previous)) = self.resolve(source, &target).await? else {
-            result.outcome = Outcome::Skipped;
-            return Ok(());
-        };
-        self.transfer_resolved(source, target, previous.as_ref(), depth, result)
-            .await
-    }
-
     async fn transfer_resolved(
         &mut self,
         source: &Item,
@@ -278,9 +257,13 @@ impl<T: TransferTransport> Worker<'_, T> {
         result: &mut EntryResult,
     ) -> Result<()> {
         result.destination = Some(target.clone());
+        same_endpoint::require_distinct(&source.path, &target)?;
         self.check_parents(&source.path).await?;
         self.validate(source, true).await?;
         self.check_parents(&target).await?;
+        if self.native_rename(source, previous)? {
+            return self.rename_remote(source, &target, previous, result).await;
+        }
         if source.entry.may_recurse() {
             return self
                 .directory(source, &target, previous, depth, result)
@@ -327,6 +310,9 @@ impl<T: TransferTransport> Worker<'_, T> {
                 )
                 .await?;
                 Item::local(target, entry)
+            }
+            (OperationPath::Sftp(_), OperationPath::Sftp(path)) => {
+                self.copy_remote(source, path, previous, result).await?
             }
             _ => return Err(invalid("Transfer requires one local and one SSH endpoint").into()),
         };
@@ -455,13 +441,12 @@ impl<T: TransferTransport> Worker<'_, T> {
     }
 }
 
-fn native_parents(source: &OperationPath, destination: &OperationPath) -> Result<Parents> {
-    Parents::capture(
-        source
-            .as_local()
-            .or_else(|| destination.as_local())
-            .ok_or_else(|| invalid("Missing native transfer path"))?,
-    )
+fn native_parents(source: &OperationPath, destination: &OperationPath) -> Result<Option<Parents>> {
+    source
+        .as_local()
+        .or_else(|| destination.as_local())
+        .map(Parents::capture)
+        .transpose()
 }
 
 fn same_remote(previous: &FileAttributes, current: &FileAttributes, contents: bool) -> bool {
@@ -476,19 +461,6 @@ fn same_listing(approved: &Entry, current: &Entry, retrying: bool) -> bool {
         && approved.mode == current.mode
         && ((retrying && approved.may_recurse())
             || (approved.size == current.size && approved.modified == current.modified))
-}
-
-fn can_review_conflict(
-    previous: Option<&Item>,
-    result: &EntryResult,
-    attempt: &Result<()>,
-) -> bool {
-    previous.is_none()
-        && !result.created_directory
-        && result.recovery.is_none()
-        && attempt
-            .as_ref()
-            .is_err_and(|error| error.outcome == Outcome::Changed)
 }
 
 fn entry_result(source: OperationPath, kind: EntryKind) -> EntryResult {

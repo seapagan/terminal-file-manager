@@ -7,6 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub(in crate::operations::execute::sftp) const MTIME: u32 = 1_700_000_000;
 pub(in crate::operations::execute::sftp) const REMOTE: &[u8] = b"/dir/item";
+pub(in crate::operations::execute::sftp) const SAME_SOURCE: &[u8] = b"/source/item";
 pub(in crate::operations::execute::sftp) const STAGE: &[u8] = b"/dir/.stage";
 
 pub(in crate::operations::execute::sftp) fn remote(raw: &[u8]) -> SftpPath {
@@ -127,7 +128,7 @@ impl<F: FnMut(Event) -> Decision> JobContext for Job<F> {
     }
 
     async fn check_source_parents(&mut self, path: &SftpPath) -> safety::Result<()> {
-        assert_eq!(path.as_bytes(), REMOTE);
+        assert!(matches!(path.as_bytes(), REMOTE | SAME_SOURCE));
         self.parent_checks += 1;
         Ok(())
     }
@@ -141,6 +142,7 @@ pub(in crate::operations::execute::sftp) struct Wire {
     pub upload: Option<Result<StageHandle, SftpStageFailure>>,
     pub uploaded: Vec<u8>,
     pub link_uploaded: Option<Vec<u8>>,
+    pub remote_streamed: Option<bool>,
     pub options: Option<SftpStageOptions>,
 }
 
@@ -148,12 +150,12 @@ impl Transport for Wire {
     type Stage = StageHandle;
 
     async fn stat(&mut self, path: &SftpPath) -> io::Result<FileAttributes> {
-        assert_eq!(path.as_bytes(), REMOTE);
+        assert!(matches!(path.as_bytes(), REMOTE | SAME_SOURCE));
         self.stats.pop_front().expect("unexpected stat")
     }
 
     async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString> {
-        assert_eq!(path.as_bytes(), REMOTE);
+        assert!(matches!(path.as_bytes(), REMOTE | SAME_SOURCE));
         self.links.pop_front().expect("unexpected readlink")
     }
 
@@ -176,6 +178,24 @@ impl Transport for Wire {
         let handle = self.upload.take().expect("unexpected link stage")?;
         handle.operations.borrow_mut().push("create");
         Ok(handle)
+    }
+
+    async fn stage_remote(
+        &mut self,
+        source: &SftpPath,
+        expected: &FileAttributes,
+        destination: &SftpPath,
+        options: SftpStageOptions,
+        streamed: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Self::Stage, SftpStageFailure> {
+        assert_eq!(source.as_bytes(), SAME_SOURCE);
+        assert_eq!(destination.as_bytes(), REMOTE);
+        assert_eq!(expected.file_type(), FileType::File);
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert!(self.remote_streamed.replace(streamed).is_none());
+        self.options = Some(options);
+        self.upload.take().expect("unexpected remote stage")
     }
 
     async fn read(

@@ -69,43 +69,7 @@ fn submit_transfer(
     pool: &Pool,
     request: crate::app::transfer::TransferRequest,
 ) -> std::io::Result<()> {
-    use crate::operations::{OperationPath, Plan, SftpRoute};
-
-    let app = &controller.app;
-    let approval = if let Some(destination) = request.destination_pane
-        && request.incoming_name.is_none()
-    {
-        let target =
-            crate::app::transfer::TransferTarget::from_pane(&app.panes[destination], destination)?;
-        if target.path != request.destination {
-            return Err(std::io::Error::other(
-                "Destination changed. Reopen the transfer.",
-            ));
-        }
-        let route = match target.path {
-            OperationPath::Local(_) => SftpRoute::Download,
-            OperationPath::Sftp(_) => SftpRoute::Upload,
-        };
-        Plan::capture_sftp_transfer(
-            app,
-            pool,
-            request.source,
-            destination,
-            request.operation,
-            route,
-            request.options,
-        )?
-    } else {
-        Plan::approve_sftp_target(
-            app,
-            pool,
-            request.source,
-            request.destination,
-            request.operation,
-            request.options,
-            request.incoming_name,
-        )?
-    };
+    let approval = crate::operations::Plan::approve_sftp_request(request, &controller.app, pool)?;
     register_sftp(controller, queue, approval, None)
 }
 
