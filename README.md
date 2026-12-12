@@ -88,28 +88,29 @@ another host. If the connection drops, TFM keeps the last listing marked
 stale and retries. Use Alt+s to cancel or reconnect by hand. Enter fresh
 credentials if prompted.
 
-Remote panes are read-only. Browsing needs only SFTP on the server. You can
-navigate and mark remote entries, inspect metadata and copy paths. File
-changes and transfers are local only. Remote ownership appears as numeric IDs
-when available. Recursive directory totals are local only. Remote file
-viewing and editing are planned for later milestones.
+Browsing and transfers need only SFTP on the server. Use **F5** to copy
+between a local pane and an SSH pane, or **F6** to move. A move removes each
+source only after TFM verifies the destination. Remote ownership appears as
+numeric IDs when available. TFM can download readable symbolic links to Unix
+filesystems. TFM refuses symlink uploads and keeps the source.
 
 ## Work with files
 
 File operations use the visible marked entries, or the highlighted entry if
 no marked entries are visible. Hidden or filtered-out marks stay selected but
-are excluded from operations. With two visible local panes, copy and move
-target the other pane. A single entry starts at once, and multiple entries
+are excluded from operations. With two visible panes, copy and move target the other pane if both are local
+or one is local and the other is SSH. A single entry starts at once, and multiple entries
 ask for confirmation. Shift+F5 and Shift+F6 skip that confirmation. In
-one-pane mode, choose a destination in the dialog. F2 in a transfer dialog
+one-pane mode, edit the destination in the dialog. Press F3 to select the
+other backend and its connected host. F2 in a transfer dialog
 toggles SHA-256 verification. Matching directories merge. Conflict prompts
 default to **Skip**, including when you use a quick transfer shortcut.
 
 Review the Trash or permanent-deletion preview before confirming. **Enter
 cancels permanent deletion.** If Windows asks whether to delete an item it
 cannot recycle, choose **No** to keep it. Open **Jobs** with F9 for progress,
-cancellation, retry and outcome checks. An unknown outcome blocks retry and
-ordinary exit until resolved.
+cancellation, retry and outcome checks. An unknown outcome blocks retry. For unresolved SSH requests, TFM can save a
+private recovery report after you confirm exit.
 Notification history (Alt+h or Shift+F9) keeps expired toasts until you quit.
 
 Press `y` to copy names or paths as plain text. For example, `y h f` copies

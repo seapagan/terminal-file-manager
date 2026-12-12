@@ -137,7 +137,7 @@ const PATTERN: &[&str] = &[
     "`Enter` in ‘Pattern’ moves to an available action; press `Enter` again to apply it. Correct invalid or overlong expressions before applying. `Esc` cancels the form without changing marks.",
 ];
 const TRANSFER: &[&str] = &[
-    "Copy or move the listed selection to the destination you enter. The selection stays fixed while you edit. `Ctrl+a` clears the destination, `Backspace` edits, `Enter` starts and `Esc` cancels.",
+    "Copy or move the listed selection to the destination you enter. In single-pane view, the destination starts in the source directory. Use `F3` to select Local or an authenticated SSH host when available. `Ctrl+a` clears the destination, `Backspace` edits, `Enter` starts and `Esc` cancels.",
     "`F2` toggles SHA-256 verification. Check the source, destination and selection before starting. If an entry already exists, choose how to handle it in the conflict prompt.",
 ];
 const CREATE: &[&str] = &[

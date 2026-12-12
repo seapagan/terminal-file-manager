@@ -15,14 +15,16 @@ pub enum SftpRecoveryPhase {
     StageWrite,
     StageClose,
     StageVerified,
+    StageCleanup,
     Publication,
     SourceRemoval,
+    DirectoryCreation,
 }
 
 /// Exact stage evidence for an unresolved operation. It confers no permission to delete.
 #[derive(Clone, Debug)]
 pub struct SftpRecovery {
-    pub stage: SftpPath,
+    pub stage: Option<OperationPath>,
     pub phase: SftpRecoveryPhase,
     pub last_acknowledged: Option<SftpRecoveryPhase>,
     pub writer: SftpWriterState,
@@ -55,7 +57,9 @@ impl SftpRecovery {
             SftpWriterState::Closed => (StageClose, Some(StageClose)),
         };
         Ok(Some(Self {
-            stage: destination.raw_sibling(failure.path.as_bytes())?,
+            stage: Some(OperationPath::Sftp(
+                destination.raw_sibling(failure.path.as_bytes())?,
+            )),
             phase,
             last_acknowledged,
             writer: failure.writer,
@@ -84,7 +88,9 @@ impl SftpRecovery {
             return Ok(None);
         }
         Ok(Some(Self {
-            stage: destination.raw_sibling(failure.stage.as_bytes())?,
+            stage: Some(OperationPath::Sftp(
+                destination.raw_sibling(failure.stage.as_bytes())?,
+            )),
             phase: SftpRecoveryPhase::Publication,
             last_acknowledged: Some(SftpRecoveryPhase::StageVerified),
             writer: SftpWriterState::Closed,
@@ -160,7 +166,9 @@ fn render_entry(text: &mut String, entry: &EntryResult) {
         render_path(text, "Destination", destination);
     }
     if let Some(Recovery::Sftp(evidence)) = entry.recovery.as_ref() {
-        render_path(text, "Stage", &OperationPath::Sftp(evidence.stage.clone()));
+        if let Some(stage) = &evidence.stage {
+            render_path(text, "Stage", stage);
+        }
         writeln!(
             text,
             "  Phase: {:?}; last acknowledged: {:?}; writer: {:?}; acknowledged bytes: {}",
@@ -225,7 +233,7 @@ async fn inspect_entry(
     evidence: &SftpRecovery,
     leases: &[std::sync::Arc<crate::workers::Connection>],
 ) -> String {
-    let stage = observe(&evidence.stage, leases).await;
+    let stage = observe_path(evidence.stage.as_ref(), leases).await;
     let source = observe_path(Some(&entry.source), leases).await;
     let destination = observe_path(entry.destination.as_ref(), leases).await;
     format!(
@@ -237,10 +245,14 @@ async fn observe_path(
     path: Option<&OperationPath>,
     leases: &[std::sync::Arc<crate::workers::Connection>],
 ) -> String {
-    if let Some(OperationPath::Sftp(path)) = path {
-        observe(path, leases).await
-    } else {
-        "omitted from remote inspection".into()
+    match path {
+        Some(OperationPath::Sftp(path)) => observe(path, leases).await,
+        Some(OperationPath::Local(path)) => match fs::symlink_metadata(path) {
+            Ok(attrs) => format!("present ({:?}, {} bytes)", attrs.file_type(), attrs.len()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => "absent when inspected".into(),
+            Err(_) => "could not be inspected".into(),
+        },
+        None => "not recorded".into(),
     }
 }
 

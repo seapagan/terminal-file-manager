@@ -1,0 +1,31 @@
+use super::*;
+
+impl Worker<'_> {
+    pub(super) fn mutation_failure(
+        &mut self,
+        error: SftpMutation,
+        phase: SftpRecoveryPhase,
+        last: Option<SftpRecoveryPhase>,
+        result: &mut EntryResult,
+    ) -> Failure {
+        match error {
+            SftpMutation::Failed(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                safety::changed(&error.to_string())
+            }
+            SftpMutation::Failed(error) => self.remote_error(error),
+            SftpMutation::OutcomeUnknown { operation, error } => {
+                result.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+                    stage: None,
+                    phase,
+                    last_acknowledged: last,
+                    writer: SftpWriterState::Absent,
+                    acknowledged_bytes: result.bytes,
+                })));
+                Failure {
+                    outcome: Outcome::OutcomeUnknown,
+                    detail: format!("{operation} may have executed: {error}"),
+                }
+            }
+        }
+    }
+}

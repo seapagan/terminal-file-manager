@@ -57,7 +57,7 @@ fn unknown_record(plan: &Plan) -> Record {
     Record {
         entries: vec![EntryResult {
             recovery: Some(Recovery::Sftp(Box::new(SftpRecovery {
-                stage,
+                stage: Some(OperationPath::Sftp(stage)),
                 phase: SftpRecoveryPhase::Publication,
                 last_acknowledged: Some(SftpRecoveryPhase::StageClose),
                 writer: SftpWriterState::Closed,

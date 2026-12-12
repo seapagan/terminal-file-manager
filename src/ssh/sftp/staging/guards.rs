@@ -27,6 +27,17 @@ impl Destination {
         self.path.as_bytes() == path
     }
 
+    pub(super) fn require_previous(
+        &self,
+        expected: Option<&FileAttributes>,
+    ) -> Result<(), SftpMutation> {
+        match (expected, self.previous.as_ref()) {
+            (None, None) => Ok(()),
+            (Some(expected), Some(previous)) if same_stage(expected, previous) => Ok(()),
+            _ => Err(invalid("SFTP destination changed since approval")),
+        }
+    }
+
     pub(super) async fn validate_parent(&self, sftp: &RawSftpSession) -> Result<(), SftpMutation> {
         self.parents.validate(sftp).await
     }
@@ -65,10 +76,10 @@ pub(super) async fn existing(
     }
 }
 
-struct Parents(Vec<(SftpString, FileAttributes)>);
+pub(super) struct Parents(Vec<(SftpString, FileAttributes)>);
 
 impl Parents {
-    async fn capture(sftp: &RawSftpSession, path: &[u8]) -> Result<Self, SftpMutation> {
+    pub(super) async fn capture(sftp: &RawSftpSession, path: &[u8]) -> Result<Self, SftpMutation> {
         let parent = parent(path)?;
         let mut parents = Vec::new();
         for end in parent
@@ -86,7 +97,7 @@ impl Parents {
         Ok(Self(parents))
     }
 
-    async fn validate(&self, sftp: &RawSftpSession) -> Result<(), SftpMutation> {
+    pub(super) async fn validate(&self, sftp: &RawSftpSession) -> Result<(), SftpMutation> {
         for (path, before) in &self.0 {
             let after = stage_attributes(sftp, path).await?;
             if after.file_type() != FileType::Dir

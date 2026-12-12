@@ -4,7 +4,7 @@ use russh_sftp::{
     protocol::SftpString,
 };
 
-/// Open the browser on the current local directory and a live read-only SFTP pane.
+/// Open the browser on the current local directory and a live SFTP pane.
 ///
 /// # Errors
 /// Reports local startup, terminal, or configuration errors.
@@ -148,6 +148,7 @@ mod tests {
         let mut pool = Pool::new(Default::default()).unwrap();
         pool.install_ssh(1, session);
         let owner = pool.operation_lease(1).unwrap();
+        check_browser_upload(&app, &pool);
         pool.install_connection(0, owner.clone());
         let plan = approve_transfer(&app, &pool).unwrap();
         let cancelled = approve_transfer(&app, &pool).unwrap();
@@ -176,6 +177,69 @@ mod tests {
             "terminal record releases connection ownership"
         );
         pool.shutdown_ssh().unwrap();
+    }
+
+    fn check_browser_upload(ssh_app: &App, pool: &crate::workers::Pool) {
+        use crate::{
+            fs,
+            operations::{OperationPath, QueueTestDriver, SftpRoute, Update},
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("upload"), b"source").unwrap();
+        let snapshot =
+            fs::list(root.path(), &fs::IgnoreContext::isolated(), &false.into()).unwrap();
+        let mut app = App::new(root.path().into());
+        app.complete_listing(0, 1, Ok(snapshot));
+        app.panes[0].move_cursor(1, 20);
+        let (endpoint, identity, raw) = ssh_app.panes[1].sftp_operation_location().unwrap();
+        app.install_sftp(
+            1,
+            raw.into(),
+            std::iter::empty(),
+            endpoint.clone(),
+            identity.clone(),
+        );
+        let mut c = Controller::new(
+            app,
+            Bindings::new(&Default::default()).unwrap(),
+            Settings::default(),
+        );
+        request_upload(&mut c);
+        let mut driver = QueueTestDriver::new();
+        super::super::operations::submit_with_pool(&mut c, &mut driver.queue, pool);
+        let job = &c.app.operations.history[0];
+        assert_eq!(job.plan.approved_sftp_route().unwrap().0, SftpRoute::Upload);
+        let (_, target) = job.plan.operation_paths(&job.plan.operands[0]).unwrap();
+        let Some(OperationPath::Sftp(target)) = target else {
+            panic!("expected SSH target")
+        };
+        assert_eq!(target.as_bytes(), b"/source/edited/upload");
+
+        let id = job.id;
+        driver.queue.cancel(id);
+        driver.pump();
+        let record = finished_record(&mut driver.queue, id);
+        let generation = c.app.panes[1].generation;
+        let refresh = c.complete_operation(Update::Finished { id, record });
+        assert_eq!(refresh.len(), 1);
+        assert_eq!(refresh[0].pane, 1);
+        assert_eq!(refresh[0].generation, generation + 1);
+    }
+
+    fn request_upload(c: &mut Controller) {
+        let terminal = Rect::new(0, 0, 120, 30);
+        let key = |code, modifiers| Event::Key(KeyEvent::new(code, modifiers));
+        for event in [
+            key(KeyCode::F(5), KeyModifiers::NONE),
+            key(KeyCode::F(3), KeyModifiers::NONE),
+            key(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            Event::Paste("/source/edited".into()),
+            key(KeyCode::Enter, KeyModifiers::NONE),
+        ] {
+            let geometry = ui::geometry(&c.app, terminal);
+            c.handle(event, &geometry, Default::default());
+        }
     }
 
     fn check_queued_cancellation(approval: crate::operations::SftpApproval) {

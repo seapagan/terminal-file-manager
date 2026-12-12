@@ -1,8 +1,10 @@
+mod dispatch;
 mod reconciliation;
 mod records;
 pub(super) use records::unsuccessful;
 
 use super::{Coordinator, Decision, EntryResult, Event, Options, Outcome, Plan, Record};
+use dispatch::run;
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     io,
@@ -48,7 +50,7 @@ struct Submission {
     cancel: Arc<AtomicBool>,
     preview: bool,
     reconciliation: Option<Record>,
-    inspection_runtime: Option<tokio::runtime::Handle>,
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl Submission {
@@ -79,6 +81,11 @@ struct Running {
 
 enum Message {
     Update(Update),
+    ReserveDestination {
+        id: u64,
+        path: super::OperationPath,
+        accepted: mpsc::SyncSender<bool>,
+    },
     Claim {
         id: u64,
         root: Box<crate::fs::Entry>,
@@ -140,7 +147,7 @@ impl Queue {
                 "SFTP submission requires its approved connection leases",
             ));
         }
-        self.submit_kind(plan, options, false, Vec::new())
+        self.submit_kind(plan, options, false, Vec::new(), None)
     }
 
     /// Queue the approved SFTP plan and keep its original connections alive while it waits.
@@ -149,7 +156,13 @@ impl Queue {
     /// A full queue or disconnected coordinator rejects the submission.
     pub fn submit_sftp(&mut self, approval: super::SftpApproval) -> io::Result<u64> {
         let (_, options) = approval.plan.approved_sftp_route().expect("SFTP approval");
-        self.submit_kind(approval.plan, options, false, approval.leases)
+        self.submit_kind(
+            approval.plan,
+            options,
+            false,
+            approval.leases,
+            Some(approval.runtime),
+        )
     }
 
     /// Count and validate a recursive deletion scope without submitting mutations.
@@ -162,7 +175,7 @@ impl Queue {
                 "SFTP mutation previews are unavailable",
             ));
         }
-        self.submit_kind(plan, Options::default(), true, Vec::new())
+        self.submit_kind(plan, Options::default(), true, Vec::new(), None)
     }
 
     fn submit_kind(
@@ -171,6 +184,7 @@ impl Queue {
         options: Options,
         preview: bool,
         leases: Vec<Arc<crate::workers::Connection>>,
+        runtime: Option<tokio::runtime::Handle>,
     ) -> io::Result<u64> {
         if self.tokens.len() >= self.admission_limit {
             return Err(io::Error::other(format!(
@@ -192,7 +206,7 @@ impl Queue {
                 cancel: cancel.clone(),
                 preview,
                 reconciliation: None,
-                inspection_runtime: None,
+                runtime,
             })
             .map_err(|_| io::Error::other("Operation queue unavailable"))?;
         self.tokens.insert(id, cancel);
@@ -297,6 +311,9 @@ fn receive(
         Message::Update(update) => {
             acknowledge(&update, active, coordinator);
             let _ = updates.send(update);
+        }
+        Message::ReserveDestination { id, path, accepted } => {
+            let _ = accepted.send(coordinator.reserve_destination(id, path).unwrap_or(false));
         }
         Message::Claim {
             id,
@@ -410,102 +427,6 @@ fn start(
                 entry.detail = format!("{}: {error}", entry.detail);
             }
             let _ = updates.send(Update::Finished { id, record });
-        }
-    }
-}
-
-fn run(
-    mut job: Submission,
-    events: &mpsc::SyncSender<Message>,
-    progress: &Mutex<Option<Event>>,
-) -> Update {
-    if let Some(mut record) = job.reconciliation.take() {
-        if let Some(runtime) = &job.inspection_runtime {
-            runtime.block_on(super::recovery::inspect_sftp(
-                &mut record,
-                &job.leases,
-                &job.cancel,
-            ));
-        } else {
-            record = super::reconcile(&job.plan, record, &job.cancel);
-        }
-        return Update::Finished { id: job.id, record };
-    }
-    if job.preview {
-        return prepare(job);
-    }
-    if job.leases.iter().any(|lease| lease.is_closed()) {
-        return Update::Finished {
-            id: job.id,
-            record: job.failed(
-                Outcome::Failed,
-                "Approved SSH connection closed before execution",
-            ),
-        };
-    }
-    let record = super::execute(&job.plan, job.options, &job.cancel, |event| match event {
-        Event::OwnedStage { root, payload } => claim(job.id, root, payload, events, &job.cancel),
-        Event::Conflict { .. } => conflict(job.id, event, events, &job.cancel),
-        Event::Progress { .. } => {
-            *progress.lock().expect("owned progress") = Some(event);
-            Decision::Skip
-        }
-    });
-    Update::Finished { id: job.id, record }
-}
-
-fn conflict(
-    id: u64,
-    event: Event,
-    events: &mpsc::SyncSender<Message>,
-    cancel: &AtomicBool,
-) -> Decision {
-    let (reply, response) = mpsc::sync_channel(1);
-    if events
-        .send(Message::Update(Update::Conflict { id, event, reply }))
-        .is_err()
-    {
-        return Decision::Cancel;
-    }
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Decision::Cancel;
-        }
-        match response.recv_timeout(Duration::from_millis(25)) {
-            Ok(decision) => return decision,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Decision::Cancel,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-    }
-}
-
-fn claim(
-    id: u64,
-    root: Box<crate::fs::Entry>,
-    payload: Box<crate::fs::Entry>,
-    events: &mpsc::SyncSender<Message>,
-    cancel: &AtomicBool,
-) -> Decision {
-    let (accepted, response) = mpsc::sync_channel(1);
-    if events
-        .send(Message::Claim {
-            id,
-            root,
-            payload,
-            accepted,
-        })
-        .is_err()
-    {
-        return Decision::Cancel;
-    }
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Decision::Cancel;
-        }
-        match response.recv_timeout(Duration::from_millis(25)) {
-            Ok(true) => return Decision::Skip,
-            Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => return Decision::Cancel,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
 }

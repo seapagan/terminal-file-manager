@@ -238,7 +238,7 @@ async fn openssh_alias_uses_an_included_identity_and_its_own_known_hosts() {
     )).unwrap();
     let steps = [("local-marker", "\x1bs"), ("Authentication", "lab\r")];
     let mut first = steps.to_vec();
-    first.extend([("Verify SSH host", "\x1b[D\r"), ("SSH read-only", "q")]);
+    first.extend([("Verify SSH host", "\x1b[D\r"), ("SSH files", "q")]);
     let output = home.run(&first);
     assert!(rendered_contains(&output, "lab-key"));
     let remembered = fs::read_to_string(ssh.join("lab-hosts")).unwrap();
@@ -253,7 +253,7 @@ async fn openssh_alias_uses_an_included_identity_and_its_own_known_hosts() {
         ("Authentication", "\x1bOR"),
         ("lab · OpenSSH", "lb\r"),
         ("Authentication", "\r"),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ];
     assert!(!home.run(&again).contains("Verify SSH host"));
     peer.server_finished().await.unwrap();
@@ -319,7 +319,7 @@ async fn openssh_transport_preferences_apply_during_host_trust_and_authenticatio
         ("local-marker", "\x1bs"),
         ("Authentication", "lab\r"),
         ("Verify SSH host", "\x1b[D\x1b[D\r"),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     expect_event(&mut received, Event::HandleClosed).await;
     expect_event(&mut received, Event::SubsystemEnded).await;
@@ -360,15 +360,15 @@ pub(crate) async fn restricted_agent_uses_only_the_configured_public_key() {
         ("local-marker", "q"),
     ]);
     let transcript = home.run(&rejected);
-    assert!(!rendered_contains(&transcript, "SSH read-only"));
+    assert!(!rendered_contains(&transcript, "SSH files"));
     for (endpoint, mut received) in [("allowed", allowed), ("encrypted", encrypted)] {
         let endpoint = agent(endpoint);
         home.run(&[
             ("local-marker", "\x1bs"),
             ("Authentication", &endpoint),
-            ("SSH read-only", "\t\x1bs"),
+            ("SSH files", "\t\x1bs"),
             ("Authentication", &endpoint),
-            ("SSH read-only", "q"),
+            ("SSH files", "q"),
         ]);
         for _ in 0..2 {
             expect_event(&mut received, Event::HandleClosed).await;

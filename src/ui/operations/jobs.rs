@@ -104,24 +104,45 @@ pub(super) fn details(app: &App) -> Vec<Row> {
     }
     rows.push(Row::plain(crate::operations::summary(job)));
     rows.extend(route(app, job));
-    if let Some(Event::Progress {
-        source,
-        stage,
-        bytes,
-        ..
-    }) = &job.progress
-    {
-        rows.push(Row::plain(format!(
-            "Last observed stage: {} · {} · {bytes} current-file bytes observed",
-            stage_name(*stage),
-            source.display()
-        )));
-    }
+    add_progress(job, &mut rows);
     rows.extend(disabled(job));
     if let Some(record) = &job.record {
         rows.extend(results(record, &job.plan.operands));
     }
     rows
+}
+
+fn add_progress(job: &Job, rows: &mut Vec<Row>) {
+    match &job.progress {
+        Some(Event::Progress {
+            source,
+            stage,
+            bytes,
+            ..
+        }) => {
+            rows.push(progress_row(&source.display(), *stage, *bytes));
+        }
+        Some(Event::SftpProgress {
+            source,
+            destination,
+            stage,
+            bytes,
+        }) => {
+            rows.push(progress_row(source, *stage, *bytes));
+            rows.push(Row::key_value(
+                "Current destination",
+                destination.to_string(),
+            ));
+        }
+        _ => {}
+    }
+}
+
+fn progress_row(source: &impl std::fmt::Display, stage: Stage, bytes: u64) -> Row {
+    Row::plain(format!(
+        "Last observed stage: {} · {source} · {bytes} current-file bytes observed",
+        stage_name(stage),
+    ))
 }
 
 fn results(record: &crate::operations::Record, operands: &[crate::fs::Entry]) -> Vec<Row> {
@@ -163,26 +184,46 @@ fn route(app: &App, job: &Job) -> Vec<Row> {
         .duration_since(job.started)
         .unwrap_or_default()
         .as_secs();
-    let mut rows = vec![Row::plain(format!(
-        "Route: local → local; elapsed ~{elapsed}s"
-    ))];
+    let route = job.plan.approved_sftp_route();
+    let label = route.map_or("local → local", |(route, _)| route_name(route));
+    let mut rows = vec![Row::plain(format!("Route: {label} · elapsed ~{elapsed}s"))];
     if let Some(id) = job.retry_of {
         rows.push(Row::plain(format!("Retry of job {id}")));
     }
     rows.extend(content::sources(&job.plan.operands));
     for operand in &job.plan.operands {
-        rows.push(Row::plain(format!(
-            "Planned source: {}",
-            native_path(operand.local_path())
-        )));
+        if route.is_some() {
+            if let Ok((source, destination)) = job.plan.operation_paths(operand) {
+                rows.push(Row::key_value("Planned source", source.to_string()));
+                if let Some(destination) = destination {
+                    rows.push(Row::key_value("Destination", destination.to_string()));
+                }
+            }
+        } else {
+            rows.push(Row::plain(format!(
+                "Planned source: {}",
+                native_path(operand.local_path())
+            )));
+        }
     }
-    if let Some(destination) = &job.plan.destination {
+    if route.is_none()
+        && let Some(destination) = &job.plan.destination
+    {
         rows.push(Row::plain(format!(
             "Destination: {}",
             native_path(destination)
         )));
     }
     rows
+}
+
+pub(super) fn route_name(route: crate::operations::SftpRoute) -> &'static str {
+    use crate::operations::SftpRoute;
+    match route {
+        SftpRoute::Upload => "local → SSH",
+        SftpRoute::Download => "SSH → local",
+        SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream | SftpRoute::Relay => "SSH → SSH",
+    }
 }
 
 fn disabled(job: &Job) -> Vec<Row> {

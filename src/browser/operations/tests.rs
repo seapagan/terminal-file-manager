@@ -333,13 +333,13 @@ fn terminal_or_active_jobs_cannot_bypass_retry_and_reconciliation_guards() {
             record.entries[0].outcome = outcome;
             controller.complete_operation(Update::Finished { id: 100, record });
         }
-        assert!(retry(&mut controller, &mut queue, 100).is_err());
+        assert!(retry(&mut controller, &mut queue, None, 100).is_err());
         assert!(reconcile(&mut controller, &mut queue, 100, None).is_err());
         assert!(controller.app.operations.dialog.is_none());
         assert_eq!(controller.app.operations.history.len(), 1);
         assert!(queue.next(Duration::ZERO).is_none());
     }
-    assert!(retry(&mut controller, &mut queue, 999).is_err());
+    assert!(retry(&mut controller, &mut queue, None, 999).is_err());
     assert!(reconcile(&mut controller, &mut queue, 999, None).is_err());
     assert_eq!(
         fs::read(root.path().join("source")).unwrap(),

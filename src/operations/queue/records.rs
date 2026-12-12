@@ -7,7 +7,10 @@ pub(in crate::operations) fn unsuccessful(plan: &Plan, outcome: Outcome, detail:
             .iter()
             .filter_map(|entry| {
                 let (source, destination) = if plan.sftp.is_some() {
-                    plan.operation_paths(entry).ok()?
+                    (
+                        plan.operation_source(entry).ok()?,
+                        plan.operation_target(entry).ok().flatten(),
+                    )
                 } else {
                     (
                         entry.local_path().clone().into(),

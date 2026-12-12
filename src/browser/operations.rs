@@ -28,6 +28,11 @@ fn submit(controller: &mut Controller, queue: &mut Queue) {
 }
 
 pub(super) fn submit_with_pool(controller: &mut Controller, queue: &mut Queue, pool: &Pool) {
+    if let Some(request) = controller.app.transfer.request.take()
+        && let Err(error) = submit_transfer(controller, queue, pool, request)
+    {
+        controller.app.reject_operation(error.to_string());
+    }
     submit_intents(controller, queue, Some(pool));
 }
 
@@ -46,7 +51,7 @@ fn submit_intents(controller: &mut Controller, queue: &mut Queue, pool: Option<&
                 queue.cancel(id);
                 Ok(())
             }
-            Intent::Retry(id) => retry(controller, queue, id),
+            Intent::Retry(id) => retry(controller, queue, pool, id),
             Intent::Reconcile(id) => reconcile(controller, queue, id, pool),
             Intent::SubmitRetry(plan, options, parent) => queue
                 .submit(plan.clone(), options)
@@ -56,6 +61,65 @@ fn submit_intents(controller: &mut Controller, queue: &mut Queue, pool: Option<&
             controller.app.reject_operation(error.to_string());
         }
     }
+}
+
+fn submit_transfer(
+    controller: &mut Controller,
+    queue: &mut Queue,
+    pool: &Pool,
+    request: crate::app::transfer::TransferRequest,
+) -> std::io::Result<()> {
+    use crate::operations::{OperationPath, Plan, SftpRoute};
+
+    let app = &controller.app;
+    let approval = if let Some(destination) = request.destination_pane
+        && request.incoming_name.is_none()
+    {
+        let target =
+            crate::app::transfer::TransferTarget::from_pane(&app.panes[destination], destination)?;
+        if target.path != request.destination {
+            return Err(std::io::Error::other(
+                "Destination changed. Reopen the transfer.",
+            ));
+        }
+        let route = match target.path {
+            OperationPath::Local(_) => SftpRoute::Download,
+            OperationPath::Sftp(_) => SftpRoute::Upload,
+        };
+        Plan::capture_sftp_transfer(
+            app,
+            pool,
+            request.source,
+            destination,
+            request.operation,
+            route,
+            request.options,
+        )?
+    } else {
+        Plan::approve_sftp_target(
+            app,
+            pool,
+            request.source,
+            request.destination,
+            request.operation,
+            request.options,
+            request.incoming_name,
+        )?
+    };
+    register_sftp(controller, queue, approval, None)
+}
+
+fn register_sftp(
+    controller: &mut Controller,
+    queue: &mut Queue,
+    approval: crate::operations::SftpApproval,
+    retry_of: Option<u64>,
+) -> std::io::Result<()> {
+    let plan = approval.plan().clone();
+    let (_, options) = plan.approved_sftp_route().expect("approved SFTP route");
+    let id = queue.submit_sftp(approval)?;
+    controller.register_operation(id, plan, options, retry_of);
+    Ok(())
 }
 
 fn reconcile(
@@ -96,7 +160,12 @@ fn reconcile(
     Ok(())
 }
 
-fn retry(controller: &mut Controller, queue: &mut Queue, id: u64) -> std::io::Result<()> {
+fn retry(
+    controller: &mut Controller,
+    queue: &mut Queue,
+    pool: Option<&Pool>,
+    id: u64,
+) -> std::io::Result<()> {
     let job = controller
         .app
         .operations
@@ -109,41 +178,69 @@ fn retry(controller: &mut Controller, queue: &mut Queue, id: u64) -> std::io::Re
     })?;
     let plan = job.plan.retry(record)?;
     let options = job.options;
-    if matches!(
-        plan.operation,
-        crate::operations::Operation::Delete | crate::operations::Operation::Trash
-    ) {
-        let preview_id = queue.preview(plan.clone())?;
-        let base = plan.operands[0]
-            .local_path()
-            .parent()
-            .unwrap_or(plan.operands[0].local_path())
-            .to_owned();
-        controller.app.operations.show_history = false;
-        controller.app.operations.scroll = 0;
-        controller.app.operations.dialog = Some(Dialog::Operation(Box::new(
-            crate::operations::OperationDialog {
-                editors: Default::default(),
-                plan,
-                pane: controller.app.active,
-                native_target: base.clone(),
-                base,
-                text: String::new(),
-                incoming: String::new(),
-                edited: false,
-                field: 0,
-                options,
-                ready: false,
-                preview_id: Some(preview_id),
-                track_scope: false,
-                retry_of: Some(id),
-                error: None,
-            },
-        )));
-        return Ok(());
+    submit_retry(controller, queue, pool, id, plan, options)
+}
+
+fn submit_retry(
+    controller: &mut Controller,
+    queue: &mut Queue,
+    pool: Option<&Pool>,
+    id: u64,
+    plan: crate::operations::Plan,
+    options: crate::operations::Options,
+) -> std::io::Result<()> {
+    use crate::operations::Operation;
+
+    match (plan.approved_sftp_route(), plan.operation) {
+        (Some(_), _) => {
+            let pool = pool.ok_or_else(|| std::io::Error::other("SSH worker pool unavailable"))?;
+            register_sftp(controller, queue, plan.approve_sftp_retry(pool)?, Some(id))
+        }
+        (None, Operation::Delete | Operation::Trash) => {
+            preview_retry(controller, queue, id, plan, options)
+        }
+        (None, _) => {
+            let next = queue.submit(plan.clone(), options)?;
+            controller.register_operation(next, plan, options, Some(id));
+            Ok(())
+        }
     }
-    let next = queue.submit(plan.clone(), options)?;
-    controller.register_operation(next, plan, options, Some(id));
+}
+
+fn preview_retry(
+    controller: &mut Controller,
+    queue: &mut Queue,
+    id: u64,
+    plan: crate::operations::Plan,
+    options: crate::operations::Options,
+) -> std::io::Result<()> {
+    let preview_id = queue.preview(plan.clone())?;
+    let base = plan.operands[0]
+        .local_path()
+        .parent()
+        .unwrap_or(plan.operands[0].local_path())
+        .to_owned();
+    controller.app.operations.show_history = false;
+    controller.app.operations.scroll = 0;
+    controller.app.operations.dialog = Some(Dialog::Operation(Box::new(
+        crate::operations::OperationDialog {
+            editors: Default::default(),
+            plan,
+            pane: controller.app.active,
+            native_target: base.clone(),
+            base,
+            text: String::new(),
+            incoming: String::new(),
+            edited: false,
+            field: 0,
+            options,
+            ready: false,
+            preview_id: Some(preview_id),
+            track_scope: false,
+            retry_of: Some(id),
+            error: None,
+        },
+    )));
     Ok(())
 }
 

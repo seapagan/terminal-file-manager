@@ -72,7 +72,7 @@ fn reconciliation_without_evidence_keeps_the_original_quarantined_claims() {
         options: Options::default(),
         cancel: Arc::new(false.into()),
         preview: false,
-        inspection_runtime: None,
+        runtime: None,
         reconciliation: Some(unsuccessful(
             &plan,
             Outcome::OutcomeUnknown,
@@ -339,7 +339,9 @@ fn unavailable_sftp_fixture() -> (tempfile::TempDir, Plan, Record) {
     );
     record.entries[0].destination = Some(OperationPath::Sftp(remote_path(b"/destination/source")));
     record.entries[0].recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
-        stage: remote_path(b"/destination/.tfm-stage-test"),
+        stage: Some(OperationPath::Sftp(remote_path(
+            b"/destination/.tfm-stage-test",
+        ))),
         phase: SftpRecoveryPhase::Publication,
         last_acknowledged: Some(SftpRecoveryPhase::StageVerified),
         writer: SftpWriterState::Closed,

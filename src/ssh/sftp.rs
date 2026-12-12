@@ -65,6 +65,15 @@ impl Session {
         require_directory(self.list_sftp_path(target, None).await?)
     }
 
+    /// List an exact operation directory with the caller's cancellation signal.
+    pub(crate) async fn list_sftp_operation(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<Directory> {
+        require_directory(self.list_sftp_path(Target::List(path), cancelled).await?)
+    }
+
     /// List the initial browser location, resolving explicit relative paths on the server.
     ///
     /// # Errors

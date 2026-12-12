@@ -40,6 +40,13 @@ pub enum Event {
         stage: Stage,
         bytes: u64,
     },
+    ReserveDestination(super::OperationPath),
+    SftpProgress {
+        source: super::OperationPath,
+        destination: super::OperationPath,
+        stage: Stage,
+        bytes: u64,
+    },
     Conflict {
         source: Box<Entry>,
         destination: Box<Entry>,

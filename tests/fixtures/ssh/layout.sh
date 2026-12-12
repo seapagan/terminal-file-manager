@@ -6,8 +6,14 @@ suite=$1/suite
 mkdir -p "$suite/child" "$suite/empty"
 chmod 755 "$1" "$suite" "$suite/child" "$suite/empty"
 if [ "${3:-container}" = container ]; then
-    mkdir -p "$suite/denied" "$suite/staging"
-    chmod 755 "$suite/staging"
+    mkdir -p "$suite/denied" "$suite/staging/transfers/partial-tree"
+    chmod 755 "$suite/staging" "$suite/staging/transfers" "$suite/staging/transfers/partial-tree"
+    touch "$suite/staging/transfers/transfer-ready"
+    ln -s missing-transfer-target "$suite/staging/transfers/transfer-link"
+    printf 'copy fixture\n' > "$suite/staging/transfers/copy-source"
+    printf 'keep remote contents\n' > "$suite/staging/transfers/partial-tree/conflict"
+    chmod 644 "$suite/staging/transfers/transfer-ready" "$suite/staging/transfers/copy-source" \
+        "$suite/staging/transfers/partial-tree/conflict"
     chmod 000 "$suite/denied"
 fi
 touch "$suite/child/child-marker"

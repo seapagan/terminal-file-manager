@@ -64,6 +64,7 @@ fn execute_ready(
 }
 
 mod directory;
+pub(super) mod sftp;
 
 struct Worker<'a, F> {
     mounts: super::mounts::Mounts,
@@ -177,7 +178,13 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         previous: Entry,
     ) -> Result<Option<(PathBuf, Option<Entry>)>> {
         let newer_available = newer_available(source, &previous);
-        let decision = self.conflict_decision(source, &previous, newer_available);
+        let decision = conflict_decision(
+            &mut self.policies,
+            self.notify,
+            source,
+            &previous,
+            newer_available,
+        );
         self.check_cancel()?;
         match decision {
             Decision::Replace => Ok(Some((destination.into(), Some(previous)))),
@@ -191,33 +198,6 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
                 Ok(None)
             }
             _ => Ok(None),
-        }
-    }
-
-    fn conflict_decision(
-        &mut self,
-        source: &Entry,
-        previous: &Entry,
-        newer_available: bool,
-    ) -> Decision {
-        let class = (source.kind, previous.kind);
-        let decision = self
-            .policies
-            .iter()
-            .find(|(key, _)| *key == class)
-            .map(|(_, decision)| decision.clone())
-            .unwrap_or_else(|| {
-                (self.notify)(Event::Conflict {
-                    source: Box::new(source.clone()),
-                    destination: Box::new(previous.clone()),
-                    newer_available,
-                })
-            });
-        if let Decision::All(decision) = decision {
-            self.policies.push((class, *decision.clone()));
-            *decision
-        } else {
-            decision
         }
     }
 
@@ -392,6 +372,33 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         } else {
             Ok(())
         }
+    }
+}
+
+fn conflict_decision(
+    policies: &mut Vec<((EntryKind, EntryKind), Decision)>,
+    notify: &mut (impl FnMut(Event) -> Decision + ?Sized),
+    source: &Entry,
+    previous: &Entry,
+    newer_available: bool,
+) -> Decision {
+    let class = (source.kind, previous.kind);
+    let decision = policies
+        .iter()
+        .find(|(key, _)| *key == class)
+        .map(|(_, decision)| decision.clone())
+        .unwrap_or_else(|| {
+            notify(Event::Conflict {
+                source: Box::new(source.clone()),
+                destination: Box::new(previous.clone()),
+                newer_available,
+            })
+        });
+    if let Decision::All(decision) = decision {
+        policies.push((class, *decision.clone()));
+        *decision
+    } else {
+        decision
     }
 }
 

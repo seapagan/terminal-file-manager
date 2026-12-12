@@ -28,7 +28,7 @@ async fn a_deferred_metadata_path_is_not_sent_to_a_replacement_host() {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", "\x1b[B"),
+        ("SSH files", "\x1b[B"),
         ("entry-", "\x1bs"),
         ("Connected to", "\t\r"),
         ("Authentication", &next),

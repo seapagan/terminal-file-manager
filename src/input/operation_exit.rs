@@ -15,6 +15,7 @@ pub(super) fn request(controller: &mut Controller, save: bool) {
             return;
         }
     };
+    controller.app.transfer = Default::default();
     controller.app.operations.resume_dialog();
     if let Some(Dialog::Operation(dialog)) = controller.app.operations.dialog.take() {
         super::operation_dialog::cancel_preview(controller, &dialog);

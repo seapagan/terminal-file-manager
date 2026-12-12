@@ -88,14 +88,14 @@ pub(super) fn buttons(app: &App, narrow: bool) -> Vec<Button> {
                 KeyCode::Char('c'),
             ),
         ],
-        Some(Dialog::Operation(dialog)) => operation(dialog, narrow),
+        Some(Dialog::Operation(dialog)) => operation(app, dialog, narrow),
         None if app.operations.show_history => history(app, narrow),
         None if !app.operations.conflicts.is_empty() => conflict(app, narrow),
         _ => vec![("Esc Return", KeyCode::Esc)],
     }
 }
 
-fn operation(dialog: &crate::operations::OperationDialog, narrow: bool) -> Vec<Button> {
+fn operation(app: &App, dialog: &crate::operations::OperationDialog, narrow: bool) -> Vec<Button> {
     match dialog.plan.operation {
         Operation::Delete | Operation::Trash => destructive(dialog.plan.operation, narrow),
         operation => {
@@ -120,6 +120,14 @@ fn operation(dialog: &crate::operations::OperationDialog, narrow: bool) -> Vec<B
                     },
                     KeyCode::F(2),
                 ));
+            }
+            if app
+                .transfer
+                .form
+                .as_ref()
+                .is_some_and(|form| form.destinations.len() > 1)
+            {
+                buttons.push(("F3 Destination", KeyCode::F(3)));
             }
             buttons
         }
@@ -214,6 +222,16 @@ pub(super) fn enabled(app: &App, key: KeyCode) -> bool {
     let Some(Dialog::Operation(dialog)) = &app.operations.dialog else {
         return conflict_enabled(app, key);
     };
+    if key == KeyCode::Enter
+        && app
+            .transfer
+            .form
+            .as_ref()
+            .and_then(crate::app::transfer::TransferForm::unavailable)
+            .is_some()
+    {
+        return false;
+    }
     match (dialog.plan.operation, key) {
         (Operation::Trash | Operation::Delete, KeyCode::Char('T' | 'D')) => {
             dialog.ready && dialog.plan.preview.is_some() && dialog.error.is_none()

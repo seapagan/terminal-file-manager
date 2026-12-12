@@ -26,6 +26,22 @@ impl<'a> SftpStage<'a> {
         self.verification
     }
 
+    /// No-follow attributes captured during stage verification.
+    pub(crate) fn attributes(&self) -> &FileAttributes {
+        &self.attributes
+    }
+
+    /// Bind captured destination evidence to the caller's approved snapshot.
+    pub(crate) fn require_destination(
+        &self,
+        expected: Option<&FileAttributes>,
+    ) -> Result<(), SftpMutation> {
+        self.guards
+            .as_ref()
+            .ok_or_else(|| invalid("No guarded SFTP destination evidence"))?
+            .require_previous(expected)
+    }
+
     /// Publish a validated stage beside its staging path.
     ///
     /// # Errors
@@ -53,6 +69,17 @@ impl<'a> SftpStage<'a> {
         mode: SftpCommit,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<SftpPublication<'a>, SftpPublicationFailure> {
+        self.publish_with_stage(destination, mode, cancelled)
+            .await
+            .map_err(|failure| failure.0)
+    }
+
+    pub(crate) async fn publish_with_stage(
+        self,
+        destination: &[u8],
+        mode: SftpCommit,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> Result<SftpPublication<'a>, Box<(SftpPublicationFailure, Option<Self>)>> {
         let path = SftpString::from(destination);
         let result = match self.approves(destination, mode) {
             Ok(()) => {
@@ -66,12 +93,19 @@ impl<'a> SftpStage<'a> {
             }
             Err(error) => Err(error),
         };
-        let stage_remains = result.map_err(|error| SftpPublicationFailure {
-            stage: self.path.clone(),
-            destination: path.clone(),
-            verified_bytes: self.attributes.size.unwrap_or_default(),
-            error,
-        })?;
+        let stage_remains = match result {
+            Ok(stage_remains) => stage_remains,
+            Err(error) => {
+                let known = matches!(error, SftpMutation::Failed(_));
+                let failure = SftpPublicationFailure {
+                    stage: self.path.clone(),
+                    destination: path,
+                    verified_bytes: self.attributes.size.unwrap_or_default(),
+                    error,
+                };
+                return Err(Box::new((failure, known.then_some(self))));
+            }
+        };
         Ok(SftpPublication {
             destination: path,
             remaining_stage: stage_remains.then_some(self),

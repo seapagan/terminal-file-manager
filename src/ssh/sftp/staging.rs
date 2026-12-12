@@ -1,5 +1,7 @@
 //! Exclusive SFTP staging and acknowledgement tracking.
 mod guards;
+#[path = "mutation.rs"]
+mod mutation;
 mod publication;
 pub use publication::{SftpPublication, SftpPublicationFailure};
 mod receipt;

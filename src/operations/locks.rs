@@ -98,6 +98,14 @@ impl Coordinator {
         Ok(true)
     }
 
+    pub(super) fn reserve_destination(
+        &mut self,
+        job: u64,
+        path: super::OperationPath,
+    ) -> io::Result<bool> {
+        self.extend(job, [transfer_destination_claim(path)?])
+    }
+
     /// Claim newly allocated private objects before payload writes, including native aliases.
     ///
     /// # Errors
@@ -114,6 +122,10 @@ impl Coordinator {
             Claim::Native(stage_claim(root)?),
             Claim::Native(stage_claim(payload)?),
         ];
+        self.extend(job, additions)
+    }
+
+    fn extend<const N: usize>(&mut self, job: u64, additions: [Claim; N]) -> io::Result<bool> {
         if self
             .claims
             .iter()
@@ -168,11 +180,11 @@ fn sftp_footprint(plan: &Plan) -> io::Result<Vec<Claim>> {
         claims.push(Claim::Native(staging));
     }
     for entry in &plan.operands {
-        let (source, target) = plan.operation_paths(entry)?;
-        claims.push(sftp_source_claim(plan, entry, source)?);
-        claims.push(transfer_destination_claim(
-            target.ok_or_else(|| invalid("Missing transfer destination"))?,
-        )?);
+        let source = plan.operation_source(entry)?;
+        if let Ok(Some(target)) = plan.operation_target(entry) {
+            claims.push(sftp_source_claim(plan, entry, source)?);
+            claims.push(transfer_destination_claim(target)?);
+        }
     }
     Ok(claims)
 }

@@ -332,8 +332,8 @@ A server can overwrite a file created between LSTAT and rename. OpenSSH uses a
 similar stat-and-rename fallback when server-side hardlink is unavailable.
 SFTPGo issue #2068 documents overwrite on standard rename. This window applies
 to the SFTP fallback. Native local operations keep their no-clobber guarantees.
-User-facing remote mutations remain disabled until the transfer routes pass
-review. [OpenSSH rename](https://sources.debian.org/src/openssh/1:10.0p1-7~bpo12%2B1/sftp-server.c/#L3411)
+Local ↔ SSH copy and move use this publication contract through F5 and F6. Each
+job retains its approved authenticated connection while queued and running. [OpenSSH rename](https://sources.debian.org/src/openssh/1:10.0p1-7~bpo12%2B1/sftp-server.c/#L3411)
 · [SFTPGo #2068](https://github.com/drakkan/sftpgo/issues/2068)
 
 The [M0 dependency handover](m0-dependency-feasibility.md) records earlier
@@ -548,20 +548,19 @@ residual risk. A successful delete callback with no recycled item is a critical
 incident, never Trash success. Native recoverability tests use owned fixtures and
 supported Shell moves; Linux cross-builds do not establish this native proof.
 
-M4 will use the shared operation queue for local and SFTP transfers. Its active
-limit will come from the existing configuration file at startup, default to two,
-and accept integers from one without an arbitrary application maximum. SSH
-channel admission remains independent. Both same-endpoint client streaming and
-cross-endpoint relay require explicit route approval. Genuine server-to-server
-transfer remains post-v1.
+The shared operation queue runs local and Local ↔ SSH transfers. Its active
+limit comes from configuration and defaults to two. SSH channel admission
+remains independent. File payloads stream through bounded buffers into an
+exclusive stage. Recursive copies merge directories. Moves recheck each
+committed destination and its source before removal. Incomplete branches
+retain the source directory. Retry skips committed entries and requires the
+original verified endpoint and authentication identity.
 
-The approved M4 exit policy distinguishes active local writers from remote
-requests with unconfirmed outcomes and abandoned stages. Stop local writers,
-bound remote draining and attempt practical reconciliation. If uncertainty
-remains, the manager will explain the known and unknown outcomes and permit
-explicitly confirmed exit with proportionate retained recovery information.
-The existing critical-incident acknowledgement remains in force. This policy
-awaits implementation.
+Safe exit waits for local writers and drains outstanding remote mutations
+within a bounded interval. TFM attempts read-only reconciliation under the
+original claims. If uncertainty remains, explicitly confirmed exit saves a
+private report of the known outcomes and affected paths. The existing
+critical-incident acknowledgement remains in force.
 
 Viewer, search and comparison must remain bounded and cancellable. Incomplete
 or failed scans never prove equality or authorize deletion. Optional

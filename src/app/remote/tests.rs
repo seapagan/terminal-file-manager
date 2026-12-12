@@ -135,7 +135,7 @@ fn raw_remote_names_distinguish_equal_display_text_through_sort_and_filter() {
 }
 
 #[test]
-fn remote_rows_cannot_dispatch_native_work_and_local_navigation_still_works() {
+fn unauthenticated_remote_rows_cannot_dispatch_transfers() {
     let root = tempfile::tempdir().unwrap();
     let child = root.path().join("subdir");
     std::fs::create_dir(&child).unwrap();
@@ -170,14 +170,14 @@ fn remote_rows_cannot_dispatch_native_work_and_local_navigation_still_works() {
     controller.dispatch(Action::FocusPane, &geometry);
     assert_remote_actions_blocked(&mut controller, &geometry);
     controller.dispatch(Action::FocusPane, &geometry);
-    assert_opposite_remote_actions_blocked(&mut controller, &geometry);
+    assert_unauthenticated_uploads_blocked(&mut controller, &geometry);
     let requests = controller.dispatch(Action::Enter, &geometry);
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].pane, 0);
     assert_eq!(*requests[0].local_path(), child);
 }
 
-fn assert_opposite_remote_actions_blocked(controller: &mut Controller, geometry: &ui::Geometry) {
+fn assert_unauthenticated_uploads_blocked(controller: &mut Controller, geometry: &ui::Geometry) {
     assert_eq!(controller.app.active, 0);
     assert!(controller.app.panes[0].current().is_some());
     for action in [
@@ -192,7 +192,7 @@ fn assert_opposite_remote_actions_blocked(controller: &mut Controller, geometry:
         );
         assert_eq!(
             controller.app.status.to_string(),
-            "Transfers involving an SSH pane are unavailable"
+            "Not started: Wait for a current authenticated SFTP listing"
         );
         assert!(controller.app.operations.dialog.is_none());
         assert!(controller.app.operations.outbox.is_empty());
@@ -483,7 +483,7 @@ fn assert_pane_chrome(app: &App, theme: &Theme) {
     };
     for (id, area, corner, title) in [
         (0, left, "┌", "/local"),
-        (1, right, "╔", "SSH read-only /remote-�"),
+        (1, right, "╔", "SSH files /remote-�"),
     ] {
         let marker = if app.active == id { "> " } else { "  " };
         assert!(line(area, area.y).starts_with(&format!("{corner}{marker}{title}")));
@@ -511,6 +511,7 @@ fn ssh_pane_border_setting_validates_and_round_trips() {
 mod layout;
 mod parity;
 mod recovery;
+mod transfers;
 
 #[test]
 fn narrow_ssh_pane_headers_keep_the_disconnection_label_visible() {

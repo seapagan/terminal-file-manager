@@ -109,15 +109,26 @@ fn target(job: &Job) -> String {
     if job.plan.operands.len() > 1 {
         return format!("{} selected entries", job.plan.operands.len());
     }
-    let path = if job.plan.operation.creates_entry() {
-        job.plan.destination.as_deref()
-    } else {
-        job.plan
-            .operands
-            .first()
-            .map(|entry| entry.local_path().as_path())
+    if job.plan.operation.creates_entry() {
+        return job
+            .plan
+            .destination
+            .as_deref()
+            .map_or_else(String::new, display_name);
+    }
+    let Some(entry) = job.plan.operands.first() else {
+        return String::new();
     };
-    path.map_or_else(String::new, display_name)
+    if let Some(raw) = entry.remote_name() {
+        let name = str::from_utf8(raw).map_or_else(
+            |_| std::borrow::Cow::Owned(raw.escape_ascii().to_string()),
+            std::borrow::Cow::Borrowed,
+        );
+        return format!("“{name}”");
+    }
+    entry
+        .native_path()
+        .map_or_else(String::new, |path| display_name(path))
 }
 
 fn display_name(path: &std::path::Path) -> String {

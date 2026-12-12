@@ -30,7 +30,7 @@ prepare() {
     prepare_keys "$password" "$passphrase"
     chmod 755 "$seed"
     cp /opt/tfm-ssh/{layout,sftpgo}.sh "$seed"
-    printf '{"version":16,"users":[{"id":1,"status":1,"username":"tfm","password":"%s","home_dir":"/tmp/tfm-home","public_keys":["%s","%s"],"permissions":{"/":["list","download"],"/suite/staging":["list","download","upload","rename","overwrite"]}}]}\n' \
+    printf '{"version":16,"users":[{"id":1,"status":1,"username":"tfm","password":"%s","home_dir":"/tmp/tfm-home","public_keys":["%s","%s"],"permissions":{"/":["list","download"],"/suite/staging":["list","download","upload","rename","overwrite"],"/suite/staging/transfers":["list","download","upload","rename","overwrite","delete","chmod","chtimes"]}}]}\n' \
         "$(cat "$seed/password")" "$(cat "$root/client.pub")" "$(cat "$root/encrypted.pub")" > "$seed/users.json"
     chmod 644 "$seed"/{password,host,jump-mfa,jump-entry,authorized_keys,users.json,layout.sh,sftpgo.sh}
     ssh-agent -a "$SSH_AUTH_SOCK" >/dev/null
@@ -57,7 +57,7 @@ run_counted_contract() {
     local expected=$1 seconds=$2 result
     shift 2
     result=$(mktemp "$root/contract.XXXXXXXX")
-    timeout -k 5s "$seconds" /opt/tfm-ssh/contract "$@" | tee "$result"
+    timeout -k 5s "$seconds" /opt/tfm-ssh/contract "$@" 2>&1 | bash "$0" redact | tee "$result"
     if [[ $(grep -c "^test result: ok\. $expected passed; 0 failed; 0 ignored;" "$result") != 1 ]]; then
         printf 'SSH fixture expected %s successful scenarios for %s\n' "$expected" "$*" >&2
         return 1
@@ -79,9 +79,10 @@ run_contract() {
     TFM_SSH_INTEROP_PASSPHRASE=$(cat "$root/passphrase")
     export TFM_SSH_INTEROP_PASSPHRASE
     wait_for_ssh 2022
-    run_counted_contract 7 90s --ignored --test-threads=1 --show-output --exact \
+    run_counted_contract 8 90s --ignored --test-threads=1 --show-output --exact \
         interoperability::{authentication,browsing,host_identity,listings,recovery} \
-        interoperability::primitives::{read_primitives,staging_primitives}
+        interoperability::primitives::{read_primitives,staging_primitives} \
+        interoperability::transfers::local_ssh_moves_round_trip
     if [[ "$1" == debian ]]; then
         wait_for_ssh 2023
         wait_for_ssh 2024

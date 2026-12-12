@@ -45,7 +45,7 @@ impl Queue {
         plan: Plan,
         record: Record,
         leases: Vec<Arc<crate::workers::Connection>>,
-        inspection_runtime: Option<tokio::runtime::Handle>,
+        runtime: Option<tokio::runtime::Handle>,
     ) -> io::Result<()> {
         if self.tokens.contains_key(&id)
             || !record.reconcilable()
@@ -65,7 +65,7 @@ impl Queue {
                 cancel: cancel.clone(),
                 preview: false,
                 reconciliation: Some(record),
-                inspection_runtime,
+                runtime,
             })
             .map_err(|_| io::Error::other("Operation queue unavailable"))?;
         self.tokens.insert(id, cancel);
