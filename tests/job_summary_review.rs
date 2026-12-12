@@ -19,7 +19,7 @@ fn fixture() -> (tempfile::TempDir, Controller, EntryResult) {
     let mut plan = Plan::paths(Operation::Copy, vec![native], Some(root.path().into())).unwrap();
     plan.operands[0].path = Some(path.clone());
     let result = EntryResult {
-        source: path,
+        source: path.into(),
         destination: None,
         kind: terminal_file_manager::fs::EntryKind::File,
         outcome: Outcome::Completed,
@@ -131,19 +131,24 @@ fn final_missing_root_result_is_distinct_from_pending() {
     assert!(draw(&c.app, 80).contains("Unrecorded"));
 }
 
-#[test]
-fn large_final_summary_stays_compact_and_refreshes_on_finish() {
-    let (_root, mut c, result) = fixture();
-    let mut entries: Vec<_> = (0..20_000)
+fn large_failure_record(result: &EntryResult) -> Vec<EntryResult> {
+    let source = result.source.as_local().unwrap();
+    (0..20_000)
         .map(|i| {
             let mut entry = result.clone();
-            entry.source.push(format!("child-{i}"));
+            entry.source = source.join(format!("child-{i}")).into();
             entry.outcome = Outcome::Failed;
             entry.detail = format!("distinct failure {i}");
             entry
         })
-        .collect();
-    entries.push(result.clone());
+        .chain(std::iter::once(result.clone()))
+        .collect()
+}
+
+#[test]
+fn large_final_summary_stays_compact_and_refreshes_on_finish() {
+    let (_root, mut c, result) = fixture();
+    let entries = large_failure_record(&result);
     let start = std::time::Instant::now();
     c.complete_operation(Update::Finished {
         id: 1,

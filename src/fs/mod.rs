@@ -9,7 +9,7 @@ mod totals;
 mod windows_native;
 
 pub use rules::IgnoreContext;
-mod remote;
+pub(crate) mod remote;
 pub(crate) use remote::RemoteEntry;
 use std::ffi::OsString;
 use std::fs::{self, Metadata};

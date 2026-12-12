@@ -28,8 +28,8 @@ fn fixture() -> (tempfile::TempDir, App) {
             .iter()
             .enumerate()
             .map(|(i, e)| EntryResult {
-                source: e.local_path().clone(),
-                destination: Some(root.path().join(format!("unique-trash-{i}"))),
+                source: e.local_path().clone().into(),
+                destination: Some(root.path().join(format!("unique-trash-{i}")).into()),
                 kind: e.kind,
                 outcome: Outcome::Completed,
                 bytes: e.size.unwrap(),
@@ -256,7 +256,7 @@ fn source_root_elision_keeps_rows_relative_and_native_identities_unchanged() {
         .zip(&mut job.record.as_mut().unwrap().entries)
     {
         operand.path = Some(root.join(&operand.name));
-        result.source = operand.local_path().clone();
+        result.source = operand.local_path().clone().into();
     }
     let (text, geometry) = draw(&app, 80, 24);
     assert!(text.contains("…"), "{text}");
@@ -358,7 +358,7 @@ fn evidence_preserves_invalid_native_bytes_and_escapes_terminal_controls() {
     let (_root, mut app) = fixture();
     let native = std::path::PathBuf::from(OsString::from_vec(b"/source/bad-\xff\x1b".to_vec()));
     let record = app.operations.history[0].record.as_mut().unwrap();
-    record.entries[0].source = native.clone();
+    record.entries[0].source = native.clone().into();
     record.entries[0].outcome = Outcome::Failed;
     record.entries[0].detail = "recorded error \u{1b} \u{202e}".into();
     app.operations.history[0].state = JobState::Partial;
@@ -374,7 +374,7 @@ fn evidence_preserves_invalid_native_bytes_and_escapes_terminal_controls() {
     assert!(!all.contains('\u{1b}'));
     assert_eq!(
         app.operations.history[0].record.as_ref().unwrap().entries[0].source,
-        native
+        native.into()
     );
 }
 

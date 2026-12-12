@@ -60,7 +60,9 @@ pub(super) fn dispatch_event(
         pool.submit(request);
     }
     config.synchronize(controller);
-    super::operations::submit(controller, jobs);
+    super::operations::submit_with_pool(controller, jobs, pool);
+    super::operations::inspect_sftp_on_exit(controller, jobs, pool);
+    super::operations::finish_sftp_exit(controller, config.ssh_storage_path().as_deref());
     super::clipboard::submit(controller, clipboard, pool);
     Ok(())
 }

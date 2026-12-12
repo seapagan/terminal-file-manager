@@ -182,7 +182,7 @@ fn remote_literal(path: &[u8]) -> Result<String, String> {
     })
 }
 
-fn sftp_url(path: &[u8], endpoint: &Endpoint) -> String {
+pub(crate) fn sftp_url(path: &[u8], endpoint: &Endpoint) -> String {
     use std::fmt::Write;
     let host = if endpoint.host.contains(':') {
         format!("[{}]", endpoint.host)

@@ -40,6 +40,13 @@ pub enum Event {
         stage: Stage,
         bytes: u64,
     },
+    ReserveDestination(super::OperationPath),
+    SftpProgress {
+        source: super::OperationPath,
+        destination: super::OperationPath,
+        stage: Stage,
+        bytes: u64,
+    },
     Conflict {
         source: Box<Entry>,
         destination: Box<Entry>,
@@ -78,9 +85,9 @@ impl Outcome {
 #[derive(Clone, Debug)]
 pub struct EntryResult {
     pub trash: Option<TrashResult>,
-    pub recovery: Option<Box<super::Recovery>>,
-    pub source: PathBuf,
-    pub destination: Option<PathBuf>,
+    pub recovery: Option<super::Recovery>,
+    pub source: super::OperationPath,
+    pub destination: Option<super::OperationPath>,
     pub kind: EntryKind,
     pub outcome: Outcome,
     pub bytes: u64,

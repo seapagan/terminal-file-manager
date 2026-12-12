@@ -55,11 +55,26 @@ fn open(
     operation: Operation,
     geometry: &Geometry,
 ) -> std::io::Result<()> {
-    let pane = controller.app.active;
     if let Some(message) = routine_feedback(controller, operation, geometry) {
         controller.app.status = message.into();
         return Ok(());
     }
+    let dual = geometry.panes.iter().all(Option::is_some);
+    if matches!(operation, Operation::Copy | Operation::Move)
+        && controller.app.panes.iter().any(crate::app::Pane::is_remote)
+    {
+        return super::operation_transfer::open(controller, action, operation, dual);
+    }
+    open_native(controller, action, operation, geometry)
+}
+
+fn open_native(
+    controller: &mut Controller,
+    action: Action,
+    operation: Operation,
+    geometry: &Geometry,
+) -> std::io::Result<()> {
+    let pane = controller.app.active;
     let base = controller.app.panes[pane].local_path().clone();
     let destination = initial_destination(controller, operation);
     let mut plan = if operation == Operation::Mkdir {
@@ -99,7 +114,17 @@ fn routine_feedback(
     if pane.error.is_some() {
         return None;
     }
-    if !operation.creates_entry() && pane.eligible().is_empty() {
+    if !operation.creates_entry()
+        && if pane.is_remote() {
+            pane.current().is_none()
+                && !pane
+                    .visible
+                    .iter()
+                    .any(|&index| pane.marked(&pane.entries[index]))
+        } else {
+            pane.eligible().is_empty()
+        }
+    {
         return Some("No visible entry selected");
     }
     if matches!(operation, Operation::Copy | Operation::Move)
@@ -113,10 +138,17 @@ fn routine_feedback(
     None
 }
 
-fn open_dialog(controller: &mut Controller, plan: Plan, native_target: std::path::PathBuf) {
+pub(super) fn open_dialog(
+    controller: &mut Controller,
+    plan: Plan,
+    native_target: std::path::PathBuf,
+) {
     controller.app.operations.scroll = 0;
     let pane = controller.app.active;
-    let base = controller.app.panes[pane].local_path().clone();
+    let base = controller.app.panes[pane]
+        .native_path()
+        .cloned()
+        .unwrap_or_default();
     let text = initial_text(&plan, &native_target);
     let destructive = matches!(plan.operation, Operation::Delete | Operation::Trash);
     if destructive {
@@ -265,6 +297,9 @@ pub(super) fn handle(controller: &mut Controller, event: &Event, geometry: &Geom
 fn handle_dialog(controller: &mut Controller, dialog: Dialog, event: &Event, geometry: &Geometry) {
     controller.app.operations.dialog =
         super::operation_dialog::handle(controller, dialog, event, geometry);
+    if controller.app.operations.dialog.is_none() {
+        controller.app.transfer.form = None;
+    }
     if controller.app.operations.dialog.is_none()
         && !controller.app.operations.show_history
         && !controller.app.operations.conflicts.is_empty()

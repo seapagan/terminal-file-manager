@@ -1,4 +1,6 @@
 //! Local mutations share frozen operands and one path coordinator.
+mod backend;
+pub use backend::{OperationPath, SftpApproval, SftpPath, SftpRoute};
 mod execute;
 mod job_summary;
 mod locks;
@@ -10,7 +12,8 @@ mod preview;
 mod recovery;
 pub use model::{Dialog, Intent, Job, JobState, OperationDialog, PendingConflict, State};
 pub(crate) use model::{counts_summary, summary};
-pub use recovery::{Recovery, reconcile};
+pub(crate) use recovery::write_exit_report;
+pub use recovery::{Recovery, SftpRecovery, SftpRecoveryPhase, reconcile};
 mod queue;
 pub use preview::Preview;
 #[cfg(test)]
@@ -30,3 +33,6 @@ pub use results::{Decision, EntryResult, Event, Options, Outcome, Record, Stage,
 
 // Existing operation callers share the application notification vocabulary.
 pub use crate::notifications::{Notice, Severity as NoticeSeverity};
+
+/// Default number of concurrently active operation workers.
+pub const DEFAULT_CONCURRENCY: std::num::NonZeroUsize = std::num::NonZeroUsize::new(2).unwrap();

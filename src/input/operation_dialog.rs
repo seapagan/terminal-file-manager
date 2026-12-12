@@ -13,6 +13,7 @@ pub(super) fn handle(
     geometry: &crate::ui::Geometry,
 ) -> Option<Dialog> {
     match dialog {
+        Dialog::SftpExit { save } => super::operation_exit::sftp_exit(controller, save, event),
         Dialog::Exit { save } => super::operation_exit::choices(controller, save, event),
         Dialog::IncidentExit { save, typed } => {
             super::operation_exit::incident(controller, save, typed, event)
@@ -54,6 +55,10 @@ fn operation_key(
     }
     match key.code {
         KeyCode::Enter => submit(controller, dialog, geometry),
+        KeyCode::F(3) if controller.app.transfer.form.is_some() => {
+            super::operation_transfer::next_target(&mut controller.app, dialog);
+            true
+        }
         KeyCode::F(2) if matches!(dialog.plan.operation, Operation::Copy | Operation::Move) => {
             dialog.options.checksum = !dialog.options.checksum;
             true
@@ -155,6 +160,9 @@ fn submit(
         controller.app.status = "Cannot confirm; check the form or enlarge the terminal".into();
         return true;
     }
+    if controller.app.transfer.form.is_some() {
+        return submit_transfer(controller, dialog);
+    }
     match prepare(controller, dialog) {
         Ok(true) => {
             let intent = dialog.retry_of.map_or_else(
@@ -172,6 +180,18 @@ fn submit(
                 crate::notifications::Severity::Error,
                 format!("Operation not started: {error}"),
             );
+            true
+        }
+    }
+}
+
+fn submit_transfer(controller: &mut Controller, dialog: &mut OperationDialog) -> bool {
+    match super::operation_transfer::submit(&mut controller.app, dialog) {
+        Ok(()) => false,
+        Err(error) => {
+            let message = error.to_string();
+            controller.app.status = message.clone().into();
+            dialog.error = Some(message);
             true
         }
     }
@@ -211,11 +231,15 @@ fn prepare(controller: &mut Controller, dialog: &mut OperationDialog) -> io::Res
     Ok(true)
 }
 
-fn same_scope(a: &Plan, b: &Plan) -> bool {
+pub(super) fn same_scope(a: &Plan, b: &Plan) -> bool {
     a.operands.len() == b.operands.len()
         && a.operands.iter().all(|entry| {
             b.operands.iter().any(|other| {
                 entry.path == other.path
+                    && entry.remote_path() == other.remote_path()
+                    && (entry.remote.is_none()
+                        || (entry.size, entry.modified, entry.mode)
+                            == (other.size, other.modified, other.mode))
                     && entry.identity == other.identity
                     && entry.kind == other.kind
             })
@@ -273,30 +297,30 @@ fn rename_target(dialog: &OperationDialog) -> io::Result<PathBuf> {
 
 fn target(dialog: &OperationDialog) -> io::Result<PathBuf> {
     if dialog.edited {
-        typed_path(dialog)
+        typed_path(&dialog.text, &dialog.base)
     } else {
         Ok(dialog.native_target.clone())
     }
 }
 
-fn typed_path(dialog: &OperationDialog) -> io::Result<PathBuf> {
-    if dialog.text.is_empty() {
+pub(super) fn typed_path(text: &str, base: &std::path::Path) -> io::Result<PathBuf> {
+    if text.is_empty() {
         return Err(io::Error::other("Enter a destination path"));
     }
-    if dialog.text.contains('\0') {
+    if text.contains('\0') {
         return Err(io::Error::other(
             "Destination paths cannot contain null characters",
         ));
     }
-    let path = PathBuf::from(&dialog.text);
+    let path = PathBuf::from(text);
     Ok(if path.is_absolute() {
         path
     } else {
-        dialog.base.join(path)
+        base.join(path)
     })
 }
 
-fn validate_name(text: &str) -> io::Result<()> {
+pub(super) fn validate_name(text: &str) -> io::Result<()> {
     let path = std::path::Path::new(text);
     if text.contains('\0')
         || path.components().count() != 1

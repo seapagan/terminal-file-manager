@@ -104,19 +104,7 @@ pub(super) fn details(app: &App) -> Vec<Row> {
     }
     rows.push(Row::plain(crate::operations::summary(job)));
     rows.extend(route(app, job));
-    if let Some(Event::Progress {
-        source,
-        stage,
-        bytes,
-        ..
-    }) = &job.progress
-    {
-        rows.push(Row::plain(format!(
-            "Last observed stage: {} · {} · {bytes} current-file bytes observed",
-            stage_name(*stage),
-            source.display()
-        )));
-    }
+    add_progress(job, &mut rows);
     rows.extend(disabled(job));
     if let Some(record) = &job.record {
         rows.extend(results(record, &job.plan.operands));
@@ -124,11 +112,48 @@ pub(super) fn details(app: &App) -> Vec<Row> {
     rows
 }
 
+fn add_progress(job: &Job, rows: &mut Vec<Row>) {
+    match &job.progress {
+        Some(Event::Progress {
+            source,
+            stage,
+            bytes,
+            ..
+        }) => {
+            rows.push(progress_row(&source.display(), *stage, *bytes));
+        }
+        Some(Event::SftpProgress {
+            source,
+            destination,
+            stage,
+            bytes,
+        }) => {
+            rows.push(progress_row(source, *stage, *bytes));
+            rows.push(Row::key_value(
+                "Current destination",
+                destination.to_string(),
+            ));
+        }
+        _ => {}
+    }
+}
+
+fn progress_row(source: &impl std::fmt::Display, stage: Stage, bytes: u64) -> Row {
+    Row::plain(format!(
+        "Last observed stage: {} · {source} · {bytes} current-file bytes observed",
+        stage_name(stage),
+    ))
+}
+
 fn results(record: &crate::operations::Record, operands: &[crate::fs::Entry]) -> Vec<Row> {
     let mut rows = Vec::new();
     rows.push(Row::plain(format!("Observed bytes: {}", record.bytes())));
-    let root =
-        crate::ui::modal::common_root(record.entries.iter().map(|entry| entry.source.as_path()));
+    let root = crate::ui::modal::common_root(
+        record
+            .entries
+            .iter()
+            .filter_map(|entry| entry.source.as_local()),
+    );
     if let Some(root) = &root {
         rows.push(Row::styled(
             format!("Results from: {}", root.display()),
@@ -137,13 +162,16 @@ fn results(record: &crate::operations::Record, operands: &[crate::fs::Entry]) ->
     }
     let operands: std::collections::HashMap<_, _> = operands
         .iter()
-        .map(|entry| (entry.local_path().as_path(), entry))
+        .filter_map(|entry| Some((entry.native_path()?.as_path(), entry)))
         .collect();
     for entry in &record.entries {
         rows.extend(result(
             entry,
             root.as_deref(),
-            operands.get(entry.source.as_path()).copied(),
+            entry
+                .source
+                .as_local()
+                .and_then(|path| operands.get(path).copied()),
         ));
     }
     rows
@@ -156,26 +184,46 @@ fn route(app: &App, job: &Job) -> Vec<Row> {
         .duration_since(job.started)
         .unwrap_or_default()
         .as_secs();
-    let mut rows = vec![Row::plain(format!(
-        "Route: local → local; elapsed ~{elapsed}s"
-    ))];
+    let route = job.plan.approved_sftp_route();
+    let label = route.map_or("local → local", |(route, _)| route_name(route));
+    let mut rows = vec![Row::plain(format!("Route: {label} · elapsed ~{elapsed}s"))];
     if let Some(id) = job.retry_of {
         rows.push(Row::plain(format!("Retry of job {id}")));
     }
     rows.extend(content::sources(&job.plan.operands));
     for operand in &job.plan.operands {
-        rows.push(Row::plain(format!(
-            "Planned source: {}",
-            native_path(operand.local_path())
-        )));
+        if route.is_some() {
+            if let Ok((source, destination)) = job.plan.operation_paths(operand) {
+                rows.push(Row::key_value("Planned source", source.to_string()));
+                if let Some(destination) = destination {
+                    rows.push(Row::key_value("Destination", destination.to_string()));
+                }
+            }
+        } else {
+            rows.push(Row::plain(format!(
+                "Planned source: {}",
+                native_path(operand.local_path())
+            )));
+        }
     }
-    if let Some(destination) = &job.plan.destination {
+    if route.is_none()
+        && let Some(destination) = &job.plan.destination
+    {
         rows.push(Row::plain(format!(
             "Destination: {}",
             native_path(destination)
         )));
     }
     rows
+}
+
+pub(super) fn route_name(route: crate::operations::SftpRoute) -> &'static str {
+    use crate::operations::SftpRoute;
+    match route {
+        SftpRoute::Upload => "local → SSH",
+        SftpRoute::Download => "SSH → local",
+        SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream | SftpRoute::Relay => "SSH → SSH",
+    }
 }
 
 fn disabled(job: &Job) -> Vec<Row> {
@@ -219,40 +267,45 @@ fn result(
         Outcome::PermanentlyDeleted => Role::Warning,
         _ => Role::Value,
     };
-    let source = root
-        .and_then(|root| entry.source.strip_prefix(root).ok())
-        .unwrap_or(&entry.source);
-    let mut heading = result_heading(entry, source, operand);
+    let mut heading = if let Some(source) = entry.source.as_local() {
+        let relative = root
+            .and_then(|root| source.strip_prefix(root).ok())
+            .unwrap_or(source);
+        result_heading(entry, relative, operand)
+    } else {
+        Row::plain(entry.source.to_string())
+    };
     heading.role = role;
     let mut rows = vec![heading, Row::styled(outcome(entry.outcome), role)];
     rows.push(Row::plain(format!(
         "  Source: {}",
-        native_path(&entry.source)
+        evidence_path(&entry.source)
     )));
     if let Some(destination) = &entry.destination {
         rows.push(Row::plain(format!(
             "  Destination: {}",
-            native_path(destination)
+            evidence_path(destination)
         )));
     }
     rows.push(Row::plain(format!("  {}", entry.detail)));
     if entry.checksum_verified {
         rows.push(Row::plain("  SHA-256 verified"));
     }
-    if let Some(path) = entry
-        .recovery
-        .as_ref()
-        .and_then(|evidence| evidence.staging_path())
-    {
-        rows.push(Row::styled(
-            format!("  Owned staging checkpoint: {}", native_path(path)),
-            Role::Warning,
-        ));
+    if let Some(checkpoint) = staging_evidence(entry) {
+        rows.push(checkpoint);
     }
     if let Some(trash) = &entry.trash {
         rows.extend(trash_evidence(trash));
     }
     rows
+}
+
+fn staging_evidence(entry: &crate::operations::EntryResult) -> Option<Row> {
+    let path = entry.recovery.as_ref()?.staging_path()?;
+    Some(Row::styled(
+        format!("  Owned staging checkpoint: {}", native_path(path)),
+        Role::Warning,
+    ))
 }
 
 fn result_heading(
@@ -341,6 +394,11 @@ pub(super) fn stage_name(stage: Stage) -> &'static str {
         Stage::Committed => "Committed",
         Stage::Removing => "Removing source",
     }
+}
+
+fn evidence_path(path: &crate::operations::OperationPath) -> String {
+    path.as_local()
+        .map_or_else(|| path.to_string(), native_path)
 }
 
 fn native_path(path: &std::path::Path) -> String {

@@ -4,6 +4,8 @@ use crate::{
 };
 use std::{collections::HashSet, io, path::PathBuf};
 
+mod sftp;
+
 /// The approved action; transfer destinations refer to a directory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
@@ -21,6 +23,7 @@ pub enum Operation {
 /// Approval-time native operands. Workers never consult the current pane.
 #[derive(Clone, Debug)]
 pub struct Plan {
+    pub(super) sftp: Option<super::backend::SftpPlan>,
     pub operation: Operation,
     pub(crate) originating_pane: Option<usize>,
     pub operands: Vec<Entry>,
@@ -28,10 +31,11 @@ pub struct Plan {
     pub incoming_name: Option<std::ffi::OsString>,
     pub preview: Option<super::Preview>,
     pub(super) completed: HashSet<PathBuf>,
+    pub(super) completed_sftp: HashSet<Vec<u8>>,
     pub(super) retrying: bool,
     pub(super) source_directories: Vec<DirectoryGuard>,
     pub(super) destination_directory: Option<Box<DirectoryGuard>>,
-    retained_directories: Vec<super::Recovery>,
+    retained_directories: Vec<super::recovery::NativeRecovery>,
 }
 
 impl Operation {
@@ -53,12 +57,14 @@ impl Plan {
     pub fn mkdir(destination: PathBuf) -> Self {
         Self {
             operation: Operation::Mkdir,
+            sftp: None,
             originating_pane: None,
             operands: Vec::new(),
             destination: Some(destination),
             incoming_name: None,
             preview: None,
             completed: HashSet::new(),
+            completed_sftp: HashSet::new(),
             retrying: false,
             source_directories: Vec::new(),
             destination_directory: None,
@@ -128,12 +134,14 @@ impl Plan {
         }
         Ok(Self {
             operation,
+            sftp: None,
             originating_pane: None,
             operands,
             destination,
             incoming_name: None,
             preview: None,
             completed: HashSet::new(),
+            completed_sftp: HashSet::new(),
             retrying: false,
             source_directories: Vec::new(),
             destination_directory: None,
@@ -159,7 +167,13 @@ impl Plan {
             .filter_map(|entry| {
                 (entry.kind == crate::fs::EntryKind::Directory
                     && entry.outcome == super::Outcome::CopiedSourceRetained)
-                    .then(|| entry.recovery.as_deref().cloned())
+                    .then(|| {
+                        entry
+                            .recovery
+                            .as_ref()
+                            .and_then(super::Recovery::native)
+                            .cloned()
+                    })
                     .flatten()
             })
             .collect();
@@ -168,11 +182,24 @@ impl Plan {
                 .entries
                 .iter()
                 .filter(|entry| entry.outcome.successful())
-                .map(|entry| entry.source.clone()),
+                .filter_map(|entry| entry.source.as_local().map(std::path::Path::to_owned)),
         );
-        retry
-            .operands
-            .retain(|entry| !retry.completed.contains(entry.local_path()));
+        if retry.sftp.is_some() {
+            for entry in record.entries.iter().filter(|entry| retry_excludes(entry)) {
+                match &entry.source {
+                    super::OperationPath::Sftp(path) => {
+                        retry.completed_sftp.insert(path.as_bytes().to_vec());
+                    }
+                    super::OperationPath::Local(path) => {
+                        retry.completed.insert(path.clone());
+                    }
+                }
+            }
+        }
+        retry.operands.retain(|entry| match &entry.remote {
+            Some(remote) => !retry.completed_sftp.contains(remote.path.as_bytes()),
+            None => !retry.completed.contains(entry.local_path()),
+        });
         Ok(retry)
     }
 
@@ -190,14 +217,18 @@ impl Plan {
             }
             return Ok(());
         }
+        if self.sftp.is_some() {
+            return self.sftp_retry_eligibility(record);
+        }
         let completed: HashSet<_> = record
             .entries
             .iter()
             .filter(|entry| entry.outcome.successful())
-            .map(|entry| &entry.source)
+            .filter_map(|entry| entry.source.as_local())
             .collect();
         if !self.operands.iter().any(|entry| {
-            !self.completed.contains(entry.local_path()) && !completed.contains(entry.local_path())
+            !self.completed.contains(entry.local_path())
+                && !completed.contains(entry.local_path().as_path())
         }) {
             return Err(invalid("No incomplete operands to retry"));
         }
@@ -288,6 +319,12 @@ impl Plan {
         }
         Ok(())
     }
+}
+
+fn retry_excludes(entry: &super::EntryResult) -> bool {
+    entry.outcome.successful()
+        || (entry.kind != crate::fs::EntryKind::Directory
+            && entry.outcome == super::Outcome::CopiedSourceRetained)
 }
 
 pub(crate) fn file_name_error(name: &std::ffi::OsStr) -> Option<&'static str> {

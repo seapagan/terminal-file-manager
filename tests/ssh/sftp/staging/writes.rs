@@ -172,3 +172,176 @@ fn assert_write_rejected(result: Result<terminal_file_manager::ssh::SftpStage<'_
         _ => panic!("expected the original SFTP write rejection"),
     }
 }
+
+#[tokio::test]
+async fn streamed_stage_accepts_fragmented_input_and_rejects_length_changes() {
+    for approved in [2, 3, 4] {
+        let (peer, state, _events) = start([None]).await;
+        let ssh = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
+        let source = tokio::io::AsyncReadExt::chain(&b"a"[..], &b"bc"[..]);
+        let result = ssh.stage_sftp_reader(STAGE, source, approved, None).await;
+        assert_eq!(result.is_ok(), approved == 3);
+        {
+            let state = state.lock().unwrap();
+            assert!(state.closed);
+            assert_eq!(state.remove_requests, 0);
+            if approved == 3 {
+                assert_eq!(state.writes, b"abc");
+            }
+        }
+        ssh.disconnect().await.unwrap();
+        peer.server_finished().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn checksum_rereads_the_stage_and_reports_unsupported_metadata() {
+    use terminal_file_manager::ssh::{SftpStageOptions, SftpWriterState};
+
+    for (behavior, corrupt) in [(None, false), (Some(Failure::CorruptRead), true)] {
+        let (peer, state, _) = start([behavior]).await;
+        let ssh = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
+        let bytes = b"same size isn't the same content";
+        let result = ssh
+            .stage_sftp_verified(
+                STAGE,
+                &bytes[..],
+                bytes.len() as u64,
+                SftpStageOptions {
+                    checksum: true,
+                    mode: Some(0o644),
+                    times: None,
+                },
+                None,
+            )
+            .await;
+        if corrupt {
+            let Err(failure) = result else {
+                panic!("same-size corruption accepted")
+            };
+            assert_eq!(failure.writer, SftpWriterState::Closed);
+            assert_eq!(failure.acknowledged_bytes, bytes.len() as u64);
+            assert!(
+                matches!(failure.error, SftpMutation::Failed(error) if error.to_string().contains("checksum"))
+            );
+        } else {
+            let facts = result.unwrap().verification();
+            assert!(facts.checksum_verified);
+            assert!(!facts.metadata_supported);
+        }
+        {
+            let state = state.lock().unwrap();
+            assert_eq!(state.close_requests, 2);
+            assert_eq!(state.remove_requests, 0);
+            assert!(!state.reads.is_empty());
+        }
+        ssh.disconnect().await.unwrap();
+        peer.server_finished().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cancellation_drains_the_acknowledged_write_and_closes_without_sending_more() {
+    use terminal_file_manager::ssh::SftpWriterState;
+
+    let (entered, writing) = oneshot::channel();
+    let (release, blocked) = oneshot::channel();
+    let (cancel, cancelled) = oneshot::channel();
+    let (peer, state, _) = start([Some(Failure::Hold(entered, blocked))]).await;
+    let ssh = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
+    let source = vec![4; 64 * 1024];
+    let (result, ()) = timeout(LIMIT, async {
+        tokio::join!(
+            ssh.stage_sftp_reader(STAGE, &source[..], source.len() as u64, Some(cancelled)),
+            async {
+                writing.await.unwrap();
+                cancel.send(()).unwrap();
+                release.send(()).unwrap();
+            }
+        )
+    })
+    .await
+    .unwrap();
+    let Err(failure) = result else {
+        panic!("cancelled upload completed")
+    };
+    assert_eq!(failure.writer, SftpWriterState::Closed);
+    assert_eq!(failure.acknowledged_bytes, 16 * 1024);
+    assert!(
+        matches!(failure.error, SftpMutation::Failed(error) if error.kind() == ErrorKind::Interrupted)
+    );
+    {
+        let state = state.lock().unwrap();
+        assert_eq!(state.write_requests, 1);
+        assert_eq!(state.close_requests, 1);
+        assert_eq!(state.remove_requests, 0);
+    }
+    ssh.disconnect().await.unwrap();
+    peer.server_finished().await.unwrap();
+}
+
+#[tokio::test]
+async fn managed_stages_refuse_parent_stage_and_destination_changes() {
+    for changed in ["parent", "stage", "destination"] {
+        let (peer, state, _) = start([None, Some(Failure::Publish)]).await;
+        let ssh = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
+        let stage = ssh
+            .stage_sftp_destination(FINAL, &b"new"[..], 3, Default::default(), None)
+            .await
+            .unwrap();
+        assert!(stage.path().starts_with(b"/staging/.tfm-stage-"));
+        assert_eq!(stage.path().len(), b"/staging/.tfm-stage-".len() + 32);
+        {
+            let mut state = state.lock().unwrap();
+            match changed {
+                "parent" => state.parent_replaced = true,
+                "stage" => state.stage_mtime = Some(7),
+                "destination" => state.destination = b"previous".to_vec(),
+                _ => unreachable!(),
+            }
+        }
+        let result = stage.commit(FINAL, SftpCommit::Publish, None).await;
+        let expected = if changed == "destination" {
+            ErrorKind::AlreadyExists
+        } else {
+            ErrorKind::InvalidInput
+        };
+        assert!(matches!(result, Err(SftpMutation::Failed(error)) if error.kind() == expected));
+        {
+            let state = state.lock().unwrap();
+            assert_eq!(state.writes, b"new");
+            assert_eq!(state.remove_requests, 0);
+            if changed == "destination" {
+                assert_eq!(state.destination, b"previous");
+            } else {
+                assert!(state.destination.is_empty());
+            }
+        }
+        ssh.disconnect().await.unwrap();
+        peer.server_finished().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn large_stream_stays_within_one_bounded_write_request() {
+    use tokio::io::AsyncReadExt as _;
+
+    let (peer, state, _) = start([Some(Failure::NoLimits)]).await;
+    let ssh = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
+    let size = 2 * 1024 * 1024 + 1;
+    let source = tokio::io::repeat(5).take(size);
+    timeout(LIMIT, ssh.stage_sftp_reader(STAGE, source, size, None))
+        .await
+        .unwrap()
+        .unwrap();
+    {
+        let state = state.lock().unwrap();
+        assert_eq!(state.writes.len() as u64, size);
+        assert!(state.writes.iter().all(|&byte| byte == 5));
+        assert_eq!(state.chunks.last(), Some(&1));
+        assert!(state.chunks.iter().all(|&count| count <= 16 * 1024));
+        assert_eq!(state.close_requests, 1);
+    }
+    ssh.disconnect().await.unwrap();
+    peer.server_finished().await.unwrap();
+}

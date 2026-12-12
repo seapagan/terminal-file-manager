@@ -1,12 +1,28 @@
 //! Exclusive SFTP staging and acknowledgement tracking.
-use super::{DISCONNECT_TIMEOUT, Session, Work, sftp_error, timeout};
+mod guards;
+#[path = "mutation.rs"]
+mod mutation;
+mod publication;
+pub use publication::{SftpPublication, SftpPublicationFailure};
+mod receipt;
+use super::{
+    CONNECT_TIMEOUT, DISCONNECT_TIMEOUT, Session, Work, interrupted, sftp_error, timed_out, timeout,
+};
+use receipt::{Pending, WriterProgress};
 use russh_sftp::{
     client::{Config, RawSftpSession, error::Error, rawsession::Limits},
     extensions,
     protocol::{FileAttributes, FileType, OpenFlags, SftpHandle, SftpString, StatusCode, Version},
 };
-use std::io;
-use tokio::sync::oneshot;
+use sha2::{Digest, Sha256};
+use std::{
+    io,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    sync::oneshot,
+};
 
 const CHUNK: usize = 16 * 1024;
 // Packet length and type, request ID, handle and data lengths, and file offset.
@@ -16,15 +32,33 @@ const WRITE_OVERHEAD: u64 = 25;
 pub struct SftpStage<'a> {
     session: &'a Session,
     path: SftpString,
-    size: u64,
+    attributes: FileAttributes,
+    verification: SftpVerification,
+    guards: Option<guards::Destination>,
+}
+
+/// Optional metadata and content verification for an upload.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SftpStageOptions {
+    pub checksum: bool,
+    pub mode: Option<u32>,
+    pub times: Option<(u32, u32)>,
+}
+
+/// Observed verification facts after closing the staging file.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SftpVerification {
+    pub checksum_verified: bool,
+    pub metadata_supported: bool,
+    pub file_synced: bool,
 }
 
 /// Explicit publication choices for an owned stage.
 #[derive(Clone, Copy, Debug)]
 pub enum SftpCommit {
-    /// Publish using the server's hardlink extension. The stage name remains.
+    /// Publish to a new name, preferring a server-side no-clobber hardlink.
     Publish,
-    /// Replace using the server's POSIX rename extension.
+    /// Replace the guarded destination after explicit approval.
     Replace,
 }
 
@@ -42,6 +76,26 @@ pub enum SftpMutation {
     },
 }
 
+/// The last observed state of an exclusive staging file and its writer.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SftpWriterState {
+    #[default]
+    Absent,
+    CreateUnconfirmed,
+    Open,
+    CloseUnconfirmed,
+    Closed,
+}
+
+/// Failure information retained even when an exclusive upload did not finish.
+#[derive(Debug)]
+pub struct SftpStageFailure {
+    pub path: SftpString,
+    pub writer: SftpWriterState,
+    pub acknowledged_bytes: u64,
+    pub error: SftpMutation,
+}
+
 impl Session {
     /// Create a staging file exclusively at a caller-selected raw path.
     /// Writes are chunked and acknowledged. Success requires acknowledged
@@ -57,18 +111,110 @@ impl Session {
         bytes: &[u8],
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<SftpStage<'_>, SftpMutation> {
-        parent(path)?;
+        self.stage_sftp_reader(path, bytes, bytes.len() as u64, cancelled)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// Stream an exact-size source into an exclusive SFTP stage with one bounded buffer.
+    ///
+    /// # Errors
+    /// Reports source read or length failures, rejected requests and unknown outcomes.
+    pub async fn stage_sftp_reader(
+        &self,
+        path: &[u8],
+        source: impl AsyncRead + Unpin,
+        size: u64,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> Result<SftpStage<'_>, SftpStageFailure> {
+        self.stage_sftp_verified(path, source, size, SftpStageOptions::default(), cancelled)
+            .await
+    }
+
+    /// Stage a stream and preserve the result of explicitly requested verification.
+    ///
+    /// # Errors
+    /// Returns the stage name, writer status and last acknowledged byte count on failure.
+    pub async fn stage_sftp_verified(
+        &self,
+        path: &[u8],
+        source: impl AsyncRead + Unpin,
+        size: u64,
+        options: SftpStageOptions,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> Result<SftpStage<'_>, SftpStageFailure> {
+        self.stage_upload(path, source, size, options, None, cancelled)
+            .await
+    }
+
+    /// Allocate and verify a private sibling of an approved destination.
+    ///
+    /// # Errors
+    /// Returns exact stage and writer evidence when allocation or validation fails.
+    pub async fn stage_sftp_destination(
+        &self,
+        destination: &[u8],
+        source: impl AsyncRead + Unpin,
+        size: u64,
+        options: SftpStageOptions,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> Result<SftpStage<'_>, SftpStageFailure> {
+        let path = private_sibling(destination).map_err(|error| SftpStageFailure {
+            path: SftpString::from(destination),
+            writer: SftpWriterState::Absent,
+            acknowledged_bytes: 0,
+            error,
+        })?;
+        self.stage_upload(&path, source, size, options, Some(destination), cancelled)
+            .await
+    }
+
+    async fn stage_upload(
+        &self,
+        path: &[u8],
+        mut source: impl AsyncRead + Unpin,
+        size: u64,
+        options: SftpStageOptions,
+        destination: Option<&[u8]>,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> Result<SftpStage<'_>, SftpStageFailure> {
         let path = SftpString::from(path);
-        let size = bytes.len() as u64;
-        self.sftp_mutation(cancelled, async |sftp, _, limits, pending| {
-            stage(sftp, &path, bytes, limits, pending).await?;
-            validate(sftp, &path, size).await
-        })
-        .await?;
+        let (result, progress) = if let Err(error) = parent(path.as_bytes()) {
+            (Err(error), WriterProgress::default())
+        } else {
+            self.sftp_mutation(cancelled, async |sftp, version, limits, pending| {
+                let guards = match destination {
+                    Some(path) => Some(guards::Destination::capture(sftp, path).await?),
+                    None => None,
+                };
+                let write = StageWrite {
+                    size,
+                    limits,
+                    options,
+                    sync: advertised(version, extensions::FSYNC),
+                    verify_handle: guards.is_some(),
+                };
+                let seal = stage(sftp, &path, &mut source, write, pending).await?;
+                let (attributes, verification) = verify_stage(sftp, &path, write, seal).await?;
+                if let Some(guards) = &guards {
+                    guards.validate_parent(sftp).await?;
+                }
+                Ok((attributes, verification, guards))
+            })
+            .await
+        };
+        let (attributes, verification, guards) = result.map_err(|error| SftpStageFailure {
+            path: path.clone(),
+            writer: progress.state,
+            acknowledged_bytes: progress.bytes,
+            error,
+        })?;
         Ok(SftpStage {
             session: self,
             path,
-            size,
+            attributes,
+            verification,
+            guards,
         })
     }
 
@@ -79,84 +225,43 @@ impl Session {
             &RawSftpSession,
             &Version,
             Limits,
-            &mut Pending,
+            &mut Pending<'_>,
         ) -> Result<T, SftpMutation>,
-    ) -> Result<T, SftpMutation> {
-        let mut pending = Pending::default();
+    ) -> (Result<T, SftpMutation>, WriterProgress) {
+        let stopping = AtomicBool::new(false);
+        let mut pending = Pending {
+            stopping: &stopping,
+            operation: None,
+            stage_to_close: None,
+            progress: WriterProgress::default(),
+        };
         let mut receipt = None;
         let transport = self
-            .with_sftp_stream(Work::Browse, &mut cancelled, false, async |stream| {
-                let mut sftp = RawSftpSession::new(stream);
-                let version = sftp
-                    .init()
-                    .await
-                    .map_err(|e| sftp_error("SFTP initialization", e))?;
-                let limits = mutation_limits(&mut sftp, &version).await?;
-                receipt = Some(work(&sftp, &version, limits, &mut pending).await);
-                if let Some(handle) = pending.stage_to_close.take() {
-                    // Cancellation or failure during cleanup must preserve the receipt.
-                    let _ = timeout(DISCONNECT_TIMEOUT, sftp.close(handle)).await;
-                }
-                let _ = sftp.close_session();
-                Ok(())
-            })
+            .with_sftp_stream_mode(
+                Work::Browse,
+                &mut cancelled,
+                false,
+                Some(&stopping),
+                async |stream| {
+                    let mut sftp = RawSftpSession::new(stream);
+                    let version = sftp
+                        .init()
+                        .await
+                        .map_err(|e| sftp_error("SFTP initialization", e))?;
+                    let limits = mutation_limits(&mut sftp, &version).await?;
+                    receipt = Some(work(&sftp, &version, limits, &mut pending).await);
+                    if let Some(handle) = pending.stage_to_close.take() {
+                        // Cancellation or failure during cleanup must preserve the receipt.
+                        let _ = timeout(DISCONNECT_TIMEOUT, pending.close(&sftp, handle)).await;
+                    }
+                    let _ = sftp.close_session();
+                    Ok(())
+                },
+            )
             .await;
-        receipt
-            .unwrap_or_else(|| Err(pending.failure(transport.expect_err("missing SFTP receipt"))))
-    }
-}
-
-impl SftpStage<'_> {
-    /// Publish a validated stage beside its staging path. The caller remains
-    /// responsible for the directory namespace and conflict policy. Neither
-    /// extension tests identity and renames in one conditional operation.
-    /// Signal cancellation through the receiver and await the receipt.
-    ///
-    /// # Errors
-    /// Reports unsupported extensions, validation errors, rejected requests,
-    /// or an unknown outcome. No fallback write or rename is attempted.
-    pub async fn commit(
-        self,
-        destination: &[u8],
-        mode: SftpCommit,
-        cancelled: Option<oneshot::Receiver<()>>,
-    ) -> Result<(), SftpMutation> {
-        if parent(self.path.as_bytes())? != parent(destination)?
-            || self.path.as_bytes() == destination
-        {
-            return Err(invalid(
-                "SFTP stage and destination must be distinct siblings",
-            ));
-        }
-        self.session
-            .sftp_mutation(cancelled, async |sftp, version, _, pending| {
-                let extension = match mode {
-                    SftpCommit::Publish => extensions::HARDLINK,
-                    SftpCommit::Replace => extensions::POSIX_RENAME,
-                };
-                if !advertised(version, extension) {
-                    return Err(SftpMutation::Failed(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        extension,
-                    )));
-                }
-                validate(sftp, &self.path, self.size).await?;
-                let destination = SftpString::from(destination);
-                let status = match mode {
-                    SftpCommit::Publish => {
-                        pending
-                            .request("SFTP publish", sftp.hardlink(self.path, destination))
-                            .await
-                    }
-                    SftpCommit::Replace => {
-                        pending
-                            .request("SFTP replace", sftp.posix_rename(self.path, destination))
-                            .await
-                    }
-                };
-                status.map(|_| ())
-            })
-            .await
+        let result = receipt
+            .unwrap_or_else(|| Err(pending.failure(transport.expect_err("missing SFTP receipt"))));
+        (result, pending.progress)
     }
 }
 
@@ -189,14 +294,31 @@ fn write_chunk(limits: Limits, handle_len: usize) -> usize {
         .min(CHUNK as u64) as usize
 }
 
+#[derive(Clone, Copy)]
+struct StageWrite {
+    size: u64,
+    limits: Limits,
+    options: SftpStageOptions,
+    sync: bool,
+    verify_handle: bool,
+}
+
+struct Seal {
+    digest: Option<Sha256>,
+    verification: SftpVerification,
+    attributes: Option<FileAttributes>,
+}
+
 async fn stage(
     sftp: &RawSftpSession,
     path: &SftpString,
-    bytes: &[u8],
-    limits: Limits,
-    pending: &mut Pending,
-) -> Result<(), SftpMutation> {
-    let handle = pending
+    source: &mut (impl AsyncRead + Unpin),
+    write: StageWrite,
+    pending: &mut Pending<'_>,
+) -> Result<Seal, SftpMutation> {
+    pending.check_stopping()?;
+    pending.progress.state = SftpWriterState::CreateUnconfirmed;
+    let opened = pending
         .request(
             "SFTP exclusive open",
             sftp.open(
@@ -208,105 +330,235 @@ async fn stage(
                 },
             ),
         )
-        .await?
-        .handle;
-    if let Err(error) = write_stage(sftp, &handle, bytes, limits, pending).await {
-        pending.stage_to_close = Some(handle);
-        return Err(error);
+        .await;
+    if matches!(&opened, Err(SftpMutation::Failed(_))) {
+        pending.progress.state = SftpWriterState::Absent;
     }
-    pending
-        .request("SFTP file close", sftp.close(handle))
-        .await?;
-    Ok(())
+    let handle = opened?.handle;
+    pending.progress.state = SftpWriterState::Open;
+    let result = finish_writer(sftp, &handle, source, write, pending).await;
+    match result {
+        Ok(verified) => {
+            pending.close(sftp, handle).await?;
+            Ok(verified)
+        }
+        Err(error) => {
+            pending.stage_to_close = Some(handle);
+            Err(error)
+        }
+    }
+}
+
+async fn finish_writer(
+    sftp: &RawSftpSession,
+    handle: &SftpHandle,
+    source: &mut (impl AsyncRead + Unpin),
+    write: StageWrite,
+    pending: &mut Pending<'_>,
+) -> Result<Seal, SftpMutation> {
+    let digest = write_stage(sftp, handle, source, write, pending).await?;
+    let metadata_supported = apply_attributes(sftp, handle, write.options, pending).await?;
+    if write.sync {
+        pending.request("SFTP fsync", sftp.fsync(handle)).await?;
+    }
+    let attributes = if write.verify_handle {
+        Some(
+            pending
+                .request("SFTP stage FSTAT", sftp.fstat(handle))
+                .await?
+                .attrs,
+        )
+    } else {
+        None
+    };
+    Ok(Seal {
+        digest,
+        attributes,
+        verification: SftpVerification {
+            checksum_verified: false,
+            metadata_supported,
+            file_synced: write.sync,
+        },
+    })
+}
+
+async fn apply_attributes(
+    sftp: &RawSftpSession,
+    handle: &SftpHandle,
+    options: SftpStageOptions,
+    pending: &mut Pending<'_>,
+) -> Result<bool, SftpMutation> {
+    if options.mode.is_none() && options.times.is_none() {
+        return Ok(true);
+    }
+    let attrs = FileAttributes {
+        permissions: options.mode.map(|mode| mode & 0o777),
+        atime: options.times.map(|(access, _)| access),
+        mtime: options.times.map(|(_, modified)| modified),
+        ..Default::default()
+    };
+    match pending
+        .request("SFTP stage metadata", sftp.fsetstat(handle, attrs))
+        .await
+    {
+        Ok(_) => Ok(true),
+        Err(SftpMutation::Failed(error)) if error.kind() == io::ErrorKind::Unsupported => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 async fn write_stage(
     sftp: &RawSftpSession,
     handle: &SftpHandle,
-    bytes: &[u8],
-    limits: Limits,
-    pending: &mut Pending,
-) -> Result<(), SftpMutation> {
-    let chunk_len = write_chunk(limits, handle.as_bytes().len());
-    if chunk_len == 0 && !bytes.is_empty() {
+    source: &mut (impl AsyncRead + Unpin),
+    write: StageWrite,
+    pending: &mut Pending<'_>,
+) -> Result<Option<Sha256>, SftpMutation> {
+    let chunk_len = write_chunk(write.limits, handle.as_bytes().len());
+    if chunk_len == 0 && write.size != 0 {
         return Err(invalid("SFTP packet limit leaves no room for write data"));
     }
-    let mut offset = 0;
-    for chunk in bytes.chunks(chunk_len.max(1)) {
+    let mut digest = write.options.checksum.then(Sha256::new);
+    let mut buffer = vec![0; chunk_len.max(1)];
+    while pending.progress.bytes < write.size {
+        pending.check_stopping()?;
+        let offset = pending.progress.bytes;
+        let count = (write.size - offset).min(chunk_len as u64) as usize;
+        let chunk = &mut buffer[..count];
+        source_request(source.read_exact(chunk)).await?;
         pending
             .request("SFTP write", sftp.write(handle, offset, chunk.to_vec()))
             .await?;
-        offset += chunk.len() as u64;
+        pending.progress.bytes += count as u64;
+        if let Some(digest) = &mut digest {
+            digest.update(chunk);
+        }
+    }
+    pending.check_stopping()?;
+    require_source_end(source).await?;
+    Ok(digest)
+}
+
+async fn require_source_end(source: &mut (impl AsyncRead + Unpin)) -> Result<(), SftpMutation> {
+    if source_request(source.read(&mut [0])).await? != 0 {
+        return Err(invalid("SFTP staging source exceeded its approved length"));
     }
     Ok(())
 }
 
-async fn validate(sftp: &RawSftpSession, path: &SftpString, size: u64) -> Result<(), SftpMutation> {
-    let attrs = sftp
-        .lstat(path.clone())
+async fn source_request<T>(
+    request: impl Future<Output = io::Result<T>>,
+) -> Result<T, SftpMutation> {
+    timeout(CONNECT_TIMEOUT, request)
         .await
-        .map_err(|e| SftpMutation::Failed(sftp_error("SFTP stage validation", e)))?
-        .attrs;
-    if attrs.file_type() == FileType::File && attrs.size == Some(size) {
-        Ok(())
-    } else {
-        Err(invalid("SFTP stage type or size could not be validated"))
+        .map_err(|_| SftpMutation::Failed(timed_out("SFTP staging source read timed out")))?
+        .map_err(SftpMutation::Failed)
+}
+
+async fn verify_stage(
+    sftp: &RawSftpSession,
+    path: &SftpString,
+    write: StageWrite,
+    seal: Seal,
+) -> Result<(FileAttributes, SftpVerification), SftpMutation> {
+    let attrs = stage_attributes(sftp, path).await?;
+    if attrs.file_type() != FileType::File || attrs.size != Some(write.size) {
+        return Err(invalid("SFTP stage type or size could not be validated"));
     }
+    if seal
+        .attributes
+        .as_ref()
+        .is_some_and(|opened| !same_stage(opened, &attrs))
+    {
+        return Err(invalid(
+            "SFTP staging path differs from the file that was closed",
+        ));
+    }
+    let mut verification = seal.verification;
+    if verification.metadata_supported {
+        verify_attributes(&attrs, write.options)?;
+    }
+    if let Some(expected) = seal.digest {
+        let actual = super::primitives::stage_digest(sftp, path, write.size, write.limits)
+            .await
+            .map_err(SftpMutation::Failed)?;
+        if expected.finalize() != actual {
+            return Err(invalid("SFTP stage checksum did not match the source"));
+        }
+        verification.checksum_verified = true;
+    }
+    Ok((attrs, verification))
+}
+
+fn verify_attributes(
+    attrs: &FileAttributes,
+    options: SftpStageOptions,
+) -> Result<(), SftpMutation> {
+    if options
+        .mode
+        .is_some_and(|mode| attrs.permissions.map(|mode| mode & 0o777) != Some(mode & 0o777))
+        || options
+            .times
+            .is_some_and(|(atime, mtime)| attrs.atime != Some(atime) || attrs.mtime != Some(mtime))
+    {
+        return Err(invalid("SFTP stage metadata did not match the request"));
+    }
+    Ok(())
+}
+
+async fn stage_attributes(
+    sftp: &RawSftpSession,
+    path: &SftpString,
+) -> Result<FileAttributes, SftpMutation> {
+    timeout(CONNECT_TIMEOUT, sftp.lstat(path.clone()))
+        .await
+        .map_err(|_| SftpMutation::Failed(timed_out("SFTP stage validation timed out")))?
+        .map(|response| response.attrs)
+        .map_err(|error| SftpMutation::Failed(sftp_error("SFTP stage validation", error)))
+}
+
+fn same_stage(expected: &FileAttributes, actual: &FileAttributes) -> bool {
+    // Atime can change when the stage is read back for checksum verification.
+    expected.file_type() == actual.file_type()
+        && expected.size == actual.size
+        && expected.mtime == actual.mtime
+        && expected.permissions == actual.permissions
+        && expected.uid == actual.uid
+        && expected.gid == actual.gid
 }
 
 fn parent(path: &[u8]) -> Result<&[u8], SftpMutation> {
     let Some(parent_end) = path.iter().rposition(|&byte| byte == b'/') else {
         return Err(invalid("SFTP staging requires an absolute file path"));
     };
-    let leaf = &path[(parent_end + 1)..];
-    if path.starts_with(b"/") && !path.contains(&0) && !matches!(leaf, b"" | b"." | b"..") {
+    if path.starts_with(b"/")
+        && !path.contains(&0)
+        && path[1..]
+            .split(|byte| *byte == b'/')
+            .all(|part| !matches!(part, b"" | b"." | b".."))
+    {
         Ok(&path[..=parent_end])
     } else {
         Err(invalid("SFTP staging requires an absolute file path"))
     }
 }
 
+fn private_sibling(destination: &[u8]) -> Result<Vec<u8>, SftpMutation> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    use std::fmt::Write;
+
+    let parent = parent(destination)?;
+    let mut nonce = [0; 16];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| SftpMutation::Failed(io::Error::other("SFTP stage randomness unavailable")))?;
+    let mut name = String::from(".tfm-stage-");
+    for byte in nonce {
+        write!(name, "{byte:02x}").expect("formatting a stage name into a string");
+    }
+    Ok([parent, name.as_bytes()].concat())
+}
+
 fn invalid(message: &'static str) -> SftpMutation {
     SftpMutation::Failed(io::Error::new(io::ErrorKind::InvalidInput, message))
-}
-
-#[derive(Default)]
-struct Pending {
-    operation: Option<&'static str>,
-    stage_to_close: Option<SftpHandle>,
-}
-
-impl Pending {
-    async fn request<T>(
-        &mut self,
-        operation: &'static str,
-        request: impl Future<Output = Result<T, Error>>,
-    ) -> Result<T, SftpMutation> {
-        self.operation = Some(operation);
-        match request.await {
-            Ok(value) => {
-                self.operation = None;
-                Ok(value)
-            }
-            Err(error) => {
-                if rejected(&error) {
-                    self.operation = None;
-                }
-                Err(self.failure(sftp_error(operation, error)))
-            }
-        }
-    }
-
-    fn failure(&self, error: io::Error) -> SftpMutation {
-        match self.operation {
-            Some(operation) => SftpMutation::OutcomeUnknown { operation, error },
-            None => SftpMutation::Failed(error),
-        }
-    }
-}
-
-fn rejected(error: &Error) -> bool {
-    matches!(error, Error::Limited(_))
-        || matches!(error, Error::Status(status)
-            if !matches!(status.status_code, StatusCode::NoConnection | StatusCode::ConnectionLost))
 }

@@ -11,6 +11,7 @@ pub(super) fn title(app: &App) -> &'static str {
     match &app.operations.dialog {
         Some(Dialog::IncidentExit { .. }) => "Critical incident — acknowledge exit",
         Some(Dialog::Exit { .. }) => "Active jobs — safe exit",
+        Some(Dialog::SftpExit { .. }) => "Unresolved SFTP operations",
         Some(Dialog::Operation(dialog)) => operation(dialog.plan.operation),
         None if app.operations.show_history => "Jobs / progress / results",
         None if !app.operations.conflicts.is_empty() => super::conflict::title(app),
@@ -49,6 +50,7 @@ pub(super) fn rows(app: &App) -> Vec<Row> {
     match &app.operations.dialog {
         Some(Dialog::IncidentExit { typed, .. }) => incident(app, typed),
         Some(Dialog::Exit { save }) => exit(*save),
+        Some(Dialog::SftpExit { .. }) => sftp_exit(app),
         Some(Dialog::Operation(dialog)) => dialog_rows(dialog),
         None if app.operations.show_history => super::jobs::details(app),
         None => app.operations.conflicts.front().map_or_else(
@@ -60,6 +62,34 @@ pub(super) fn rows(app: &App) -> Vec<Row> {
             |_| Vec::new(),
         ),
     }
+}
+
+fn sftp_exit(app: &App) -> Vec<Row> {
+    let mut rows = vec![
+        Row::styled("Sent SFTP requests may still complete.", Role::Warning),
+        Row::plain("Exit saves a private recovery report and preserves unverified stages."),
+    ];
+    if app.operations.active() {
+        rows.push(Row::plain(
+            "Checking retained paths through trusted SSH connections.",
+        ));
+    }
+    for entry in app.operations.unknown_entries() {
+        if let Some(crate::operations::Recovery::Sftp(evidence)) = entry.recovery.as_ref() {
+            rows.push(Row::styled(
+                format!("Unresolved phase: {:?}", evidence.phase),
+                Role::Warning,
+            ));
+            rows.push(Row::plain(format!("Source: {}", entry.source)));
+            if let Some(destination) = &entry.destination {
+                rows.push(Row::plain(format!("Destination: {destination}")));
+            }
+            if let Some(stage) = &evidence.stage {
+                rows.push(Row::plain(format!("Stage: {stage}")));
+            }
+        }
+    }
+    rows
 }
 
 fn incident(app: &App, typed: &str) -> Vec<Row> {
@@ -134,13 +164,9 @@ pub(super) fn header(app: &App) -> Vec<Row> {
                 )]
             },
         );
-        if let Some(root) = crate::ui::modal::common_root(
-            dialog
-                .plan
-                .operands
-                .iter()
-                .map(|e| e.local_path().as_path()),
-        ) {
+        if let Some(form) = &app.transfer.form {
+            rows.push(Row::key_value("From", form.source.path.to_string()).single_line());
+        } else if let Some(root) = native_root(&dialog.plan.operands) {
             rows.push(Row::styled(
                 format!("From: {}", root.display()),
                 Role::Label,
@@ -148,19 +174,26 @@ pub(super) fn header(app: &App) -> Vec<Row> {
         }
     }
     if !matches!(dialog.plan.operation, Operation::Delete | Operation::Trash) {
-        rows.extend(form(dialog));
+        let target = app.transfer.form.as_ref().map(|form| form.target());
+        if let Some(target) = target {
+            rows.push(Row::key_value("Destination", &target.label).single_line());
+        }
+        rows.extend(form(dialog, target));
     }
     rows
 }
 
-fn form(dialog: &OperationDialog) -> Vec<Row> {
+fn form(
+    dialog: &OperationDialog,
+    target: Option<&crate::app::transfer::TransferTarget>,
+) -> Vec<Row> {
     let mut rows = Vec::new();
     if dialog.plan.operation.creates_entry() {
         rows.push(Row::key_value("Parent", dialog.base.display().to_string()));
         rows.push(Row::plain(""));
     }
     rows.extend(rename_notice(dialog));
-    rows.push(primary_field(dialog));
+    rows.push(primary_field(dialog, target));
     if matches!(dialog.plan.operation, Operation::Copy | Operation::Move) {
         rows.extend(transfer(dialog));
     }
@@ -181,7 +214,18 @@ fn native_destination(dialog: &OperationDialog) -> bool {
         && dialog.native_target.to_str().is_none()
 }
 
-fn primary_field(dialog: &OperationDialog) -> Row {
+fn primary_field(
+    dialog: &OperationDialog,
+    target: Option<&crate::app::transfer::TransferTarget>,
+) -> Row {
+    if !dialog.edited
+        && dialog.text.is_empty()
+        && let Some(target) = target.filter(|target| target.is_remote())
+    {
+        return Row::field("To", &target.path.to_string(), 0, dialog.field == 0)
+            .placeholder(Role::Value)
+            .label_width(6);
+    }
     let value = if native_destination(dialog) {
         std::borrow::Cow::Owned(format!("{:?}", dialog.native_target))
     } else {
@@ -209,7 +253,17 @@ pub(super) fn footer(app: &App) -> Vec<Row> {
     let Some(Dialog::Operation(dialog)) = &app.operations.dialog else {
         return Vec::new();
     };
-    dialog_error(dialog)
+    let mut rows = dialog_error(dialog);
+    if let Some(message) = app
+        .transfer
+        .form
+        .as_ref()
+        .and_then(crate::app::transfer::TransferForm::unavailable)
+        && dialog.error.is_none()
+    {
+        rows.push(Row::styled(message, Role::Warning));
+    }
+    rows
 }
 
 fn selected_summary(entries: &[Entry]) -> String {
@@ -366,10 +420,32 @@ fn destructive(dialog: &OperationDialog, frame: u8) -> Vec<Row> {
     ]
 }
 
+pub(super) fn native_root(entries: &[Entry]) -> Option<std::path::PathBuf> {
+    crate::ui::modal::common_root(
+        entries
+            .iter()
+            .filter_map(|entry| entry.native_path().map(|p| p.as_path())),
+    )
+}
+
+pub(super) fn remote_name(raw: &[u8]) -> String {
+    str::from_utf8(raw).map_or_else(|_| raw.escape_ascii().to_string(), crate::ui::clean)
+}
+
+pub(super) fn operand_row(entry: &Entry, root: Option<&std::path::Path>) -> Row {
+    if let Some(raw) = entry.remote_name() {
+        return crate::ui::modal::entry_row(entry, std::path::Path::new(&remote_name(raw)));
+    }
+    let path = entry.local_path();
+    crate::ui::modal::entry_row(
+        entry,
+        root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path),
+    )
+}
+
 /// Display-only lexical grouping; approved operands and symlink spelling stay untouched.
 pub(super) fn sources(entries: &[Entry]) -> Vec<Row> {
-    let root =
-        crate::ui::modal::common_root(entries.iter().map(|entry| entry.local_path().as_path()));
+    let root = native_root(entries);
     let mut rows = Vec::new();
     if let Some(root) = &root {
         rows.push(Row::styled(
@@ -377,12 +453,10 @@ pub(super) fn sources(entries: &[Entry]) -> Vec<Row> {
             Role::Label,
         ));
     }
-    for entry in entries {
-        let path = root
-            .as_ref()
-            .and_then(|root| entry.local_path().strip_prefix(root).ok())
-            .unwrap_or(entry.local_path());
-        rows.push(crate::ui::modal::entry_row(entry, path));
-    }
+    rows.extend(
+        entries
+            .iter()
+            .map(|entry| operand_row(entry, root.as_deref())),
+    );
     rows
 }

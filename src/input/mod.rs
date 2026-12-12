@@ -12,6 +12,7 @@ mod notifications;
 mod operation_dialog;
 mod operation_exit;
 mod operation_jobs;
+mod operation_transfer;
 mod operations;
 mod path_copy;
 mod path_navigation;

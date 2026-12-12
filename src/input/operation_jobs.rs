@@ -148,8 +148,12 @@ impl Controller {
                 severity,
                 job,
             );
+            let touched = job
+                .plan
+                .approved_sftp_route()
+                .map(|_| std::array::from_fn(|id| touches_pane(&job.plan, &self.app.panes[id])));
             super::operations::check_exit(self);
-            return refresh(self);
+            return refresh(self, touched);
         }
         Vec::new()
     }
@@ -192,11 +196,40 @@ fn notification_summary(job: &Job) -> String {
     }
 }
 
-fn refresh(controller: &mut Controller) -> Vec<Request> {
+fn touches_pane(plan: &crate::operations::Plan, pane: &crate::app::Pane) -> bool {
+    if pane.is_remote() {
+        return pane.sftp_operation_refresh(plan);
+    }
+    let directory = pane
+        .pending_navigation()
+        .or_else(|| pane.native_path().map(|path| path.as_path()));
+    let Some(directory) = directory else {
+        return false;
+    };
+    plan.operands.iter().any(|entry| {
+        let Ok((source, destination)) = plan.operation_paths(entry) else {
+            return false;
+        };
+        let touches = |path: &crate::operations::OperationPath| {
+            path.as_local()
+                .is_some_and(|path| path.starts_with(directory) || directory.starts_with(path))
+        };
+        destination.as_ref().is_some_and(touches)
+            || (plan.operation == crate::operations::Operation::Move && touches(&source))
+    })
+}
+
+fn refresh(controller: &mut Controller, touched: Option<[bool; 2]>) -> Vec<Request> {
     let mut requests = Vec::new();
     for id in 0..2 {
         let pane = &controller.app.panes[id];
-        if id != controller.app.active && pane.context == 0 && pane.pending.is_none() {
+        if !touched.map_or_else(
+            || {
+                !pane.is_remote()
+                    && (id == controller.app.active || pane.context != 0 || pane.pending.is_some())
+            },
+            |touched| touched[id],
+        ) {
             continue;
         }
         if let Some(request) = controller.app.request_refresh(id) {
@@ -433,7 +466,7 @@ mod tests {
             Bindings::new(&Default::default()).unwrap(),
             Default::default(),
         );
-        let requests = refresh(&mut controller);
+        let requests = refresh(&mut controller, None);
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].pane, 0);
         controller.app.complete_listing(1, 1, Ok(snapshot));
@@ -453,7 +486,7 @@ mod tests {
             Bindings::new(&Default::default()).unwrap(),
             Default::default(),
         );
-        let requests = refresh(&mut controller);
+        let requests = refresh(&mut controller, None);
         assert!(requests.iter().any(|request| request.pane == 1));
         assert!(controller.app.panes[1].error.is_some());
     }

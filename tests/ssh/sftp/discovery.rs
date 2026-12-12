@@ -134,7 +134,7 @@ async fn check_evidence(reply: Reply, expected: &str) {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", "\x1bs"),
+        ("SSH files", "\x1bs"),
         (marker, "\r\x1bl"),
         ("Go to directory", "\x1b[H\r"),
         ("root-marker", "\x1bs"),
@@ -166,7 +166,7 @@ async fn skips_discovery_on_a_single_session_transport_and_keeps_browsing() {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", "\x1bs"),
+        ("SSH files", "\x1bs"),
         ("Capability details unverified", "\r\x1bl"),
     ]);
     browser.finish(&[("Go to directory", "\x1b[H\r"), ("root-marker", "q")]);
@@ -194,15 +194,12 @@ async fn a_stalled_probe_leaves_two_pooled_listing_slots_on_a_limited_transport(
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     completed_listing(&mut listings, "pooled", HOME).await;
     let started = observed(&mut requests).await;
     browser.send(b"\t\x1bs");
-    browser.until(&[
-        ("Authentication", &home.password()),
-        ("SSH read-only", "\x7f"),
-    ]);
+    browser.until(&[("Authentication", &home.password()), ("SSH files", "\x7f")]);
     wait_for_blocked_listing(&mut received).await;
     completed_listing(&mut listings, "pooled", HOME).await;
     listing_event(&mut listings, "pooled", b"/home", ListingStatus::Opened).await;
@@ -250,7 +247,7 @@ async fn exiting_releases_a_probe_waiting_for_exec_output() {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     let requested = observed(&mut requests).await;
     browser.send(b"\x1bs");
@@ -287,10 +284,10 @@ async fn recovery_replaces_shared_capability_evidence() {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &key),
-        ("SSH read-only", "\x1bs"),
+        ("SSH files", "\x1bs"),
         ("Trash: candidate found, unverified", "\r\t\x1bs"),
         ("Authentication", &key),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     observed(&mut initial).await;
     assert_eq!(proxy.attempts(), 1);

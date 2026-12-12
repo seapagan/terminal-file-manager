@@ -1,0 +1,380 @@
+//! Approved path identity is independent of display text and pane lifetime.
+use std::{io, path::PathBuf, sync::Arc};
+
+use crate::{app::Pane, ssh::endpoint::Endpoint, workers::Connection};
+
+use super::{Options, plan::invalid};
+
+/// Exact operand or destination. SFTP names retain their protocol bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OperationPath {
+    Local(PathBuf),
+    Sftp(SftpPath),
+}
+
+/// An absolute SFTP path in an authenticated namespace.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SftpPath {
+    namespace: Arc<SftpNamespace>,
+    raw: Vec<u8>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct SftpNamespace {
+    endpoint: Endpoint,
+    identity: crate::ssh::FilesystemIdentity,
+}
+
+/// The approved strategy for a transfer involving SFTP.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SftpRoute {
+    Download,
+    Upload,
+    SameEndpoint,
+    SameEndpointStream,
+    Relay,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct SftpPlan {
+    pub source: Option<SftpPath>,
+    pub destination: Option<SftpPath>,
+    pub route: SftpRoute,
+    pub options: Options,
+}
+
+/// A frozen transfer paired with its original connection owners until submission.
+pub struct SftpApproval {
+    pub(super) plan: super::Plan,
+    pub(super) leases: Vec<Arc<Connection>>,
+    pub(super) runtime: tokio::runtime::Handle,
+}
+
+impl SftpApproval {
+    /// Inspect the approved plan without consulting the current panes.
+    pub fn plan(&self) -> &super::Plan {
+        &self.plan
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SftpLocation {
+    pub path: SftpPath,
+    pub lease: Arc<Connection>,
+}
+
+impl SftpLocation {
+    pub fn capture(pane: &Pane, lease: Arc<Connection>) -> io::Result<Self> {
+        let (endpoint, identity, raw) = pane.sftp_operation_location()?;
+        if lease.filesystem_identity() != *identity || lease.endpoint().as_ref() != Some(endpoint) {
+            return Err(invalid(
+                "SSH listing does not belong to this authenticated session",
+            ));
+        }
+        Ok(Self {
+            path: SftpPath::new(endpoint.clone(), identity.clone(), raw)?,
+            lease,
+        })
+    }
+}
+
+impl From<PathBuf> for OperationPath {
+    fn from(path: PathBuf) -> Self {
+        Self::Local(path)
+    }
+}
+
+impl OperationPath {
+    /// Access native paths only across native execution and recovery boundaries.
+    pub fn as_local(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Local(path) => Some(path),
+            Self::Sftp(_) => None,
+        }
+    }
+
+    pub(super) fn source_key(&self) -> (Option<&std::path::Path>, Option<&[u8]>) {
+        match self {
+            Self::Local(path) => (Some(path), None),
+            Self::Sftp(path) => (None, Some(path.as_bytes())),
+        }
+    }
+}
+
+impl std::fmt::Display for OperationPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(path) => path.display().fmt(f),
+            Self::Sftp(path) => f.write_str(&crate::path_copy::sftp_url(
+                &path.raw,
+                &path.namespace.endpoint,
+            )),
+        }
+    }
+}
+
+impl SftpPath {
+    pub(crate) fn new(
+        endpoint: Endpoint,
+        identity: crate::ssh::FilesystemIdentity,
+        raw: &[u8],
+    ) -> io::Result<Self> {
+        if raw != b"/"
+            && (!raw.starts_with(b"/")
+                || !raw[1..].split(|byte| *byte == b'/').all(valid_component))
+        {
+            return Err(invalid(
+                "SFTP operation requires an absolute path with valid components",
+            ));
+        }
+        Ok(Self {
+            namespace: Arc::new(SftpNamespace { endpoint, identity }),
+            raw: raw.into(),
+        })
+    }
+
+    pub(super) fn child(&self, name: &[u8]) -> io::Result<Self> {
+        if !valid_component(name) || name.contains(&b'/') {
+            return Err(invalid("Invalid SFTP operation filename"));
+        }
+        let mut path = self.clone();
+        if path.raw != b"/" {
+            path.raw.push(b'/');
+        }
+        path.raw.extend_from_slice(name);
+        Ok(path)
+    }
+
+    pub(super) fn parent(&self) -> Option<Self> {
+        if self.raw == b"/" {
+            return None;
+        }
+        let mut path = self.clone();
+        let separator = path.raw.iter().rposition(|&byte| byte == b'/')?;
+        path.raw.truncate(separator.max(1));
+        Some(path)
+    }
+
+    pub(super) fn filename(&self) -> &[u8] {
+        self.raw
+            .rsplit(|&byte| byte == b'/')
+            .next()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn listed_child(&self, entry: &crate::fs::remote::RemoteEntry) -> io::Result<Self> {
+        let path = self.child(entry.name.as_bytes())?;
+        if path.raw != entry.path.as_bytes() {
+            return Err(invalid("SFTP operand is outside the approved directory"));
+        }
+        Ok(path)
+    }
+
+    pub(super) fn matches_connection(&self, connection: &Connection) -> bool {
+        !connection.is_closed()
+            && connection.endpoint().as_ref() == Some(&self.namespace.endpoint)
+            && connection.filesystem_identity() == self.namespace.identity
+    }
+
+    pub(super) fn raw_sibling(&self, raw: &[u8]) -> io::Result<Self> {
+        let directory = |path: &[u8]| path.iter().rposition(|&byte| byte == b'/').unwrap_or(0);
+        let end = directory(self.as_bytes());
+        if raw == self.as_bytes() || directory(raw) != end || raw[..end] != self.raw[..end] {
+            return Err(invalid(
+                "SFTP recovery stage is outside the approved destination directory",
+            ));
+        }
+        Self::new(
+            self.namespace.endpoint.clone(),
+            self.namespace.identity.clone(),
+            raw,
+        )
+    }
+
+    pub(super) fn host_fingerprint(&self) -> &russh::keys::ssh_key::Fingerprint {
+        &self.namespace.identity.host_key
+    }
+
+    /// Exact protocol bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.raw
+    }
+
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
+        // Compare paths only when the verified service address agrees. Credentials
+        // can differ while the server exposes the same storage.
+        self.namespace.endpoint.port == other.namespace.endpoint.port
+            && self.namespace.identity.host_key == other.namespace.identity.host_key
+            && same_host(
+                &self.namespace.endpoint.host,
+                &other.namespace.endpoint.host,
+            )
+            && components(&self.raw)
+                .zip(components(&other.raw))
+                .all(|(a, b)| a == b)
+    }
+}
+
+fn same_host(a: &str, b: &str) -> bool {
+    use std::net::Ipv6Addr;
+
+    a.eq_ignore_ascii_case(b)
+        || a.parse::<Ipv6Addr>()
+            .is_ok_and(|a| b.parse::<Ipv6Addr>().is_ok_and(|b| a == b))
+}
+
+fn components(raw: &[u8]) -> impl Iterator<Item = &[u8]> {
+    raw[1..]
+        .split(|byte| *byte == b'/')
+        .filter(|part| !part.is_empty())
+}
+
+fn valid_component(part: &[u8]) -> bool {
+    !part.is_empty() && part != b"." && part != b".." && !part.contains(&0)
+}
+
+impl SftpPlan {
+    pub fn capture(
+        source: Option<&SftpLocation>,
+        destination: Option<&SftpLocation>,
+        route: SftpRoute,
+        options: Options,
+    ) -> io::Result<Self> {
+        let approved = match (source, destination, route) {
+            (Some(_), None, SftpRoute::Download) | (None, Some(_), SftpRoute::Upload) => true,
+            (Some(a), Some(b), SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream) => {
+                Arc::ptr_eq(&a.lease, &b.lease)
+            }
+            (Some(a), Some(b), SftpRoute::Relay) => {
+                a.path.namespace.endpoint != b.path.namespace.endpoint
+            }
+            _ => false,
+        };
+        if !approved {
+            return Err(invalid(
+                "Approved SFTP route does not match the selected panes",
+            ));
+        }
+        Ok(Self {
+            source: source.map(|location| location.path.clone()),
+            destination: destination.map(|location| location.path.clone()),
+            route,
+            options,
+        })
+    }
+}
+
+pub(super) fn capture_sftp_operands(
+    pane: &Pane,
+    operation: super::Operation,
+    destination: Option<PathBuf>,
+) -> io::Result<super::Plan> {
+    if pane.pending.is_some() || pane.error.is_some() {
+        return Err(invalid(
+            "Wait for a successful SFTP listing before approving an operation",
+        ));
+    }
+    if pane.ignore == crate::app::IgnoreMode::Hide
+        && pane.entries.iter().any(|entry| entry.ignored.is_none())
+    {
+        return Err(invalid(
+            "Ignore scope unresolved; refresh before approving an operation",
+        ));
+    }
+    let mut operands: Vec<_> = pane
+        .visible
+        .iter()
+        .map(|&index| &pane.entries[index])
+        .filter(|entry| pane.marked(entry))
+        .collect();
+    if operands.is_empty() {
+        operands.extend(pane.current());
+    }
+    if operands.is_empty() {
+        return Err(invalid("No eligible SFTP operands"));
+    }
+    let mut plan = super::Plan::mkdir(PathBuf::new());
+    plan.operation = operation;
+    plan.destination = destination;
+    plan.operands = operands.into_iter().cloned().collect();
+    Ok(plan)
+}
+
+pub(super) fn capture_location(
+    pool: &crate::workers::Pool,
+    id: usize,
+    pane: &Pane,
+) -> io::Result<Option<SftpLocation>> {
+    if !pane.is_remote() {
+        return Ok(None);
+    }
+    let lease = pool
+        .operation_lease(id)
+        .ok_or_else(|| invalid("SSH connection is unavailable"))?;
+    SftpLocation::capture(pane, lease).map(Some)
+}
+
+pub(super) fn download_target(
+    parent: &std::path::Path,
+    entry: &crate::fs::remote::RemoteEntry,
+) -> io::Result<PathBuf> {
+    let raw = entry.name.as_bytes();
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(raw)
+    };
+    #[cfg(windows)]
+    let name = std::ffi::OsStr::new(
+        std::str::from_utf8(raw).map_err(|_| invalid("SFTP filename is not Unicode"))?,
+    );
+    if super::plan::file_name_error(name).is_some() {
+        return Err(invalid(
+            "SFTP filename cannot be represented at the local destination",
+        ));
+    }
+    Ok(parent.join(name))
+}
+
+pub(super) fn protocol_name(entry: &crate::fs::Entry) -> io::Result<&[u8]> {
+    if let Some(remote) = &entry.remote {
+        return Ok(remote.name.as_bytes());
+    }
+    native_protocol_name(&entry.name)
+}
+
+pub(super) fn native_protocol_name(name: &std::ffi::OsStr) -> io::Result<&[u8]> {
+    #[cfg(unix)]
+    return Ok(name.as_encoded_bytes());
+    #[cfg(windows)]
+    name.to_str()
+        .map(str::as_bytes)
+        .ok_or_else(|| invalid("Native filename is not Unicode"))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::fs::Entry;
+    use russh_sftp::protocol::FileAttributes;
+
+    #[test]
+    fn unsafe_windows_names_are_refused_without_rewriting_the_operand() {
+        for name in [
+            b"raw-\xff".as_slice(),
+            b"stream:part",
+            b"CON.txt",
+            b"trailing.",
+        ] {
+            let entry = Entry::from_sftp_metadata(
+                [b"/source/".as_slice(), name].concat().into(),
+                name.into(),
+                FileAttributes::default(),
+                0,
+            );
+            let raw = entry.remote.as_ref().unwrap();
+            assert!(download_target(std::path::Path::new("C:\\destination"), raw).is_err());
+            assert_eq!(raw.name.as_bytes(), name);
+        }
+    }
+}

@@ -22,7 +22,10 @@ mod private_key;
 use private_key::private_key;
 pub(crate) use private_key::{key_load_error, read_private_key};
 mod sftp;
-pub use sftp::{SftpCommit, SftpMetadata, SftpMutation, SftpStage};
+pub use sftp::{
+    SftpCommit, SftpMetadata, SftpMutation, SftpPublication, SftpPublicationFailure, SftpStage,
+    SftpStageFailure, SftpStageOptions, SftpVerification, SftpWriterState,
+};
 pub(crate) mod trust;
 
 use std::{

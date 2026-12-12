@@ -98,7 +98,7 @@ fn ssh_header_preserves_the_unicode_leaf_and_connection_state_within_its_border(
     ] {
         app.ssh_unavailable(1, state);
         let header = remote_header(&app, 40);
-        assert!(header.starts_with("> SSH read-only "), "{header:?}");
+        assert!(header.starts_with("> SSH files "), "{header:?}");
         assert!(
             header
                 .trim_end_matches('═')
