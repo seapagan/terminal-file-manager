@@ -548,8 +548,8 @@ residual risk. A successful delete callback with no recycled item is a critical
 incident, never Trash success. Native recoverability tests use owned fixtures and
 supported Shell moves; Linux cross-builds do not establish this native proof.
 
-The shared operation queue runs local, local ↔ SSH and same-endpoint SSH
-transfers. Its active limit comes from configuration and defaults to two.
+The shared operation queue runs local, local ↔ SSH, same-endpoint SSH and
+explicit SSH relay transfers. Its active limit comes from configuration and defaults to two.
 SSH channel admission remains independent. Streamed file payloads pass
 through bounded buffers into an exclusive stage. Recursive copies merge directories. Moves recheck each
 committed destination and its source before removal. Incomplete branches
@@ -572,7 +572,14 @@ requested SHA-256 verification and preserves the approved verification
 level. A rejected or uncertain request cannot authorise a route change.
 Client streaming uses the connection's channel admission. The same-endpoint
 route must work within a single SFTP slot.
-M4-5 covers relay between separate authenticated endpoints.
+Relay keeps an independent job lease for each endpoint. The worker acquires
+both existing SSH channel slots in a consistent session order and releases
+the first if it cannot acquire the second. It reads one bounded source chunk
+and waits for the corresponding destination write acknowledgement before
+reading again. The destination owns staging and mutation acknowledgements.
+Optional SHA-256 independently rereads the source and stage through the
+client. For moves, the worker rechecks the published destination and source
+before it removes the source.
 
 TFM resolves the SFTP SYMLINK operand order before it sends a mutation. A
 recognised value from the `symlink-order@rjk.greenend.org.uk` extension takes

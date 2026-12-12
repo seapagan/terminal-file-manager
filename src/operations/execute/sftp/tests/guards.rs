@@ -110,6 +110,7 @@ async fn depth_boundary_rejects_the_next_child_without_transfer() {
     let mut result = entry_result(source.path.clone(), source.entry.kind);
     let mut worker = Worker {
         session: &remote,
+        destination_session: None,
         options: Options::default(),
         cancel: &AtomicBool::new(false),
         notify: &mut no_conflict,

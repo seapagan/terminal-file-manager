@@ -9,7 +9,7 @@ async fn session_payload_adapter_stages_the_selected_remote_route() {
         let source = remote_path(&session, SOURCE);
         let destination = remote_path(&session, FINAL);
         let cancel = AtomicBool::new(false);
-        let mut transport = &session;
+        let mut transport = SessionTransport::single(&session);
         let staged = Box::pin(transport.stage_remote(
             &source,
             &copy_peer::source_attrs(CONTENT.len() as u64),
@@ -51,7 +51,7 @@ async fn stage_regular_file() {
     let (wire, state) = copy_peer::adapter_peer(copy_peer::State::default());
     let (session, peer) = test_sftp::connect(wire).await;
     let destination = remote_path(&session, FINAL);
-    let staged = Box::pin((&session).stage(
+    let staged = Box::pin(SessionTransport::single(&session).stage(
         &destination,
         CONTENT,
         CONTENT.len() as u64,
@@ -110,4 +110,37 @@ async fn download_regular_file(fault: copy_peer::Fault, outcome: Outcome) {
         assert!(std::fs::read_dir(local.path()).unwrap().next().is_none());
     }
     test_sftp::finish(session, peer).await;
+}
+
+#[tokio::test]
+async fn relay_adapter_uses_both_sessions_for_regular_file_verification() {
+    let (reader, reader_evidence) = copy_peer::adapter_peer(copy_peer::State::default());
+    let (writer, writer_evidence) = copy_peer::adapter_peer(copy_peer::State::default());
+    let (source, source_peer) = test_sftp::connect(reader).await;
+    let (destination, destination_peer) = test_sftp::connect_at(writer, "fixture@other").await;
+    let from = remote_path(&source, SOURCE);
+    let to = remote_path(&destination, FINAL);
+    let mut transport = SessionTransport {
+        source: &source,
+        destination: Some((&destination, &to)),
+    };
+    let stage = Box::pin(transport.stage_remote(
+        &from,
+        &copy_peer::source_attrs(CONTENT.len() as u64),
+        &to,
+        SftpStageOptions {
+            checksum: true,
+            ..Default::default()
+        },
+        true,
+        &AtomicBool::new(false),
+    ))
+    .await
+    .unwrap();
+
+    assert!(UploadStage::verification(&stage).checksum_verified);
+    assert!(reader_evidence.lock().unwrap().bytes.is_empty());
+    assert_eq!(writer_evidence.lock().unwrap().bytes, CONTENT);
+    test_sftp::finish(source, source_peer).await;
+    test_sftp::finish(destination, destination_peer).await;
 }

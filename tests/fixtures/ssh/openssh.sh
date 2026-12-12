@@ -5,7 +5,11 @@ mkdir -p /run/sshd
 useradd --create-home --shell /bin/sh tfm
 printf 'tfm:%s\n' "$(cat /fixture/password)" | chpasswd
 sh /fixture/layout.sh /home/tfm
+if [ "${1:-}" = relay ]; then
+    printf 'independent relay sentinel\n' > /home/tfm/suite/staging/transfers/relay-source
+fi
 if [ "${1:-}" = debian ]; then
+    printf 'relay payload\000\377\r\n' > /home/tfm/suite/staging/transfers/relay-source
     same_host=/home/tfm/suite/staging/transfers/same-host
     mkdir -p "$same_host/in" "$same_host/out"
     printf 'native copy\000\377\r\n' > "$same_host/in/native-copy"

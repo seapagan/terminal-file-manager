@@ -421,3 +421,56 @@ async fn assert_absent(observer: &Session, path: &[u8]) {
         path.escape_ascii()
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires both Docker SSH peers; use tests/fixtures/ssh/run.sh debian"]
+async fn explicit_two_server_relay() {
+    const ORIGINAL: &[u8] = b"suite/staging/transfers/relay-source";
+    const PUBLISHED: &[u8] = b"suite/staging/transfers/relay-source (copy 1)";
+    let source = Fixture::from_env();
+    let destination = Fixture {
+        host: "relay".into(),
+        ..Fixture::from_env()
+    };
+    let source_observer = source.key_login().await;
+    let destination_observer = destination.key_login().await;
+    let home = browsing_home(&source);
+    let mut browser = transfer_browser(&source, home.path(), home.path());
+    let known = home.path().join(".ssh/known_hosts");
+    let mut hosts = fs::read_to_string(&known).unwrap();
+    use std::fmt::Write as _;
+    writeln!(
+        hosts,
+        "[relay]:2022 {}",
+        destination.host_key.to_openssh().unwrap()
+    )
+    .unwrap();
+    fs::write(known, hosts).unwrap();
+
+    open_transfer_pane(&mut browser, &source, "local-marker");
+    open_transfer_pane(&mut browser, &destination, "transfer-ready");
+    browser.until(&[
+        ("transfer-ready", "\t/relay-source\r\x01\x1b[17;2~"),
+        ("Client relay", "\x1b"),
+    ]);
+    assert_remote_bytes(&source_observer, ORIGINAL, b"relay payload\0\xff\r\n").await;
+    assert_absent(&destination_observer, PUBLISHED).await;
+
+    browser.send(b"\x1b[17;2~");
+    browser.until(&[
+        ("Client relay", "\x1bOQ"),
+        ("SHA-256 rereads both files", "\r"),
+    ]);
+    browser.finish(&[("File already exists", "k"), ("Job 1: 1 file moved", "q")]);
+
+    assert_absent(&source_observer, ORIGINAL).await;
+    assert_remote_bytes(
+        &destination_observer,
+        ORIGINAL,
+        b"independent relay sentinel\n",
+    )
+    .await;
+    assert_remote_bytes(&destination_observer, PUBLISHED, b"relay payload\0\xff\r\n").await;
+    source_observer.disconnect().await.unwrap();
+    destination_observer.disconnect().await.unwrap();
+}

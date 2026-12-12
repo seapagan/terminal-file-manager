@@ -407,8 +407,15 @@ fn describe_transfer(
         (Some(SftpRoute::SameEndpointStream), _) => {
             Some("Client streaming (downloads and uploads file data)")
         }
+        (Some(SftpRoute::Relay), _) => Some("Client relay (SSH → client → SSH)"),
         _ => None,
     };
+    if route == Some(SftpRoute::Relay) {
+        rows.push(Row::plain("File data enters and leaves this client."));
+        if dialog.options.checksum {
+            rows.push(Row::plain("SHA-256 rereads both files into this client."));
+        }
+    }
     if let Some(label) = label {
         rows.push(Row::key_value("Route", label));
     }

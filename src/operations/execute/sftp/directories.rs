@@ -72,7 +72,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         depth: usize,
     ) -> Result<bool> {
         let children = cancellable(self.cancel, |cancelled| {
-            self.session.list(path.as_bytes(), cancelled)
+            self.session_for(path).list(path.as_bytes(), cancelled)
         })
         .await
         .map_err(|error| self.remote_error(error))?;
@@ -150,7 +150,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             OperationPath::Local(path) => create_native_directory(path)?,
             OperationPath::Sftp(path) => {
                 cancellable(self.cancel, |cancelled| {
-                    self.session.mkdir(path.as_bytes(), cancelled)
+                    self.session_for(path).mkdir(path.as_bytes(), cancelled)
                 })
                 .await
                 .map_err(|error| {
@@ -211,7 +211,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         match &source.path {
             OperationPath::Local(_) => remove_native(source, directory, result),
             OperationPath::Sftp(path) => cancellable(self.cancel, |cancelled| {
-                self.session.remove(
+                self.session_for(path).remove(
                     path.as_bytes(),
                     source.attributes.as_ref().expect("remote source"),
                     directory,

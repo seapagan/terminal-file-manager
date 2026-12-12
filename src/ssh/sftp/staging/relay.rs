@@ -1,0 +1,172 @@
+use super::{
+    copy::{CopySource, stage_failure},
+    *,
+};
+use crate::ssh::sftp::OpenedSession;
+
+impl Session {
+    pub(crate) async fn stage_sftp_relay(
+        &self,
+        source: (&Session, &[u8], &FileAttributes),
+        destination: &[u8],
+        options: SftpStageOptions,
+        mut cancelled: Option<oneshot::Receiver<()>>,
+    ) -> Result<SftpStage<'_>, SftpStageFailure> {
+        let (reader, source_path, expected) = source;
+        let failed = |error| stage_failure(destination.into(), WriterProgress::default(), error);
+        let size = expected
+            .size
+            .filter(|_| expected.file_type() == FileType::File)
+            .ok_or_else(|| {
+                failed(invalid(
+                    "SFTP relay requires a regular file with a known size",
+                ))
+            })?;
+        parent(source_path).map_err(failed)?;
+        let path = SftpString::from(private_sibling(destination).map_err(failed)?);
+        let (source_channel, destination_channel) = acquire_pair(reader, self, &mut cancelled)
+            .await
+            .map_err(|error| failed(SftpMutation::Failed(error)))?;
+        let request = RelayStage {
+            source: SftpString::from(source_path),
+            expected,
+            destination,
+            path: &path,
+            size,
+            options,
+        };
+        let (result, progress) = request
+            .run(
+                (reader, source_channel),
+                (self, destination_channel),
+                cancelled,
+            )
+            .await;
+        let (attributes, verification, guards) =
+            result.map_err(|error| stage_failure(path.clone(), progress, error))?;
+        Ok(SftpStage {
+            session: self,
+            path,
+            attributes,
+            verification,
+            guards: Some(guards),
+            link_target: None,
+        })
+    }
+}
+
+struct RelayStage<'a> {
+    source: SftpString,
+    expected: &'a FileAttributes,
+    destination: &'a [u8],
+    path: &'a SftpString,
+    size: u64,
+    options: SftpStageOptions,
+}
+
+type StageResult = (FileAttributes, SftpVerification, guards::Destination);
+
+impl RelayStage<'_> {
+    async fn run(
+        &self,
+        (reader, source_channel): (&Session, OpenedSession),
+        (writer, destination_channel): (&Session, OpenedSession),
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> (Result<StageResult, SftpMutation>, WriterProgress) {
+        let mut destination_channel = Some(destination_channel);
+        let mut receipt = None;
+
+        // Only the destination's mutation owner can cancel and drain its callback.
+        let transport = reader
+            .exchange_sftp(
+                source_channel,
+                Work::Browse,
+                false,
+                (&mut None, None),
+                async |stream| {
+                    let mut sftp = RawSftpSession::new(stream);
+                    let version = sftp
+                        .init()
+                        .await
+                        .map_err(|error| sftp_error("SFTP relay source initialization", error))?;
+                    let limits = mutation_limits(&mut sftp, &version).await?;
+                    let opened = destination_channel
+                        .take()
+                        .expect("relay destination channel");
+                    receipt = Some(self.copy((&sftp, limits), writer, opened, cancelled).await);
+                    sftp.close_session()
+                        .map_err(|error| sftp_error("SFTP relay source close", error))
+                },
+            )
+            .await;
+        if let Some(opened) = destination_channel {
+            let _ = writer.finish_sftp(opened, None, Ok(())).await;
+        }
+        // Once the writer has a receipt, source subsystem teardown cannot
+        // erase its acknowledged or uncertain mutation evidence.
+        receipt.unwrap_or_else(|| {
+            let error = transport.expect_err("missing relay receipt");
+            (Err(SftpMutation::Failed(error)), WriterProgress::default())
+        })
+    }
+
+    async fn copy(
+        &self,
+        reader: (&RawSftpSession, Limits),
+        writer: &Session,
+        opened: OpenedSession,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> (Result<StageResult, SftpMutation>, WriterProgress) {
+        let copy = CopySource {
+            path: &self.source,
+            expected: self.expected,
+            streamed: true,
+            reader: Some(reader),
+        };
+        writer
+            .sftp_mutation_on(opened, cancelled, async |sftp, version, limits, pending| {
+                let write = StageWrite {
+                    size: self.size,
+                    limits,
+                    options: self.options,
+                    sync: advertised(version, extensions::FSYNC),
+                    verify_handle: true,
+                };
+                copy.stage(sftp, self.destination, self.path, write, pending)
+                    .await
+            })
+            .await
+    }
+}
+
+async fn acquire_pair(
+    source: &Session,
+    destination: &Session,
+    cancelled: &mut Option<oneshot::Receiver<()>>,
+) -> io::Result<(OpenedSession, OpenedSession)> {
+    // Both jobs compare the same live session allocations. The job leases keep
+    // them stable while channels are acquired and the transfer is running.
+    let source_order = std::ptr::from_ref(source).addr();
+    let destination_order = std::ptr::from_ref(destination).addr();
+    if source_order == destination_order {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "SFTP relay needs two sessions",
+        ));
+    }
+    let source_first = source_order < destination_order;
+    let (first, second) = if source_first {
+        (source, destination)
+    } else {
+        (destination, source)
+    };
+    let opened = first.acquire_sftp(Work::Browse, cancelled).await?;
+    match second.acquire_sftp(Work::Browse, cancelled).await {
+        Ok(other) if source_first => Ok((opened, other)),
+        Ok(other) => Ok((other, opened)),
+        Err(error) => first.finish_sftp(opened, None, Err(error)).await,
+    }
+}
+
+#[cfg(test)]
+mod tests;

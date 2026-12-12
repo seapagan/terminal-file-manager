@@ -79,6 +79,10 @@ run_contract() {
     TFM_SSH_INTEROP_PASSPHRASE=$(cat "$root/passphrase")
     export TFM_SSH_INTEROP_PASSPHRASE
     wait_for_ssh 2022
+    if [[ "$1" == debian ]]; then
+        wait_for_ssh 2022 relay
+        run_counted_contract 1 55s --ignored --exact interoperability::transfers::explicit_two_server_relay
+    fi
     run_counted_contract 8 90s --ignored --test-threads=1 --show-output --exact \
         interoperability::{authentication,browsing,host_identity,listings,recovery} \
         interoperability::primitives::{read_primitives,staging_primitives} \

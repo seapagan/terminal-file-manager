@@ -113,7 +113,7 @@ async fn rename_link(session: &Session, attrs: &FileAttributes, target: &SftpStr
 
 pub(in crate::operations::execute::sftp) fn remote_path(session: &Session, raw: &[u8]) -> SftpPath {
     SftpPath::new(
-        crate::ssh::endpoint::Endpoint::parse("fixture@host").unwrap(),
+        session.direct_endpoint().unwrap(),
         session.filesystem_identity(),
         raw,
     )
@@ -312,7 +312,7 @@ impl Handler for DirectoryPeer {
         source: SftpString,
         destination: SftpString,
     ) -> std::result::Result<Status, Self::Error> {
-        assert!(matches!(destination.as_bytes(), MOVED | COPIED));
+        assert!(matches!(destination.as_bytes(), LINK | MOVED | COPIED));
         self.remove_link(&source)?;
         self.add_link(destination);
         Ok(ok(id))
@@ -335,7 +335,7 @@ impl Handler for DirectoryPeer {
         id: u32,
         path: SftpString,
     ) -> std::result::Result<Status, Self::Error> {
-        assert!(path.as_bytes() == MOVED || private_link_path(path.as_bytes()));
+        assert!(matches!(path.as_bytes(), LINK | MOVED) || private_link_path(path.as_bytes()));
         self.remove_link(&path)?;
         Ok(ok(id))
     }
@@ -425,3 +425,5 @@ fn directory_attrs() -> FileAttributes {
         ..Default::default()
     }
 }
+
+mod relay;

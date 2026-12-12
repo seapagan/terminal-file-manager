@@ -60,6 +60,18 @@ where
     timeout(CONNECT_TIMEOUT, handshake(wire)).await.unwrap()
 }
 
+pub(crate) async fn connect_at<H>(
+    wire: H,
+    endpoint: &str,
+) -> (Session, ssh::RunningSession<Peer<H>>)
+where
+    H: sftp::Handler + Clone + Send + 'static,
+{
+    let (mut session, peer) = connect(wire).await;
+    session.direct_endpoint = Some(super::endpoint::Endpoint::parse(endpoint).unwrap());
+    (session, peer)
+}
+
 async fn handshake<H>(wire: H) -> (Session, ssh::RunningSession<Peer<H>>)
 where
     H: sftp::Handler + Clone + Send + 'static,

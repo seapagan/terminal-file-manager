@@ -11,7 +11,7 @@ async fn session_payload_adapter_retains_then_discards_a_rejected_link_stage() {
     let (session, peer) = test_sftp::connect(DirectoryPeer::default()).await;
     let cancel = AtomicBool::new(false);
     let destination = remote_path(&session, MOVED);
-    let mut transport = &session;
+    let mut transport = SessionTransport::single(&session);
     let stage = transport.link_stage_path(&destination).unwrap();
     let owned = transport
         .stage_link(&destination, &stage, TARGET, &cancel)

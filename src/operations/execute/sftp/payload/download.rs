@@ -8,7 +8,7 @@ pub(in crate::operations::execute::sftp) async fn download(
     previous: Option<&Entry>,
     result: &mut EntryResult,
 ) -> safety::Result<Entry> {
-    let mut session = worker.session;
+    let mut session = super::transport::SessionTransport::single(worker.session);
     download_leaf(
         worker,
         &mut session,

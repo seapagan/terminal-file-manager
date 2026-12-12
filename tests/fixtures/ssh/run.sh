@@ -75,6 +75,7 @@ state=$(mktemp -d "${TMPDIR:-/tmp}/tfm-ssh-interop.XXXXXX")
 prefix=tfm-ssh-interop-${state##*.}
 client=$prefix-client
 server=$prefix-server
+relay=$prefix-relay
 network=
 volume=
 remove_container() {
@@ -85,6 +86,7 @@ finish() {
     status=$?
     trap - 0
     remove_container "$server" || status=1
+    remove_container "$relay" || status=1
     remove_container "$client" || status=1
     if [ -n "$network" ]; then docker network rm "$network" >/dev/null || status=1; fi
     if [ -n "$volume" ]; then docker volume rm "$volume" >/dev/null || status=1; fi
@@ -157,6 +159,11 @@ start_server() {
         --network "$network" --network-alias server \
         --mount "type=volume,src=$volume,dst=/fixture,readonly" \
         --entrypoint "$entrypoint" "$image" "$@" >/dev/null || return 1
+    if [ "$name" = debian ]; then
+        docker run -d --init --name "$relay" --network "$network" --network-alias relay \
+            --mount "type=volume,src=$volume,dst=/fixture,readonly" \
+            --entrypoint "$entrypoint" "$image" /usr/local/lib/tfm-ssh/openssh.sh relay >/dev/null || return 1
+    fi
     docker inspect --format 'Container image {{.Image}}' "$server"
 }
 

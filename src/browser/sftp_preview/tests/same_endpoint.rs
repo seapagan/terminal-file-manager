@@ -277,5 +277,9 @@ fn check_cross_endpoint_edited_target(session: &Session, pool: &crate::workers::
     let error = Plan::approve_sftp_request(request, &c.app, pool)
         .err()
         .unwrap();
-    assert!(error.to_string().contains("different SSH endpoints"));
+    assert!(
+        error
+            .to_string()
+            .contains("Destination SSH endpoint changed")
+    );
 }

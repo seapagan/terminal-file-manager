@@ -195,7 +195,7 @@ impl TransferTransport for Remote {
         streamed: bool,
         result: &mut EntryResult,
     ) -> Result<payload::upload::Uploaded> {
-        let remote = worker.session;
+        let remote = worker.session_for(destination);
         remote.copy_routes.borrow_mut().push(streamed);
         if !streamed && remote.copy_unsupported.get() {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "copy-data unavailable").into());
@@ -210,6 +210,14 @@ impl TransferTransport for Remote {
                 .insert(destination.as_bytes().into(), target.clone());
         } else {
             result.bytes = attributes.size.unwrap();
+        }
+        if worker.destination_session.is_some() {
+            worker.progress(
+                source,
+                &OperationPath::Sftp(destination.clone()),
+                Stage::Committed,
+                result.bytes,
+            );
         }
         Ok(payload::upload::Uploaded {
             attributes,

@@ -66,6 +66,7 @@ impl TransferForm {
                     SftpRoute::SameEndpoint
                 })
             }
+            (OperationPath::Sftp(_), OperationPath::Sftp(_)) => Some(SftpRoute::Relay),
             _ => None,
         }
     }
@@ -77,14 +78,16 @@ impl TransferForm {
         )
     }
 
+    pub fn requires_route_approval(&self) -> bool {
+        matches!(
+            self.route(),
+            Some(SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream | SftpRoute::Relay)
+        )
+    }
+
     pub fn unavailable(&self, plan: &Plan, options: Options) -> Option<&'static str> {
-        match self.route() {
-            Some(route) => plan.sftp_route_unavailable(route, options, self.copy_data),
-            None if self.source.is_remote() && self.target().is_remote() => {
-                Some("Transfers between different SSH endpoints are unavailable")
-            }
-            None => None,
-        }
+        self.route()
+            .and_then(|route| plan.sftp_route_unavailable(route, options, self.copy_data))
     }
 
     pub fn request(

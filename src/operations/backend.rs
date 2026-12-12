@@ -207,15 +207,19 @@ impl SftpPath {
     pub(super) fn overlaps(&self, other: &Self) -> bool {
         // Compare paths only when the verified service address agrees. Credentials
         // can differ while the server exposes the same storage.
+        self.shares_service(other)
+            && components(&self.raw)
+                .zip(components(&other.raw))
+                .all(|(a, b)| a == b)
+    }
+
+    pub(super) fn shares_service(&self, other: &Self) -> bool {
         self.namespace.endpoint.port == other.namespace.endpoint.port
             && self.namespace.identity.host_key == other.namespace.identity.host_key
             && same_host(
                 &self.namespace.endpoint.host,
                 &other.namespace.endpoint.host,
             )
-            && components(&self.raw)
-                .zip(components(&other.raw))
-                .all(|(a, b)| a == b)
     }
 }
 
@@ -248,6 +252,9 @@ impl SftpPlan {
             (Some(_), None, SftpRoute::Download) | (None, Some(_), SftpRoute::Upload) => true,
             (Some(a), Some(b), SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream) => {
                 a.path.same_endpoint(&b.path) && Arc::ptr_eq(&a.lease, &b.lease)
+            }
+            (Some(a), Some(b), SftpRoute::Relay) => {
+                !a.path.same_endpoint(&b.path) && !Arc::ptr_eq(&a.lease, &b.lease)
             }
             _ => false,
         };

@@ -104,6 +104,10 @@ fn operation(app: &App, dialog: &crate::operations::OperationDialog, narrow: boo
                 (
                     if operation.creates_entry() {
                         "Enter Create"
+                    } else if app.transfer.form.as_ref().and_then(|form| form.route())
+                        == Some(crate::operations::SftpRoute::Relay)
+                    {
+                        "Enter Relay"
                     } else {
                         "Enter Run"
                     },

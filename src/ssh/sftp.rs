@@ -158,19 +158,39 @@ impl Session {
         drain: Option<&AtomicBool>,
         work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
     ) -> io::Result<T> {
-        let (mut channel, slot) = tokio::select! {
+        let opened = self.acquire_sftp(kind, cancelled).await?;
+        self.exchange_sftp(opened, kind, handoff_on_cancel, (cancelled, drain), work)
+            .await
+    }
+
+    async fn acquire_sftp(
+        &self,
+        kind: Work,
+        cancelled: &mut Option<oneshot::Receiver<()>>,
+    ) -> io::Result<OpenedSession> {
+        tokio::select! {
             biased;
-            () = cancellation(cancelled) => return Err(interrupted()),
+            () = cancellation(cancelled) => Err(interrupted()),
             () = self.capacity.wait_for_unconfirmed_release(kind) => {
-                return Err(timed_out(UNCONFIRMED_RELEASE));
+                Err(timed_out(UNCONFIRMED_RELEASE))
             }
             () = self.capacity.wait_for_overdue_measurement() => {
-                return Err(timed_out(MEASUREMENT_PENDING));
+                Err(timed_out(MEASUREMENT_PENDING))
             }
             opened = timeout(CONNECT_TIMEOUT, self.open_sftp(kind)) => {
-                opened.map_err(|_| timed_out("Opening the SSH channel for SFTP timed out"))??
+                opened.map_err(|_| timed_out("Opening the SSH channel for SFTP timed out"))?
             }
-        };
+        }
+    }
+
+    async fn exchange_sftp<T>(
+        &self,
+        (mut channel, slot): OpenedSession,
+        kind: Work,
+        handoff_on_cancel: bool,
+        (cancelled, drain): (&mut Option<oneshot::Receiver<()>>, Option<&AtomicBool>),
+        work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
+    ) -> io::Result<T> {
         let mut subsystem = slot
             .as_deref()
             .filter(|slot| {

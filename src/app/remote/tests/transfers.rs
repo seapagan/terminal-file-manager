@@ -259,8 +259,9 @@ fn editing_an_ssh_destination_requires_its_original_listing() {
 }
 
 #[test]
-fn different_ssh_endpoints_require_an_explicit_local_destination_in_single_pane_view() {
-    use crossterm::event::KeyCode;
+fn different_ssh_endpoints_require_explicit_relay_approval_even_with_shift() {
+    use crate::operations::SftpRoute;
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
     let root = tempfile::tempdir().unwrap();
     let mut controller = transfer_controller(root.path());
@@ -274,13 +275,19 @@ fn different_ssh_endpoints_require_an_explicit_local_destination_in_single_pane_
         .install_sftp(0, "/other".into(), std::iter::empty(), endpoint, identity);
     controller.app.active = 1;
     controller.app.dual = true;
-    transfer_key(&mut controller, KeyCode::F(6));
-    assert!(controller.app.transfer.request.is_none());
-    assert!(controller.app.operations.dialog.is_none());
-    assert_eq!(
-        controller.app.operations.last_error.as_deref(),
-        Some("Transfers between different SSH endpoints are unavailable")
+    transfer_event(
+        &mut controller,
+        Event::Key(KeyEvent::new(KeyCode::F(6), KeyModifiers::SHIFT)),
     );
+    assert!(controller.app.transfer.request.is_none());
+    assert!(controller.app.operations.dialog.is_some());
+    transfer_key(&mut controller, KeyCode::Esc);
+    assert!(controller.app.transfer.request.is_none());
+    transfer_key(&mut controller, KeyCode::F(6));
+    transfer_key(&mut controller, KeyCode::Enter);
+    let relay = controller.app.transfer.request.take().unwrap();
+    assert_eq!(relay.route, SftpRoute::Relay);
+    assert_eq!(relay.destination_pane, Some(0));
 
     controller.app.dual = false;
     transfer_key(&mut controller, KeyCode::F(6));

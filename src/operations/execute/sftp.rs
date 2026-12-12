@@ -28,6 +28,7 @@ use tokio::sync::oneshot;
 
 mod conflicts;
 mod directories;
+mod evidence;
 mod payload;
 mod recovery;
 mod same_endpoint;
@@ -46,11 +47,11 @@ pub(in crate::operations) async fn execute(
 ) -> Record {
     let sftp = plan.sftp.as_ref().expect("approved SFTP plan");
     let root = match sftp.route {
-        SftpRoute::Download | SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream => {
-            sftp.source.as_ref()
-        }
+        SftpRoute::Download
+        | SftpRoute::SameEndpoint
+        | SftpRoute::SameEndpointStream
+        | SftpRoute::Relay => sftp.source.as_ref(),
         SftpRoute::Upload => sftp.destination.as_ref(),
-        _ => None,
     };
     let Some(connection) =
         root.and_then(|root| leases.iter().find(|lease| root.matches_connection(lease)))
@@ -62,6 +63,28 @@ pub(in crate::operations) async fn execute(
         );
     };
     let session: &Session = connection;
+    if sftp.route == SftpRoute::Relay {
+        let destination = sftp
+            .destination
+            .as_ref()
+            .and_then(|path| leases.iter().find(|lease| path.matches_connection(lease)));
+        let Some(destination) = destination.filter(|other| !Arc::ptr_eq(connection, other)) else {
+            return queue::unsuccessful(
+                plan,
+                Outcome::Failed,
+                "Approved SFTP relay destination unavailable",
+            );
+        };
+        return execute_with_pair(
+            plan,
+            options,
+            cancel,
+            session,
+            Some(&***destination),
+            notify,
+        )
+        .await;
+    }
     execute_with_transport(plan, options, cancel, session, notify).await
 }
 
@@ -70,6 +93,17 @@ async fn execute_with_transport(
     options: Options,
     cancel: &AtomicBool,
     session: &impl TransferTransport,
+    notify: impl FnMut(Event) -> Decision,
+) -> Record {
+    execute_with_pair(plan, options, cancel, session, None, notify).await
+}
+
+async fn execute_with_pair<T: TransferTransport>(
+    plan: &Plan,
+    options: Options,
+    cancel: &AtomicBool,
+    session: &T,
+    destination_session: Option<&T>,
     mut notify: impl FnMut(Event) -> Decision,
 ) -> Record {
     if let Err(error) = plan.validate_directories() {
@@ -90,6 +124,7 @@ async fn execute_with_transport(
     };
     let mut worker = Worker {
         session,
+        destination_session,
         options,
         cancel,
         notify: &mut notify,
@@ -105,6 +140,7 @@ async fn execute_with_transport(
 
 struct Worker<'a, T = Session> {
     session: &'a T,
+    destination_session: Option<&'a T>,
     options: Options,
     cancel: &'a AtomicBool,
     notify: &'a mut dyn FnMut(Event) -> Decision,
@@ -320,91 +356,6 @@ impl<T: TransferTransport> Worker<'_, T> {
             .await
     }
 
-    async fn inspect(&mut self, path: &OperationPath) -> Result<Option<Item>> {
-        match path {
-            OperationPath::Local(path) => {
-                Ok(safety::existing(path)?.map(|entry| Item::local(path, entry)))
-            }
-            OperationPath::Sftp(path) => match self.session.stat(path.as_bytes()).await {
-                Ok(attrs) => Ok(Some(Item::remote(path, attrs))),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(self.remote_error(error)),
-            },
-        }
-    }
-
-    async fn inspect_source(&mut self, path: &OperationPath) -> Result<Item> {
-        let mut item = self
-            .inspect(path)
-            .await?
-            .ok_or_else(|| safety::changed("Approved source is missing"))?;
-        if let OperationPath::Sftp(path) = path
-            && item.entry.kind == EntryKind::Link
-        {
-            let target = self
-                .session
-                .read_link(path.as_bytes())
-                .await
-                .map_err(|error| self.remote_error(error))?;
-            item.link_target = Some(target);
-        }
-        Ok(item)
-    }
-
-    async fn validate(&mut self, item: &Item, contents: bool) -> Result<()> {
-        match &item.path {
-            OperationPath::Local(_) => safety::revalidate(&item.entry, contents),
-            OperationPath::Sftp(path) => {
-                let current = self
-                    .inspect(&item.path)
-                    .await?
-                    .ok_or_else(|| safety::changed("Remote entry disappeared"))?;
-                if !same_remote(
-                    item.attributes.as_ref().expect("remote entry"),
-                    current.attributes.as_ref().expect("remote entry"),
-                    contents,
-                ) {
-                    return Err(safety::changed("Remote entry changed"));
-                }
-                if let Some(expected) = &item.link_target {
-                    let target = self
-                        .session
-                        .read_link(path.as_bytes())
-                        .await
-                        .map_err(|error| self.remote_error(error))?;
-                    if &target != expected {
-                        return Err(safety::changed("Remote symlink target changed"));
-                    }
-                }
-                Ok(())
-            }
-        }
-    }
-
-    async fn check_parents(&mut self, path: &OperationPath) -> Result<()> {
-        match path {
-            OperationPath::Local(path) => Parents::capture(path)?.validate(),
-            OperationPath::Sftp(path) => {
-                let mut parent = path.parent();
-                while let Some(directory) = parent {
-                    self.check_cancel()?;
-                    let attrs = self
-                        .session
-                        .stat(directory.as_bytes())
-                        .await
-                        .map_err(|error| self.remote_error(error))?;
-                    if attrs.file_type() != FileType::Dir {
-                        return Err(safety::changed(
-                            "Remote transfer ancestor is no longer a directory",
-                        ));
-                    }
-                    parent = directory.parent();
-                }
-                Ok(())
-            }
-        }
-    }
-
     fn progress(&mut self, source: &Item, destination: &OperationPath, stage: Stage, bytes: u64) {
         (self.notify)(Event::SftpProgress {
             source: source.path.clone(),
@@ -420,7 +371,10 @@ impl<T: TransferTransport> Worker<'_, T> {
     }
 
     fn stopped(&self) -> bool {
-        self.halted || self.session.is_closed() || self.cancel.load(Ordering::Relaxed)
+        self.halted
+            || self.session.is_closed()
+            || self.destination_session.is_some_and(T::is_closed)
+            || self.cancel.load(Ordering::Relaxed)
     }
 
     fn check_cancel(&self) -> Result<()> {

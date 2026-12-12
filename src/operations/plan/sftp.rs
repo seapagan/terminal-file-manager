@@ -84,8 +84,15 @@ impl Plan {
             .plan
             .validate_incoming_name()
             .map_err(|error| invalid(&error.detail))?;
-        let lease = source.or(destination).expect("SFTP route lease").lease;
-        approve_sftp(request.plan, vec![lease], pool)
+        let leases = if request.route == SftpRoute::Relay {
+            vec![
+                source.expect("relay source").lease,
+                destination.expect("relay destination").lease,
+            ]
+        } else {
+            vec![source.or(destination).expect("SFTP route lease").lease]
+        };
+        approve_sftp(request.plan, leases, pool)
     }
 
     pub(crate) fn sftp_copy_advertised(pool: &crate::workers::Pool, source: usize) -> bool {
@@ -115,7 +122,7 @@ impl Plan {
             {
                 Some("Server-side copy-data is unconfirmed. Select client streaming to continue.")
             }
-            (SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream, _)
+            (SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream | SftpRoute::Relay, _)
                 if options.checksum
                     && self
                         .operands
@@ -141,19 +148,23 @@ impl Plan {
         }
         if matches!(
             route,
-            SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream
+            SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream | SftpRoute::Relay
         ) {
-            self.validate_same_endpoint_targets()?;
+            self.validate_remote_targets()?;
         }
         Ok(())
     }
 
-    fn validate_same_endpoint_targets(&self) -> io::Result<()> {
+    fn validate_remote_targets(&self) -> io::Result<()> {
         let approved = self.sftp.as_ref().expect("approved SFTP route");
         let root = approved
             .destination
             .as_ref()
             .expect("approved SSH destination");
+        let source_root = approved.source.as_ref().expect("approved SSH source");
+        if !source_root.shares_service(root) {
+            return Ok(());
+        }
         let sources = self
             .operands
             .iter()
@@ -164,13 +175,10 @@ impl Plan {
             let (OperationPath::Sftp(source), Some(OperationPath::Sftp(target))) =
                 (source, self.operation_target(entry)?)
             else {
-                return Err(invalid("Same-endpoint transfer requires exact SSH paths"));
+                return Err(invalid("SSH transfer requires exact paths"));
             };
             if names.contains(&Some(target.as_bytes()))
-                || (entry.may_recurse()
-                    && ((source.as_bytes().len() <= root.as_bytes().len()
-                        && source.overlaps(root))
-                        || source.overlaps(&target)))
+                || (entry.may_recurse() && overlaps_copy_tree(source, root, &target))
             {
                 return Err(invalid("Destination overlaps a selected SSH source"));
             }
@@ -298,6 +306,16 @@ impl Plan {
     }
 }
 
+fn overlaps_copy_tree(
+    source: &operations::SftpPath,
+    destination_root: &operations::SftpPath,
+    target: &operations::SftpPath,
+) -> bool {
+    source.overlaps(target)
+        || (source.as_bytes().len() <= destination_root.as_bytes().len()
+            && source.overlaps(destination_root))
+}
+
 impl crate::app::transfer::TransferRequest {
     fn capture_destination(
         &mut self,
@@ -316,11 +334,12 @@ impl crate::app::transfer::TransferRequest {
         };
         let lease = match source {
             Some(source) if path.matches_connection(&source.lease) => source.lease.clone(),
-            Some(_) => {
+            Some(_) if self.route != SftpRoute::Relay => {
                 return Err(invalid(
-                    "Transfers between different SSH endpoints are unavailable",
+                    "Destination SSH endpoint changed. Reopen the transfer.",
                 ));
             }
+            Some(_) => approved_lease(path, pool)?,
             None => approved_lease(path, pool)?,
         };
         Ok(Some(SftpLocation {

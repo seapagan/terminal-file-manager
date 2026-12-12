@@ -103,15 +103,36 @@ impl<T: super::super::transport::TransferTransport> JobContext for Worker<'_, T>
     }
 }
 
-impl<'session> Transport for &'session Session {
+pub(super) struct SessionTransport<'session> {
+    pub source: &'session Session,
+    pub destination: Option<(&'session Session, &'session SftpPath)>,
+}
+
+impl<'session> SessionTransport<'session> {
+    pub(super) fn single(source: &'session Session) -> Self {
+        Self {
+            source,
+            destination: None,
+        }
+    }
+
+    fn session_for(&self, path: &SftpPath) -> &'session Session {
+        match self.destination {
+            Some((session, root)) if root.same_endpoint(path) => session,
+            _ => self.source,
+        }
+    }
+}
+
+impl<'session> Transport for SessionTransport<'session> {
     type Stage = SftpStage<'session>;
 
     async fn stat(&mut self, path: &SftpPath) -> io::Result<FileAttributes> {
-        self.lstat_sftp(path.as_bytes()).await
+        self.session_for(path).lstat_sftp(path.as_bytes()).await
     }
 
     async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString> {
-        self.read_link_sftp(path.as_bytes()).await
+        self.session_for(path).read_link_sftp(path.as_bytes()).await
     }
 
     fn link_stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation> {
@@ -125,7 +146,7 @@ impl<'session> Transport for &'session Session {
         target: &[u8],
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure> {
-        let session = *self;
+        let session = self.session_for(destination);
         cancellable(cancel, |cancelled| {
             session.stage_sftp_link(destination.as_bytes(), stage, target, cancelled)
         })
@@ -141,7 +162,18 @@ impl<'session> Transport for &'session Session {
         streamed: bool,
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure> {
-        let session = *self;
+        let session = self.session_for(destination);
+        if self.destination.is_some() {
+            return cancellable(cancel, |cancelled| {
+                session.stage_sftp_relay(
+                    (self.source, source.as_bytes(), expected),
+                    destination.as_bytes(),
+                    options,
+                    cancelled,
+                )
+            })
+            .await;
+        }
         cancellable(cancel, |cancelled| {
             session.stage_sftp_copy(
                 source.as_bytes(),
@@ -163,7 +195,8 @@ impl<'session> Transport for &'session Session {
         cancel: &AtomicBool,
     ) -> io::Result<()> {
         cancellable(cancel, |cancelled| {
-            self.read_sftp_into(path.as_bytes(), size, sink, cancelled)
+            self.session_for(path)
+                .read_sftp_into(path.as_bytes(), size, sink, cancelled)
         })
         .await
     }
@@ -176,7 +209,7 @@ impl<'session> Transport for &'session Session {
         options: SftpStageOptions,
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure> {
-        let session = *self;
+        let session = self.session_for(path);
         cancellable(cancel, |cancelled| {
             session.stage_sftp_destination(path.as_bytes(), reader, size, options, cancelled)
         })

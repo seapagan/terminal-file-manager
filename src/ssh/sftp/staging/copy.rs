@@ -42,6 +42,7 @@ impl Session {
                     path: &source,
                     expected,
                     streamed,
+                    reader: None,
                 };
                 copy.stage(sftp, destination, &path, write, pending).await
             })
@@ -59,7 +60,7 @@ impl Session {
     }
 }
 
-fn stage_failure(
+pub(super) fn stage_failure(
     path: SftpString,
     progress: WriterProgress,
     error: SftpMutation,
@@ -94,14 +95,15 @@ fn qualify(
         .ok_or_else(|| invalid("SFTP copy requires a known source size"))
 }
 
-struct CopySource<'a> {
-    path: &'a SftpString,
-    expected: &'a FileAttributes,
-    streamed: bool,
+pub(super) struct CopySource<'a> {
+    pub(super) path: &'a SftpString,
+    pub(super) expected: &'a FileAttributes,
+    pub(super) streamed: bool,
+    pub(super) reader: Option<(&'a RawSftpSession, Limits)>,
 }
 
 impl CopySource<'_> {
-    async fn stage(
+    pub(super) async fn stage(
         &self,
         sftp: &RawSftpSession,
         destination: &[u8],
@@ -109,7 +111,7 @@ impl CopySource<'_> {
         write: StageWrite,
         pending: &mut Pending<'_>,
     ) -> Result<(FileAttributes, SftpVerification, guards::Destination), SftpMutation> {
-        let parents = guards::Parents::capture(sftp, self.path.as_bytes()).await?;
+        let parents = guards::Parents::capture(self.reader(sftp), self.path.as_bytes()).await?;
         let guards = guards::Destination::capture(sftp, destination).await?;
         let seal = self
             .copy_payload(sftp, path, &guards, &parents, write, pending)
@@ -130,12 +132,13 @@ impl CopySource<'_> {
         write: StageWrite,
         pending: &mut Pending<'_>,
     ) -> Result<Seal, SftpMutation> {
-        parents.validate(sftp).await?;
-        self.verify_path(sftp).await?;
+        let reader = self.reader(sftp);
+        parents.validate(reader).await?;
+        self.verify_path(reader).await?;
         pending.check_stopping()?;
         let source = source_request(
             "SFTP copy source open",
-            sftp.open(
+            reader.open(
                 self.path.clone(),
                 OpenFlags::READ,
                 FileAttributes::default(),
@@ -146,7 +149,7 @@ impl CopySource<'_> {
         let result = self
             .copy_open(sftp, &source, path, guards, write, pending)
             .await;
-        let closed = timeout(DISCONNECT_TIMEOUT, sftp.close(source)).await;
+        let closed = timeout(DISCONNECT_TIMEOUT, reader.close(source)).await;
         let seal = result?;
         closed
             .map_err(|_| SftpMutation::Failed(timed_out("SFTP copy source close")))?
@@ -162,19 +165,25 @@ impl CopySource<'_> {
         write: StageWrite,
         mut seal: Seal,
     ) -> Result<(FileAttributes, SftpVerification), SftpMutation> {
-        parents.validate(sftp).await?;
-        self.verify_path(sftp).await?;
+        let reader = self.reader(sftp);
+        parents.validate(reader).await?;
+        self.verify_path(reader).await?;
         if write.options.checksum {
             seal.digest = Some(
-                stage_digest(sftp, self.path, write.size, write.limits)
-                    .await
-                    .map_err(SftpMutation::Failed)?,
+                stage_digest(
+                    reader,
+                    self.path,
+                    write.size,
+                    self.read_limits(write.limits),
+                )
+                .await
+                .map_err(SftpMutation::Failed)?,
             );
         }
         let verified = verify_stage(sftp, path, write, seal).await?;
         if write.options.checksum {
-            parents.validate(sftp).await?;
-            self.verify_path(sftp).await?;
+            parents.validate(reader).await?;
+            self.verify_path(reader).await?;
         }
         Ok(verified)
     }
@@ -188,23 +197,40 @@ impl CopySource<'_> {
         write: StageWrite,
         pending: &mut Pending<'_>,
     ) -> Result<Seal, SftpMutation> {
-        self.verify_handle(sftp, source).await?;
+        let reader = self.reader(sftp);
+        self.verify_handle(reader, source).await?;
         guards.validate_parent(sftp).await?;
         write_owned_stage(sftp, path, pending, async |stage, pending| {
-            if source == stage {
+            if self.reader.is_none() && source == stage {
                 return Err(invalid(
                     "SFTP copy source and stage returned the same handle",
                 ));
             }
             if self.streamed {
-                stream_bytes(sftp, source, stage, write, pending).await?;
+                stream_bytes(
+                    (reader, self.read_limits(write.limits)),
+                    sftp,
+                    source,
+                    stage,
+                    write,
+                    pending,
+                )
+                .await?;
             } else {
                 copy_data(sftp, source, stage, write.size, pending).await?;
             }
-            self.verify_handle(sftp, source).await?;
+            self.verify_handle(reader, source).await?;
             seal_writer(sftp, stage, write, None, pending).await
         })
         .await
+    }
+
+    fn reader<'a>(&'a self, destination: &'a RawSftpSession) -> &'a RawSftpSession {
+        self.reader.map_or(destination, |(source, _)| source)
+    }
+
+    fn read_limits(&self, destination: Limits) -> Limits {
+        self.reader.map_or(destination, |(_, limits)| limits)
     }
 
     async fn verify_path(&self, sftp: &RawSftpSession) -> Result<(), SftpMutation> {
@@ -240,6 +266,7 @@ async fn source_request<T>(
 }
 
 async fn stream_bytes(
+    (reader, read_limits): (&RawSftpSession, Limits),
     sftp: &RawSftpSession,
     source: &SftpHandle,
     stage: &SftpHandle,
@@ -247,10 +274,10 @@ async fn stream_bytes(
     pending: &mut Pending<'_>,
 ) -> Result<(), SftpMutation> {
     let packet = u64::from(Config::default().max_packet_len);
-    let packet = packet.min(write.limits.packet_len.unwrap_or(packet));
+    let packet = packet.min(read_limits.packet_len.unwrap_or(packet));
     let chunk = packet
         .saturating_sub(DATA_OVERHEAD)
-        .min(write.limits.read_len.unwrap_or(CHUNK as u64))
+        .min(read_limits.read_len.unwrap_or(CHUNK as u64))
         .min(write_chunk(write.limits, stage.as_bytes().len()) as u64);
     if chunk == 0 && write.size != 0 {
         return Err(invalid(
@@ -261,7 +288,7 @@ async fn stream_bytes(
         pending.check_stopping()?;
         let offset = pending.progress.bytes;
         let count = (write.size - offset).min(chunk) as u32;
-        let data = read_block(sftp, source, offset, count).await?;
+        let data = read_block(reader, source, offset, count).await?;
         let acknowledged = data.len() as u64;
         pending
             .request("SFTP write", sftp.write(stage, offset, data))

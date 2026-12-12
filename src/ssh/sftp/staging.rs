@@ -9,6 +9,7 @@ mod mutation;
 mod publication;
 pub use publication::{SftpPublication, SftpPublicationFailure};
 mod receipt;
+mod relay;
 mod writer;
 use super::{
     CONNECT_TIMEOUT, DISCONNECT_TIMEOUT, Session, Work, interrupted, sftp_error, timed_out, timeout,
@@ -238,6 +239,24 @@ impl Session {
             &mut Pending<'_>,
         ) -> Result<T, SftpMutation>,
     ) -> (Result<T, SftpMutation>, WriterProgress) {
+        let opened = match self.acquire_sftp(Work::Browse, &mut cancelled).await {
+            Ok(opened) => opened,
+            Err(error) => return (Err(SftpMutation::Failed(error)), WriterProgress::default()),
+        };
+        self.sftp_mutation_on(opened, cancelled, work).await
+    }
+
+    async fn sftp_mutation_on<T>(
+        &self,
+        opened: super::OpenedSession,
+        mut cancelled: Option<oneshot::Receiver<()>>,
+        work: impl AsyncFnOnce(
+            &RawSftpSession,
+            &Version,
+            Limits,
+            &mut Pending<'_>,
+        ) -> Result<T, SftpMutation>,
+    ) -> (Result<T, SftpMutation>, WriterProgress) {
         let stopping = AtomicBool::new(false);
         let mut pending = Pending {
             stopping: &stopping,
@@ -247,11 +266,11 @@ impl Session {
         };
         let mut receipt = None;
         let transport = self
-            .with_sftp_stream_mode(
+            .exchange_sftp(
+                opened,
                 Work::Browse,
-                &mut cancelled,
                 false,
-                Some(&stopping),
+                (&mut cancelled, Some(&stopping)),
                 async |stream| {
                     let mut sftp = RawSftpSession::new(stream);
                     let version = sftp

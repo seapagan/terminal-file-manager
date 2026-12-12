@@ -280,3 +280,5 @@ async fn empty_server_copy_does_not_send_the_to_eof_command() {
     assert!(state.lock().unwrap().copies.is_empty());
     finish(session, peer).await;
 }
+
+mod relay;

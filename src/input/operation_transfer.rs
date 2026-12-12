@@ -26,7 +26,7 @@ pub(super) fn open(
         copy_data: app.transfer.copy_data,
     };
     let plan = Plan::capture_transfer_source(&app.panes[id], operation)?;
-    if dual && !form.same_endpoint() {
+    if dual && !form.requires_route_approval() {
         if let Some(message) = form.unavailable(&plan, Options::default()) {
             return Err(io::Error::other(message));
         }

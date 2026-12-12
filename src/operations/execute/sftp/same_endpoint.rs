@@ -99,7 +99,7 @@ impl<T: TransferTransport> Worker<'_, T> {
     ) -> Result<Item> {
         let streamed = match self.route() {
             SftpRoute::SameEndpoint => false,
-            SftpRoute::SameEndpointStream => true,
+            SftpRoute::SameEndpointStream | SftpRoute::Relay => true,
             _ => return Err(invalid("Same-endpoint SFTP route was not approved").into()),
         };
         let uploaded = T::copy_remote(
