@@ -1,3 +1,6 @@
+#[path = "boundaries.rs"]
+mod boundaries;
+
 use super::{fixture::same_endpoint as plan_for, *};
 
 #[tokio::test]

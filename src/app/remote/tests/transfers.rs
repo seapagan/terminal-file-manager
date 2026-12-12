@@ -1,5 +1,7 @@
 use super::*;
 
+mod remediation;
+
 fn transfer_controller(root: &std::path::Path) -> Controller {
     std::fs::write(root.join("local-file"), b"source").unwrap();
     let mut app = local_app(root);
@@ -321,6 +323,14 @@ fn shift_copy_still_requires_explicit_client_stream_approval_when_copy_data_is_u
     assert!(controller.app.status.to_string().contains("copy-data"));
 
     transfer_key(&mut controller, KeyCode::F(4));
+    transfer_event(
+        &mut controller,
+        Event::Key(KeyEvent::new_with_kind(
+            KeyCode::F(4),
+            KeyModifiers::NONE,
+            crossterm::event::KeyEventKind::Repeat,
+        )),
+    );
     assert!(controller.app.transfer.request.is_none());
     transfer_key(&mut controller, KeyCode::F(2));
     transfer_key(&mut controller, KeyCode::Enter);

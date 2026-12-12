@@ -2,6 +2,9 @@ use super::*;
 use crate::ssh::{Session, SftpVerification};
 use russh_sftp::protocol::SftpString;
 
+#[cfg(test)]
+mod tests;
+
 // The leaf owns verification, publication policy and recovery. The transport
 // supplies observations and performs individual requests.
 pub(in crate::operations::execute::sftp) trait Transport {

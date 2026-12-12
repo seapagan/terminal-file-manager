@@ -461,6 +461,23 @@ mod tests {
         assert_eq!(protocol_name(&entry).unwrap(), name);
     }
 
+    #[test]
+    fn malformed_download_names_cannot_change_the_native_destination_directory() {
+        let malformed = Entry::from_sftp_metadata(
+            b"/source/subdir/file".as_slice().into(),
+            b"subdir/file".as_slice().into(),
+            FileAttributes::default(),
+            0,
+        );
+        let error = download_target(
+            std::path::Path::new("destination"),
+            malformed.remote.as_ref().unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("cannot be represented"));
+    }
+
     #[cfg(windows)]
     #[test]
     fn unsafe_windows_names_are_refused_without_rewriting_the_operand() {

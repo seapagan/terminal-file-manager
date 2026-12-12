@@ -243,9 +243,10 @@ fn pending_preview(operation: Operation) -> (tempfile::TempDir, App) {
     let path = root.path().join("kept");
     std::fs::write(&path, b"kept").unwrap();
     let mut app = App::new(root.path().into());
+    let destination = (operation == Operation::Copy).then(|| root.path().join("target"));
     app.operations.dialog = Some(Dialog::Operation(Box::new(OperationDialog {
         editors: Default::default(),
-        plan: Plan::paths(operation, vec![path], None).unwrap(),
+        plan: Plan::paths(operation, vec![path], destination).unwrap(),
         pane: 0,
         base: root.path().into(),
         native_target: root.path().into(),
@@ -261,6 +262,20 @@ fn pending_preview(operation: Operation) -> (tempfile::TempDir, App) {
         error: None,
     })));
     (root, app)
+}
+
+#[test]
+fn checksum_action_exposes_the_current_toggle_in_compact_and_full_width() {
+    use crossterm::event::KeyCode;
+
+    let (_root, mut app) = pending_preview(Operation::Copy);
+    let Some(Dialog::Operation(dialog)) = &mut app.operations.dialog else {
+        panic!("expected an operation dialog");
+    };
+    dialog.options.checksum = true;
+
+    assert!(super::actions::buttons(&app, true).contains(&("F2 SHA-256 off", KeyCode::F(2))));
+    assert!(super::actions::buttons(&app, false).contains(&("F2 Disable SHA-256", KeyCode::F(2))));
 }
 
 fn assert_spinner_frames(app: &mut App, layout: &Layout) {

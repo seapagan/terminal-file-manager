@@ -35,3 +35,17 @@ fn target_with_another_selected_sources_name_is_rejected() {
 
     assert!(error.to_string().contains("overlaps a selected SSH source"));
 }
+
+#[test]
+fn refresh_includes_the_same_endpoint_move_source_but_not_a_copy_source() {
+    let mut plan = same_endpoint_plan(b"/source/file", b"file", 0o100644, b"/destination");
+    let source = remote(b"/source");
+    let destination = remote(b"/destination");
+    assert!(plan.affects_sftp_directory(&source));
+    assert!(plan.affects_sftp_directory(&destination));
+    assert!(!plan.affects_sftp_directory(&remote(b"/unrelated")));
+
+    plan.operation = Operation::Copy;
+    assert!(!plan.affects_sftp_directory(&source));
+    assert!(plan.affects_sftp_directory(&destination));
+}

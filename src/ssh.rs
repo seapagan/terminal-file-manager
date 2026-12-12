@@ -31,6 +31,9 @@ pub use sftp::{
 pub(in crate::ssh) use symlink::SymlinkOrder;
 pub(crate) mod trust;
 
+#[cfg(test)]
+pub(crate) mod test_sftp;
+
 use std::{
     io,
     path::Path,

@@ -1,7 +1,8 @@
 use super::*;
 use peer::*;
 
-mod peer;
+mod boundaries;
+pub(crate) mod peer;
 
 fn options(checksum: bool) -> SftpStageOptions {
     SftpStageOptions {

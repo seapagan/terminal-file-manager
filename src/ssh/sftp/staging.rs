@@ -1,5 +1,7 @@
 //! Exclusive SFTP staging and acknowledgement tracking.
 mod copy;
+#[cfg(test)]
+pub(crate) use copy::copy_peer;
 mod guards;
 mod link;
 #[path = "mutation.rs"]

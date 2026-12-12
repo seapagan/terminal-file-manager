@@ -90,6 +90,7 @@ pub(in crate::operations::execute::sftp) struct Job<F> {
     pub checksum: bool,
     pub notify: F,
     pub parent_checks: usize,
+    pub parent_error: Option<Failure>,
     pub errors: Vec<io::ErrorKind>,
 }
 
@@ -100,6 +101,7 @@ impl<F: FnMut(Event) -> Decision> Job<F> {
             notify,
             cancel: Rc::default(),
             parent_checks: 0,
+            parent_error: None,
             errors: Vec::new(),
         }
     }
@@ -130,7 +132,7 @@ impl<F: FnMut(Event) -> Decision> JobContext for Job<F> {
     async fn check_source_parents(&mut self, path: &SftpPath) -> safety::Result<()> {
         assert!(matches!(path.as_bytes(), REMOTE | SAME_SOURCE));
         self.parent_checks += 1;
-        Ok(())
+        self.parent_error.take().map_or(Ok(()), Err)
     }
 }
 

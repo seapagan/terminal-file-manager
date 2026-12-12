@@ -200,3 +200,21 @@ fn unresolved_sftp_exit_help_describes_report_confirmation() {
     assert!(text.contains("Sent SFTP requests may still complete"));
     assert!(!text.contains("Cancel safely then exit"));
 }
+
+#[test]
+fn transfer_help_explains_route_selection_and_rename_checksum_limits() {
+    let c = controller();
+    for operation in [
+        crate::operations::Operation::Copy,
+        crate::operations::Operation::Move,
+    ] {
+        let text = HelpTopic::Operation(operation)
+            .text(&c.app)
+            .iter()
+            .flatten()
+            .map(|fragment| fragment.text())
+            .collect::<String>();
+        assert!(text.contains("F4 switches between server-side transfer and client streaming"));
+        assert!(text.contains("Server-side rename has no independent checksum"));
+    }
+}

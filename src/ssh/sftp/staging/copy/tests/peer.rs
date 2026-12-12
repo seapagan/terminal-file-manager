@@ -1,10 +1,4 @@
 use super::super::*;
-use crate::ssh::Credentials;
-use russh::{
-    Channel, ChannelId,
-    keys::{PrivateKey, ssh_key::private::Ed25519Keypair},
-    server,
-};
 use russh_sftp::{
     de,
     protocol::{Attrs, Data, ExtendedReply, Handle, Status},
@@ -12,16 +6,18 @@ use russh_sftp::{
 };
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
-use tokio::net::TcpListener;
+mod ssh;
+mod state_ops;
+pub(super) use ssh::{finish, start};
 
-pub(super) const SOURCE: &[u8] = b"/parent/source-\xff";
-pub(super) const FINAL: &[u8] = b"/parent/destination-\xfe";
+pub(crate) const SOURCE: &[u8] = b"/parent/source-\xff";
+pub(crate) const FINAL: &[u8] = b"/parent/destination-\xfe";
 pub(super) const SOURCE_HANDLE: &[u8] = b"src-\xff";
 pub(super) const STAGE_HANDLE: &[u8] = b"stage-\xfe";
-pub(super) const CONTENT: &[u8] = b"remote payload";
+pub(crate) const CONTENT: &[u8] = b"remote payload";
 
 #[derive(Clone, Copy, Default)]
-pub(super) enum Fault {
+pub(crate) enum Fault {
     #[default]
     None,
     Truncated,
@@ -31,23 +27,68 @@ pub(super) enum Fault {
     MetadataUnsupported,
     CopyRejected,
     CopyUnknown,
+    SharedHandle,
+    EmptyRead,
+    OversizedRead,
+    ReadDenied,
+    SourceOpenDenied,
+    SourceFstatDenied,
+    StageOpenDenied,
+    StageOpenLost,
+    SourceCloseDenied,
+    StageCloseDenied,
+    StageCloseLost,
+    WriteDenied,
+    WriteLost,
+    MetadataDenied,
+    MetadataLost,
+    MetadataIgnored,
+    SyncDenied,
+    SyncLost,
+    StageFstatDenied,
+    StageLookupDenied,
+    StageChanged,
+    SourceRereadDenied,
+    StageRereadDenied,
+    InitDenied,
+    LimitsDenied,
 }
 
-pub(super) struct State {
+pub(crate) struct State {
     pub(super) revision: Option<&'static str>,
-    pub(super) fault: Fault,
+    pub(crate) fault: Fault,
     pub(super) size: u64,
     pub(super) stage: Option<SftpString>,
-    pub(super) bytes: Vec<u8>,
+    pub(crate) bytes: Vec<u8>,
     pub(super) reads: Vec<(SftpHandle, u64, u32)>,
-    pub(super) writes: usize,
-    pub(super) copies: Vec<(u64, u64)>,
+    pub(crate) writes: usize,
+    pub(crate) copies: Vec<(u64, u64)>,
     pub(super) closes: Vec<SftpHandle>,
     pub(super) opens: usize,
     pub(super) subsystems: usize,
     pub(super) cancel_on_copy: Option<oneshot::Sender<()>>,
     pub(super) modified: bool,
     pub(super) metadata: FileAttributes,
+    pub(super) packet_limit: Option<u64>,
+    pub(super) read_limit: u64,
+    pub(super) write_limit: u64,
+    pub(super) stage_handle: &'static [u8],
+    pub(super) advertise_sync: bool,
+    pub(super) syncs: usize,
+    pub(super) cancel_after: Option<(Boundary, oneshot::Sender<()>)>,
+    pub(super) stat_fault: Option<(&'static [u8], usize)>,
+    pub(super) stats: Vec<SftpString>,
+    pub(super) hold_source_close: Option<oneshot::Receiver<()>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Boundary {
+    Read,
+    SourceFstat,
+    SourceLookup,
+    Write,
+    SourceClose,
+    StageLookup,
 }
 
 impl Default for State {
@@ -66,6 +107,16 @@ impl Default for State {
             subsystems: 0,
             cancel_on_copy: None,
             modified: false,
+            packet_limit: None,
+            read_limit: 0,
+            write_limit: 0,
+            stage_handle: STAGE_HANDLE,
+            advertise_sync: false,
+            syncs: 0,
+            cancel_after: None,
+            stat_fault: None,
+            stats: Vec::new(),
+            hold_source_close: None,
             metadata: FileAttributes {
                 permissions: Some(0o100600),
                 ..Default::default()
@@ -74,7 +125,7 @@ impl Default for State {
     }
 }
 
-pub(super) fn source_attrs(size: u64) -> FileAttributes {
+pub(crate) fn source_attrs(size: u64) -> FileAttributes {
     FileAttributes {
         size: Some(size),
         permissions: Some(0o100640),
@@ -84,7 +135,18 @@ pub(super) fn source_attrs(size: u64) -> FileAttributes {
     }
 }
 
+#[derive(Clone)]
 struct Wire(Arc<Mutex<State>>);
+
+pub(crate) fn adapter_peer(
+    state: State,
+) -> (
+    impl wire::Handler + Clone + Send + 'static,
+    Arc<Mutex<State>>,
+) {
+    let state = Arc::new(Mutex::new(state));
+    (Wire(Arc::clone(&state)), state)
+}
 
 impl wire::Handler for Wire {
     type Error = wire::StatusReply;
@@ -99,14 +161,40 @@ impl wire::Handler for Wire {
         _: std::collections::HashMap<String, String>,
     ) -> Result<Version, Self::Error> {
         let mut version = Version::new();
-        if let Some(revision) = self.0.lock().unwrap().revision {
+        let state = self.0.lock().unwrap();
+        if matches!(state.fault, Fault::InitDenied) {
+            return Err(StatusCode::PermissionDenied.into());
+        }
+        if state.packet_limit.is_some() || matches!(state.fault, Fault::LimitsDenied) {
+            version
+                .extensions
+                .insert(extensions::LIMITS.into(), "1".into());
+        }
+        if state.advertise_sync {
+            version
+                .extensions
+                .insert(extensions::FSYNC.into(), "1".into());
+        }
+        if let Some(revision) = state.revision {
             version.extensions.insert(COPY_DATA.into(), revision.into());
         }
         Ok(version)
     }
 
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
-        let state = self.0.lock().unwrap();
+        let mut state = self.0.lock().unwrap();
+        state.stats.push(path.clone());
+        if let Some((name, count)) = state.stat_fault
+            && path.as_bytes() == name
+            && state
+                .stats
+                .iter()
+                .filter(|seen| seen.as_bytes() == name)
+                .count()
+                == count
+        {
+            return Err(StatusCode::PermissionDenied.into());
+        }
         match path.as_bytes() {
             b"/" | b"/parent" => Ok(Attrs {
                 id,
@@ -115,9 +203,12 @@ impl wire::Handler for Wire {
                     ..Default::default()
                 },
             }),
-            SOURCE => Ok(state.attributes(id, true)),
+            SOURCE => {
+                state.cancel_at(Boundary::SourceLookup);
+                Ok(state.attributes(id, true))
+            }
             FINAL => Err(StatusCode::NoSuchFile.into()),
-            _ if state.stage.as_ref() == Some(&path) => Ok(state.attributes(id, false)),
+            _ if state.stage.as_ref() == Some(&path) => state.stage_lookup(id),
             _ => panic!("unexpected LSTAT path: {path:?}"),
         }
     }
@@ -133,10 +224,13 @@ impl wire::Handler for Wire {
         state.opens += 1;
         let handle = if flags.bits() == OpenFlags::READ.bits() {
             if path.as_bytes() == SOURCE {
+                if matches!(state.fault, Fault::SourceOpenDenied) {
+                    return Err(StatusCode::PermissionDenied.into());
+                }
                 SOURCE_HANDLE
             } else {
                 assert_eq!(state.stage.as_ref(), Some(&path));
-                STAGE_HANDLE
+                state.stage_handle
             }
         } else {
             assert_eq!(
@@ -145,8 +239,18 @@ impl wire::Handler for Wire {
             );
             assert_eq!(attrs.permissions, Some(0o600));
             assert!(path.as_bytes().starts_with(b"/parent/.tfm-stage-"));
+            if matches!(state.fault, Fault::StageOpenDenied) {
+                return Err(StatusCode::PermissionDenied.into());
+            }
             assert!(state.stage.replace(path).is_none());
-            STAGE_HANDLE
+            if matches!(state.fault, Fault::StageOpenLost) {
+                return Err(StatusCode::ConnectionLost.into());
+            }
+            if matches!(state.fault, Fault::SharedHandle) {
+                SOURCE_HANDLE
+            } else {
+                state.stage_handle
+            }
         };
         Ok(Handle {
             id,
@@ -155,17 +259,43 @@ impl wire::Handler for Wire {
     }
 
     async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
-        self.0.lock().unwrap().closes.push(handle);
-        Ok(ok(id))
+        let source = handle.as_bytes() == SOURCE_HANDLE;
+        let (fault, hold) = {
+            let mut state = self.0.lock().unwrap();
+            state.closes.push(handle);
+            if source {
+                state.cancel_at(Boundary::SourceClose);
+            }
+            (
+                state.fault,
+                source.then(|| state.hold_source_close.take()).flatten(),
+            )
+        };
+        if let Some(hold) = hold {
+            let _ = hold.await;
+        }
+        match (source, fault) {
+            (true, Fault::SourceCloseDenied) | (false, Fault::StageCloseDenied) => {
+                Err(StatusCode::PermissionDenied.into())
+            }
+            (false, Fault::StageCloseLost) => Err(StatusCode::ConnectionLost.into()),
+            _ => Ok(ok(id)),
+        }
     }
 
     async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, Self::Error> {
-        assert!(matches!(handle.as_bytes(), SOURCE_HANDLE | STAGE_HANDLE));
-        Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .attributes(id, handle.as_bytes() == SOURCE_HANDLE))
+        let mut state = self.0.lock().unwrap();
+        let source = handle.as_bytes() == SOURCE_HANDLE;
+        assert!(source || handle.as_bytes() == state.stage_handle);
+        if source {
+            state.cancel_at(Boundary::SourceFstat);
+            if matches!(state.fault, Fault::SourceFstatDenied) {
+                return Err(StatusCode::PermissionDenied.into());
+            }
+        } else if matches!(state.fault, Fault::StageFstatDenied) {
+            return Err(StatusCode::PermissionDenied.into());
+        }
+        Ok(state.attributes(id, source))
     }
 
     async fn fsetstat(
@@ -174,10 +304,14 @@ impl wire::Handler for Wire {
         handle: SftpHandle,
         mut attrs: FileAttributes,
     ) -> Result<Status, Self::Error> {
-        assert_eq!(handle.as_bytes(), STAGE_HANDLE);
         let mut state = self.0.lock().unwrap();
-        if matches!(state.fault, Fault::MetadataUnsupported) {
-            return Err(StatusCode::OpUnsupported.into());
+        assert_eq!(handle.as_bytes(), state.stage_handle);
+        match state.fault {
+            Fault::MetadataUnsupported => return Err(StatusCode::OpUnsupported.into()),
+            Fault::MetadataDenied => return Err(StatusCode::PermissionDenied.into()),
+            Fault::MetadataLost => return Err(StatusCode::ConnectionLost.into()),
+            Fault::MetadataIgnored => return Ok(ok(id)),
+            _ => {}
         }
         attrs.permissions = attrs.permissions.map(|mode| 0o100000 | mode);
         state.metadata = attrs;
@@ -193,22 +327,8 @@ impl wire::Handler for Wire {
     ) -> Result<Data, Self::Error> {
         let mut state = self.0.lock().unwrap();
         state.reads.push((handle.clone(), offset, len));
-        let bytes = match handle.as_bytes() {
-            SOURCE_HANDLE if matches!(state.fault, Fault::Truncated) => &CONTENT[..3],
-            SOURCE_HANDLE => CONTENT,
-            STAGE_HANDLE => &state.bytes,
-            _ => panic!("unexpected READ handle"),
-        };
-        let offset = offset as usize;
-        if offset >= bytes.len() {
-            return Err(StatusCode::Eof.into());
-        }
-        // Deliberately short positive reads, including checksum rereads.
-        let end = bytes.len().min(offset + (len as usize).min(3));
-        Ok(Data {
-            id,
-            data: bytes[offset..end].to_vec(),
-        })
+        state.cancel_at(Boundary::Read);
+        state.read_payload(id, &handle, offset as usize, len)
     }
 
     async fn write(
@@ -218,13 +338,20 @@ impl wire::Handler for Wire {
         offset: u64,
         bytes: Vec<u8>,
     ) -> Result<Status, Self::Error> {
-        assert_eq!(handle.as_bytes(), STAGE_HANDLE);
         let mut state = self.0.lock().unwrap();
+        assert_eq!(handle.as_bytes(), state.stage_handle);
         state.writes += 1;
         assert_eq!(offset, state.bytes.len() as u64);
+        if matches!(state.fault, Fault::WriteDenied) {
+            return Err(StatusCode::PermissionDenied.into());
+        }
         state.bytes.extend(bytes);
+        state.cancel_at(Boundary::Write);
         if matches!(state.fault, Fault::Changed) {
             state.modified = true;
+        }
+        if matches!(state.fault, Fault::WriteLost) {
+            return Err(StatusCode::ConnectionLost.into());
         }
         Ok(ok(id))
     }
@@ -235,11 +362,15 @@ impl wire::Handler for Wire {
         extension: String,
         data: Vec<u8>,
     ) -> Result<Packet, Self::Error> {
-        assert_eq!(extension, COPY_DATA);
+        match extension.as_str() {
+            extensions::LIMITS => return self.0.lock().unwrap().limits(id, &data),
+            extensions::FSYNC => return self.0.lock().unwrap().sync(id, data),
+            _ => assert_eq!(extension, COPY_DATA),
+        }
         let request = de::from_bytes::<CopyRequest>(&mut data.into()).unwrap();
         let mut state = self.0.lock().unwrap();
         assert_eq!(request.source.as_bytes(), SOURCE_HANDLE);
-        assert_eq!(request.stage.as_bytes(), STAGE_HANDLE);
+        assert_eq!(request.stage.as_bytes(), state.stage_handle);
         assert_eq!(request.source_offset, request.stage_offset);
         assert_ne!(request.length, 0);
         state.copies.push((request.source_offset, request.length));
@@ -261,38 +392,6 @@ impl wire::Handler for Wire {
     }
 }
 
-impl State {
-    fn attributes(&self, id: u32, source: bool) -> Attrs {
-        let mut attrs = if source {
-            source_attrs(self.size)
-        } else {
-            let mut attrs = self.metadata.clone();
-            attrs.size = Some(self.bytes.len() as u64);
-            attrs
-        };
-        if source && self.modified {
-            attrs.mtime = Some(8);
-        }
-        Attrs { id, attrs }
-    }
-
-    fn apply_copy(&mut self, length: u64) {
-        let take = (length as usize).min(CONTENT.len());
-        let take = if matches!(self.fault, Fault::ShortCopy) {
-            take - 1
-        } else {
-            take
-        };
-        self.bytes.extend(&CONTENT[..take]);
-        if matches!(self.fault, Fault::Corrupt) {
-            self.bytes[0] ^= 1;
-        }
-        if matches!(self.fault, Fault::Changed) {
-            self.modified = true;
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct CopyRequest {
     source: SftpHandle,
@@ -309,89 +408,4 @@ fn ok(id: u32) -> Status {
         error_message: String::new(),
         language_tag: String::new(),
     }
-}
-
-struct Ssh {
-    state: Arc<Mutex<State>>,
-    channel: Option<Channel<server::Msg>>,
-}
-
-impl server::Handler for Ssh {
-    type Error = russh::Error;
-
-    async fn auth_password(&mut self, _: &str, _: &str) -> Result<server::Auth, Self::Error> {
-        Ok(server::Auth::Accept)
-    }
-
-    async fn channel_open_session(
-        &mut self,
-        channel: Channel<server::Msg>,
-        reply: server::ChannelOpenHandle,
-        _: &mut server::Session,
-    ) -> Result<(), Self::Error> {
-        if self.state.lock().unwrap().subsystems > 0 {
-            reply
-                .reject(russh::ChannelOpenFailure::ResourceShortage)
-                .await;
-        } else {
-            assert!(self.channel.replace(channel).is_none());
-            reply.accept().await;
-        }
-        Ok(())
-    }
-
-    async fn subsystem_request(
-        &mut self,
-        channel: ChannelId,
-        name: &str,
-        session: &mut server::Session,
-    ) -> Result<(), Self::Error> {
-        assert_eq!(name, "sftp");
-        self.state.lock().unwrap().subsystems += 1;
-        let stream = self.channel.take().unwrap().into_stream();
-        session.channel_success(channel)?;
-        wire::run(stream, Wire(self.state.clone())).await;
-        Ok(())
-    }
-}
-
-pub(super) async fn start(
-    state: State,
-) -> (Session, Arc<Mutex<State>>, tokio::task::JoinHandle<()>) {
-    let state = Arc::new(Mutex::new(state));
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let key = PrivateKey::from(Ed25519Keypair::from_seed(&[4; 32]));
-    let public = key.public_key().clone();
-    let config = Arc::new(server::Config {
-        keys: vec![key],
-        ..Default::default()
-    });
-    let handler = Ssh {
-        state: state.clone(),
-        channel: None,
-    };
-    let task = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        server::run_stream(config, socket, handler)
-            .await
-            .unwrap()
-            .await
-            .unwrap();
-    });
-    let session = Session::connect(
-        "127.0.0.1",
-        port,
-        "fixture",
-        public,
-        Credentials::Password("fixture"),
-    )
-    .await
-    .unwrap();
-    (session, state, task)
-}
-
-pub(super) async fn finish(session: Session, peer: tokio::task::JoinHandle<()>) {
-    session.disconnect().await.unwrap();
-    timeout(CONNECT_TIMEOUT, peer).await.unwrap().unwrap();
 }

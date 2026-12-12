@@ -3,6 +3,8 @@ mod primitives;
 pub(super) mod rules;
 mod staging;
 pub use primitives::SftpMetadata;
+#[cfg(test)]
+pub(crate) use staging::copy_peer;
 pub(crate) use staging::private_sibling;
 pub use staging::{
     SftpCommit, SftpMutation, SftpPublication, SftpPublicationFailure, SftpStage, SftpStageFailure,

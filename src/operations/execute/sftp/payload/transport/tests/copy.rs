@@ -1,0 +1,113 @@
+use super::*;
+use crate::ssh::test_sftp::copy_peer::{self, CONTENT, FINAL, SOURCE};
+
+#[tokio::test]
+async fn session_payload_adapter_stages_the_selected_remote_route() {
+    for streamed in [false, true] {
+        let (wire, state) = copy_peer::adapter_peer(copy_peer::State::default());
+        let (session, peer) = test_sftp::connect(wire).await;
+        let source = remote_path(&session, SOURCE);
+        let destination = remote_path(&session, FINAL);
+        let cancel = AtomicBool::new(false);
+        let mut transport = &session;
+        let staged = Box::pin(transport.stage_remote(
+            &source,
+            &copy_peer::source_attrs(CONTENT.len() as u64),
+            &destination,
+            SftpStageOptions {
+                checksum: true,
+                ..Default::default()
+            },
+            streamed,
+            &cancel,
+        ))
+        .await
+        .unwrap();
+        assert!(UploadStage::verification(&staged).checksum_verified);
+        assert!(UploadStage::approves(&staged, None));
+        assert_eq!(
+            UploadStage::attributes(&staged).size,
+            Some(CONTENT.len() as u64)
+        );
+        assert!(UploadStage::path(&staged).starts_with(b"/parent/.tfm-stage-"));
+        {
+            let state = state.lock().unwrap();
+            assert_eq!(state.bytes, CONTENT);
+            assert_eq!(state.copies.len(), usize::from(!streamed));
+            assert_eq!(state.writes > 0, streamed);
+        }
+        test_sftp::finish(session, peer).await;
+    }
+}
+
+#[tokio::test]
+async fn session_payload_adapter_reads_and_stages_exact_bytes() {
+    download_regular_file(copy_peer::Fault::None, Outcome::Completed).await;
+    download_regular_file(copy_peer::Fault::ReadDenied, Outcome::Failed).await;
+    stage_regular_file().await;
+}
+
+async fn stage_regular_file() {
+    let (wire, state) = copy_peer::adapter_peer(copy_peer::State::default());
+    let (session, peer) = test_sftp::connect(wire).await;
+    let destination = remote_path(&session, FINAL);
+    let staged = Box::pin((&session).stage(
+        &destination,
+        CONTENT,
+        CONTENT.len() as u64,
+        SftpStageOptions::default(),
+        &AtomicBool::new(false),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        UploadStage::attributes(&staged).size,
+        Some(CONTENT.len() as u64)
+    );
+    assert_eq!(state.lock().unwrap().bytes, CONTENT);
+    test_sftp::finish(session, peer).await;
+}
+
+async fn download_regular_file(fault: copy_peer::Fault, outcome: Outcome) {
+    use crate::operations::{
+        Operation, Options, Plan, SftpRoute,
+        backend::SftpPlan,
+        execute::sftp::{Item, execute_with_transport},
+    };
+
+    let mut state = copy_peer::State::default();
+    state.fault = fault;
+    let (wire, _) = copy_peer::adapter_peer(state);
+    let (session, peer) = test_sftp::connect(wire).await;
+    let source = remote_path(&session, SOURCE);
+    let local = tempfile::tempdir().unwrap();
+    let mut plan = Plan::mkdir(local.path().into());
+    plan.operation = Operation::Copy;
+    plan.incoming_name = Some("downloaded".into());
+    plan.sftp = Some(SftpPlan {
+        source: source.parent(),
+        destination: None,
+        route: SftpRoute::Download,
+        options: Options::default(),
+    });
+    plan.operands
+        .push(Item::remote(&source, copy_peer::source_attrs(CONTENT.len() as u64)).entry);
+    let record = Box::pin(execute_with_transport(
+        &plan,
+        Options::default(),
+        &AtomicBool::new(false),
+        &session,
+        |_| Decision::Replace,
+    ))
+    .await;
+    assert_eq!(record.entries[0].outcome, outcome, "{record:?}");
+    if outcome == Outcome::Completed {
+        assert_eq!(
+            std::fs::read(local.path().join("downloaded")).unwrap(),
+            CONTENT
+        );
+    } else {
+        assert!(std::fs::read_dir(local.path()).unwrap().next().is_none());
+    }
+    test_sftp::finish(session, peer).await;
+}

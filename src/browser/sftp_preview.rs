@@ -153,6 +153,7 @@ mod tests {
         check_browser_download(&app, &pool);
         pool.install_connection(0, owner.clone());
         same_endpoint::check_browser_same_endpoint_snapshot(&owner, &pool);
+        same_endpoint::check_browser_edited_and_stale_approvals(&owner, &pool);
         let plan = approve_transfer(&app, &pool).unwrap();
         let cancelled = approve_transfer(&app, &pool).unwrap();
         assert!(plan.plan().approved_sftp_route().unwrap().1.checksum);

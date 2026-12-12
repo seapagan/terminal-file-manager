@@ -7,7 +7,7 @@ use russh_sftp::{
 };
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicUsize},
 };
 
 const SOURCE: &[u8] = b"/from/item-\xff";
@@ -21,17 +21,27 @@ enum Step {
     Stat(&'static [u8], Stat),
     ReadLink(&'static [u8]),
     Rename { posix: bool, status: StatusCode },
+    Cancel,
 }
 
-struct Peer(Arc<Mutex<VecDeque<Step>>>);
+#[derive(Clone)]
+struct Peer {
+    steps: Arc<Mutex<VecDeque<Step>>>,
+    stopping: Arc<AtomicBool>,
+    destination: SftpString,
+    advertise_posix: bool,
+    subsystems: Arc<AtomicUsize>,
+}
 
 impl Peer {
     fn step(&self) -> Step {
-        self.0
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("unexpected request")
+        let mut steps = self.steps.lock().unwrap();
+        let step = steps.pop_front().expect("unexpected request");
+        if matches!(steps.front(), Some(Step::Cancel)) {
+            steps.pop_front();
+            self.stopping.store(true, Ordering::Relaxed);
+        }
+        step
     }
 
     fn rename(
@@ -42,7 +52,7 @@ impl Peer {
         posix: bool,
     ) -> Result<Status, server::StatusReply> {
         assert_eq!(source.as_bytes(), SOURCE);
-        assert_eq!(destination.as_bytes(), DESTINATION);
+        assert_eq!(destination, self.destination);
         let Step::Rename {
             posix: expected,
             status,
@@ -72,10 +82,13 @@ impl server::Handler for Peer {
     }
 
     async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, Self::Error> {
+        self.subsystems.fetch_add(1, Ordering::Relaxed);
         let mut version = Version::new();
-        version
-            .extensions
-            .insert(extensions::POSIX_RENAME.into(), "1".into());
+        if self.advertise_posix {
+            version
+                .extensions
+                .insert(extensions::POSIX_RENAME.into(), "1".into());
+        }
         version
             .extensions
             .insert(extensions::HARDLINK.into(), "1".into());
@@ -153,17 +166,19 @@ async fn run(
     stopping: bool,
     advertise_posix: bool,
 ) -> Result<(), SftpMutation> {
-    let steps = Arc::new(Mutex::new(steps.into_iter().collect::<VecDeque<_>>()));
+    let peer = Peer {
+        steps: Arc::new(Mutex::new(steps.into_iter().collect())),
+        stopping: Arc::new(AtomicBool::new(stopping)),
+        destination: rename.destination.clone(),
+        advertise_posix,
+        subsystems: Arc::default(),
+    };
     let (client, stream) = tokio::io::duplex(4096);
-    server::run(stream, Peer(steps.clone())).await;
+    server::run(stream, peer.clone()).await;
     let sftp = RawSftpSession::new(client);
-    let mut version = sftp.init().await.unwrap();
-    if !advertise_posix {
-        version.extensions.remove(extensions::POSIX_RENAME);
-    }
-    let stopping = AtomicBool::new(stopping);
+    let version = sftp.init().await.unwrap();
     let mut pending = Pending {
-        stopping: &stopping,
+        stopping: &peer.stopping,
         operation: None,
         stage_to_close: None,
         progress: WriterProgress::default(),
@@ -176,7 +191,7 @@ async fn run(
     }
     sftp.close_session().unwrap();
     assert!(
-        steps.lock().unwrap().is_empty(),
+        peer.steps.lock().unwrap().is_empty(),
         "missing expected requests"
     );
     result
@@ -425,3 +440,9 @@ fn ineligible_operands_are_rejected_before_channel_admission() {
         );
     }
 }
+
+#[path = "additional.rs"]
+mod additional;
+
+#[path = "authenticated.rs"]
+mod authenticated;

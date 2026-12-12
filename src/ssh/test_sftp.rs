@@ -1,0 +1,115 @@
+//! Password-authenticated SSH over a duplex stream for SFTP wire fixtures.
+use super::{Authentication, CONNECT_TIMEOUT, PinnedHost, Session};
+use russh::{
+    Channel, ChannelId, client,
+    keys::{PrivateKey, ssh_key::private::Ed25519Keypair},
+    server as ssh,
+};
+use russh_sftp::server as sftp;
+use std::sync::Arc;
+use tokio::{io::duplex, time::timeout};
+
+pub(crate) use super::sftp::copy_peer;
+
+pub(crate) struct Peer<H> {
+    wire: H,
+    pending: Option<Channel<ssh::Msg>>,
+}
+
+impl<H: sftp::Handler + Clone + Send + 'static> ssh::Handler for Peer<H> {
+    type Error = russh::Error;
+
+    async fn auth_password(
+        &mut self,
+        user: &str,
+        password: &str,
+    ) -> Result<ssh::Auth, Self::Error> {
+        assert_eq!((user, password), ("fixture", "fixture"));
+        Ok(ssh::Auth::Accept)
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<ssh::Msg>,
+        reply: ssh::ChannelOpenHandle,
+        _: &mut ssh::Session,
+    ) -> Result<(), Self::Error> {
+        assert!(self.pending.replace(channel).is_none());
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut ssh::Session,
+    ) -> Result<(), Self::Error> {
+        assert_eq!(name, "sftp");
+        let stream = self.pending.take().unwrap().into_stream();
+        session.channel_success(channel)?;
+        sftp::run(stream, self.wire.clone()).await;
+        Ok(())
+    }
+}
+
+pub(crate) async fn connect<H>(wire: H) -> (Session, ssh::RunningSession<Peer<H>>)
+where
+    H: sftp::Handler + Clone + Send + 'static,
+{
+    timeout(CONNECT_TIMEOUT, handshake(wire)).await.unwrap()
+}
+
+async fn handshake<H>(wire: H) -> (Session, ssh::RunningSession<Peer<H>>)
+where
+    H: sftp::Handler + Clone + Send + 'static,
+{
+    let (client_stream, server_stream) = duplex(65536);
+    let key = PrivateKey::from(Ed25519Keypair::from_seed(&[5; 32]));
+    let host_key = key.public_key().clone();
+    let config = Arc::new(ssh::Config {
+        keys: vec![key],
+        ..Default::default()
+    });
+    let handler = Peer {
+        wire,
+        pending: None,
+    };
+    let peer = tokio::spawn(ssh::run_stream(config, server_stream, handler));
+    let pin = PinnedHost::pinned(host_key.clone());
+    let server_software = Arc::clone(&pin.server_software);
+    let config = pin.config(russh::Preferred::DEFAULT).unwrap().into();
+    let mut handle = client::connect_stream(config, client_stream, pin)
+        .await
+        .unwrap();
+    assert!(
+        handle
+            .authenticate_password("fixture", "fixture")
+            .await
+            .unwrap()
+            .success()
+    );
+    let session = Session {
+        handle: Arc::new(handle),
+        opens: Default::default(),
+        forward: Default::default(),
+        capacity: Default::default(),
+        jumps: Vec::new(),
+        direct_endpoint: Some(super::endpoint::Endpoint::parse("fixture@host").unwrap()),
+        host_key,
+        authentication: Some(Authentication::Password),
+        server_software,
+        symlink_order: None,
+        key_policy: Default::default(),
+        ignore: Default::default(),
+    };
+    (session, peer.await.unwrap().unwrap())
+}
+
+pub(crate) async fn finish<H>(session: Session, peer: ssh::RunningSession<Peer<H>>)
+where
+    H: sftp::Handler + Clone + Send + 'static,
+{
+    session.disconnect().await.unwrap();
+    timeout(CONNECT_TIMEOUT, peer).await.unwrap().unwrap();
+}

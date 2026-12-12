@@ -2,6 +2,9 @@
 use super::*;
 use std::path::Path;
 
+#[cfg(test)]
+pub(super) mod tests;
+
 pub(super) trait TransferTransport: Sized {
     fn is_closed(&self) -> bool;
     async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes>;

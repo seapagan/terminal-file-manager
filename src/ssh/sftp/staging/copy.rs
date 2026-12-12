@@ -343,3 +343,5 @@ async fn copy_data(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::peer as copy_peer;

@@ -14,11 +14,13 @@ pub(super) struct Remote {
     pub(super) removals: RefCell<Vec<Vec<u8>>>,
     pub(super) collide_once: Cell<bool>,
     pub(super) lose_remove_reply: Cell<bool>,
+    pub(super) lose_mkdir_reply: Cell<bool>,
     pub(super) cancel_at_remove: Option<Arc<AtomicBool>>,
     pub(super) renames: RefCell<Vec<(Vec<u8>, Vec<u8>)>>,
     pub(super) rename_fault: Cell<Option<RenameFault>>,
     pub(super) copy_routes: RefCell<Vec<bool>>,
     pub(super) copy_unsupported: Cell<bool>,
+    pub(super) stat_faults: RefCell<BTreeMap<Vec<u8>, io::ErrorKind>>,
 }
 
 #[derive(Clone, Copy)]
@@ -26,6 +28,7 @@ pub(super) enum RenameFault {
     CrossDevice,
     LostReply,
     SameObject,
+    LateCollision,
 }
 
 impl Remote {
@@ -48,6 +51,9 @@ impl TransferTransport for Remote {
     }
 
     async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes> {
+        if let Some(kind) = self.stat_faults.borrow().get(path) {
+            return Err((*kind).into());
+        }
         self.entries
             .borrow()
             .get(path)
@@ -93,6 +99,12 @@ impl TransferTransport for Remote {
     ) -> std::result::Result<(), SftpMutation> {
         assert!(!self.contains(path));
         self.directory(path);
+        if self.lose_mkdir_reply.replace(false) {
+            return Err(SftpMutation::OutcomeUnknown {
+                operation: "SFTP MKDIR",
+                error: io::ErrorKind::ConnectionReset.into(),
+            });
+        }
         Ok(())
     }
 
@@ -157,6 +169,11 @@ impl TransferTransport for Remote {
                 return Err(SftpMutation::Failed(io::ErrorKind::CrossesDevices.into()));
             }
             Some(RenameFault::SameObject) => return Ok(()),
+            Some(RenameFault::LateCollision) => {
+                assert!(previous.is_none());
+                self.put(destination, attributes(0o100644, 42));
+                return Err(SftpMutation::Failed(io::ErrorKind::AlreadyExists.into()));
+            }
             _ => {}
         }
         rename_tree(&mut self.entries.borrow_mut(), source, destination);

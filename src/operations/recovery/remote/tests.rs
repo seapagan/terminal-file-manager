@@ -177,3 +177,144 @@ fn report_storage_refuses_a_non_directory_recovery_path() {
     assert!(write_exit_report(&root.path().join("config.toml"), &[]).is_err());
     assert_eq!(fs::read(report_path).unwrap(), b"keep");
 }
+
+#[tokio::test]
+async fn native_rename_inspection_without_trusted_access_keeps_ack_and_both_paths() {
+    let source = OperationPath::Sftp(remote(b"/from/name-\xff"));
+    let destination = OperationPath::Sftp(remote(b"/to/name-\xff"));
+    let entry = EntryResult {
+        source: source.clone(),
+        destination: Some(destination.clone()),
+        kind: EntryKind::File,
+        outcome: Outcome::OutcomeUnknown,
+        created_directory: false,
+        bytes: 0,
+        checksum_verified: false,
+        detail: "SFTP rename acknowledged but result not verified".into(),
+        recovery: Some(Recovery::Sftp(Box::new(SftpRecovery {
+            stage: None,
+            phase: SftpRecoveryPhase::NativeRename,
+            last_acknowledged: Some(SftpRecoveryPhase::NativeRename),
+            writer: SftpWriterState::Absent,
+            acknowledged_bytes: 0,
+        }))),
+        trash: None,
+    };
+    let mut record = Record {
+        entries: vec![entry],
+    };
+    inspect_sftp(&mut record, &[], &AtomicBool::new(false)).await;
+
+    let entry = &record.entries[0];
+    assert!(record.unresolved() && record.reconcilable());
+    assert_eq!(entry.source, source);
+    assert_eq!(entry.destination, Some(destination));
+    assert!(entry.detail.contains("Stage not recorded. Source trusted access unavailable. Destination trusted access unavailable."));
+    let mut report = String::new();
+    render_entry(&mut report, entry);
+    assert!(report.contains("Phase: NativeRename; last acknowledged: Some(NativeRename)"));
+    assert!(report.contains("/from/name-%FF") && report.contains("/to/name-%FF"));
+    assert!(!report.contains("  Stage:"));
+}
+
+#[tokio::test]
+async fn trusted_remote_inspection_reports_each_path_without_resolving_publication() {
+    use crate::{ssh::test_sftp, workers::Pool};
+
+    let (session, peer) = test_sftp::connect(RecoveryPeer).await;
+    let endpoint = session.direct_endpoint().unwrap();
+    let identity = session.filesystem_identity();
+    let remote = |path: &[u8]| {
+        OperationPath::Sftp(SftpPath::new(endpoint.clone(), identity.clone(), path).unwrap())
+    };
+    let mut entry = unresolved(
+        PathBuf::new(),
+        Some(remote(b"/to/name-\xff")),
+        Some(remote(b"/to/.tfm-stage-\xff")),
+    );
+    entry.source = remote(b"/from/name-\xff");
+    let mut record = Record {
+        entries: vec![entry],
+    };
+    let mut pool = Pool::new(Default::default()).unwrap();
+    pool.install_ssh(0, session);
+    let leases = pool.operation_leases();
+    assert_eq!(leases.len(), 1);
+    inspect_sftp(&mut record, &leases, &AtomicBool::new(false)).await;
+    assert_read_only_observations(&record);
+
+    let entry = &mut record.entries[0];
+    entry.source = remote(b"/from/unresponsive");
+    inspect_sftp(&mut record, &leases, &AtomicBool::new(false)).await;
+    let entry = &record.entries[0];
+    assert_eq!(entry.outcome, Outcome::OutcomeUnknown);
+    assert!(
+        entry
+            .detail
+            .ends_with("SFTP recovery inspection timed out. Outcome remains unknown.")
+    );
+
+    drop(leases);
+    tokio::task::spawn_blocking(move || pool.shutdown_ssh().unwrap())
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), peer)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+fn assert_read_only_observations(record: &Record) {
+    let entry = &record.entries[0];
+    assert_eq!(entry.outcome, Outcome::OutcomeUnknown);
+    assert!(entry.detail.contains("Stage could not be inspected"));
+    assert!(entry.detail.contains("Source absent when inspected"));
+    assert!(
+        entry
+            .detail
+            .contains("Destination present (File, size Some(3))")
+    );
+    assert!(entry.detail.contains("Outcome remains unknown"));
+    let Some(Recovery::Sftp(evidence)) = &entry.recovery else {
+        panic!("inspection lost the recovery receipt");
+    };
+    assert_eq!(
+        evidence.last_acknowledged,
+        Some(SftpRecoveryPhase::StageVerified)
+    );
+    assert_eq!(evidence.acknowledged_bytes, 3);
+}
+
+#[derive(Clone)]
+struct RecoveryPeer;
+
+impl russh_sftp::server::Handler for RecoveryPeer {
+    type Error = russh_sftp::server::StatusReply;
+
+    fn unimplemented(&self) -> Self::Error {
+        panic!("recovery inspection should send only LSTAT");
+    }
+
+    async fn lstat(
+        &mut self,
+        id: u32,
+        path: russh_sftp::protocol::SftpString,
+    ) -> Result<russh_sftp::protocol::Attrs, Self::Error> {
+        use russh_sftp::protocol::{Attrs, FileAttributes, StatusCode};
+
+        match path.as_bytes() {
+            b"/to/.tfm-stage-\xff" => Err(StatusCode::PermissionDenied.into()),
+            b"/from/name-\xff" => Err(StatusCode::NoSuchFile.into()),
+            b"/from/unresponsive" => std::future::pending().await,
+            b"/to/name-\xff" => Ok(Attrs {
+                id,
+                attrs: FileAttributes {
+                    permissions: Some(0o100644),
+                    size: Some(3),
+                    ..Default::default()
+                },
+            }),
+            path => panic!("unexpected inspection of {path:?}"),
+        }
+    }
+}
