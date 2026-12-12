@@ -10,8 +10,8 @@ use russh::{
 use tokio::time::timeout;
 
 use super::{
-    Authentication, CONNECT_TIMEOUT, ConnectionHandler, Factor, Session, config::KeyPolicy, dialog,
-    files, rejected_credentials, timed_out,
+    Authentication, CONNECT_TIMEOUT, Factor, PinnedHost, Session, config::KeyPolicy, dialog, files,
+    rejected_credentials, timed_out,
 };
 
 impl Session {
@@ -33,7 +33,7 @@ impl Session {
 }
 
 pub(super) async fn private_key(
-    handle: &mut client::Handle<ConnectionHandler>,
+    handle: &mut client::Handle<PinnedHost>,
     user: &str,
     path: &Path,
     passphrase: Option<&str>,
@@ -47,7 +47,7 @@ pub(super) async fn private_key(
 }
 
 async fn sign(
-    handle: &mut client::Handle<ConnectionHandler>,
+    handle: &mut client::Handle<PinnedHost>,
     user: &str,
     key: PrivateKey,
     expected: Option<Fingerprint>,
@@ -110,7 +110,7 @@ pub(crate) fn key_load_error(path: &Path, error: KeyError) -> io::Error {
 }
 
 pub(super) async fn rsa_hash(
-    handle: &client::Handle<ConnectionHandler>,
+    handle: &client::Handle<PinnedHost>,
     policy: &KeyPolicy,
 ) -> io::Result<Option<HashAlg>> {
     let supported = handle

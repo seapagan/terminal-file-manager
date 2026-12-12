@@ -30,7 +30,7 @@ impl<'a> SftpStage<'a> {
     ///
     /// # Errors
     /// Reports validation errors, unsupported operations, and uncertain replies.
-    /// No fallback write or rename is attempted.
+    /// An unsupported extension may fall back to a checked standard rename.
     pub async fn commit(
         self,
         destination: &[u8],
@@ -58,19 +58,15 @@ impl<'a> SftpStage<'a> {
             Ok(()) => {
                 self.session
                     .sftp_mutation(cancelled, async |sftp, version, _, pending| {
-                        require_extension(version, mode)?;
-                        if let Some(guards) = &self.guards {
-                            guards.validate_before_commit(sftp, mode).await?;
-                        }
-                        self.validate_stage(sftp).await?;
-                        publish(sftp, &self.path, &path, mode, pending).await
+                        self.publish_stage(sftp, version, &path, mode, pending)
+                            .await
                     })
                     .await
                     .0
             }
             Err(error) => Err(error),
         };
-        result.map_err(|error| SftpPublicationFailure {
+        let stage_remains = result.map_err(|error| SftpPublicationFailure {
             stage: self.path.clone(),
             destination: path.clone(),
             verified_bytes: self.attributes.size.unwrap_or_default(),
@@ -78,7 +74,7 @@ impl<'a> SftpStage<'a> {
         })?;
         Ok(SftpPublication {
             destination: path,
-            remaining_stage: matches!(mode, SftpCommit::Publish).then_some(self),
+            remaining_stage: stage_remains.then_some(self),
         })
     }
 
@@ -108,11 +104,10 @@ impl<'a> SftpStage<'a> {
     }
 
     fn approves(&self, destination: &[u8], mode: SftpCommit) -> Result<(), SftpMutation> {
-        if matches!(mode, SftpCommit::RenameNew) && self.session.identified_sftpgo {
-            return Err(SftpMutation::Failed(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "SFTPGo standard rename can overwrite the destination",
-            )));
+        if matches!(mode, SftpCommit::Replace) && self.guards.is_none() {
+            return Err(invalid(
+                "SFTP replacement requires guarded destination evidence",
+            ));
         }
         if parent(self.path.as_bytes())? != parent(destination)?
             || self.path.as_bytes() == destination
@@ -128,6 +123,78 @@ impl<'a> SftpStage<'a> {
         Ok(())
     }
 
+    async fn publish_stage(
+        &self,
+        sftp: &RawSftpSession,
+        version: &Version,
+        destination: &SftpString,
+        mode: SftpCommit,
+        pending: &mut Pending<'_>,
+    ) -> Result<bool, SftpMutation> {
+        let extension = match mode {
+            SftpCommit::Publish => extensions::HARDLINK,
+            SftpCommit::Replace => extensions::POSIX_RENAME,
+        };
+        if advertised(version, extension) {
+            self.validate_publication(sftp, destination, mode).await?;
+            match self
+                .publish_extended(sftp, destination, mode, pending)
+                .await
+            {
+                Err(SftpMutation::Failed(error)) if error.kind() == io::ErrorKind::Unsupported => {}
+                result => return result,
+            }
+        }
+        self.validate_publication(sftp, destination, mode).await?;
+        pending
+            .request(
+                "SFTP standard rename",
+                sftp.rename(self.path.clone(), destination.clone()),
+            )
+            .await?;
+        Ok(false)
+    }
+
+    async fn publish_extended(
+        &self,
+        sftp: &RawSftpSession,
+        destination: &SftpString,
+        mode: SftpCommit,
+        pending: &mut Pending<'_>,
+    ) -> Result<bool, SftpMutation> {
+        let source = self.path.clone();
+        let destination = destination.clone();
+        match mode {
+            SftpCommit::Publish => {
+                pending
+                    .request("SFTP publish", sftp.hardlink(source, destination))
+                    .await?;
+                Ok(true)
+            }
+            SftpCommit::Replace => {
+                pending
+                    .request("SFTP replace", sftp.posix_rename(source, destination))
+                    .await?;
+                Ok(false)
+            }
+        }
+    }
+
+    async fn validate_publication(
+        &self,
+        sftp: &RawSftpSession,
+        destination: &SftpString,
+        mode: SftpCommit,
+    ) -> Result<(), SftpMutation> {
+        if let Some(guards) = &self.guards {
+            guards.validate_parent(sftp).await?;
+        }
+        self.validate_stage(sftp).await?;
+        // Keep the destination check last, immediately before the mutation.
+        let current = guards::existing(sftp, destination).await?;
+        guards::validate_destination(self.guards.as_ref(), mode, current.as_ref())
+    }
+
     async fn validate_stage(&self, sftp: &RawSftpSession) -> Result<(), SftpMutation> {
         let attrs = stage_attributes(sftp, &self.path).await?;
         if !same_stage(&self.attributes, &attrs) {
@@ -136,57 +203,5 @@ impl<'a> SftpStage<'a> {
             ));
         }
         Ok(())
-    }
-}
-
-async fn publish(
-    sftp: &RawSftpSession,
-    source: &SftpString,
-    destination: &SftpString,
-    mode: SftpCommit,
-    pending: &mut Pending<'_>,
-) -> Result<(), SftpMutation> {
-    let status = match mode {
-        SftpCommit::RenameNew => {
-            pending
-                .request(
-                    "SFTP rename to new name",
-                    sftp.rename(source.clone(), destination.clone()),
-                )
-                .await
-        }
-        SftpCommit::Publish => {
-            pending
-                .request(
-                    "SFTP publish",
-                    sftp.hardlink(source.clone(), destination.clone()),
-                )
-                .await
-        }
-        SftpCommit::Replace => {
-            pending
-                .request(
-                    "SFTP replace",
-                    sftp.posix_rename(source.clone(), destination.clone()),
-                )
-                .await
-        }
-    };
-    status.map(|_| ())
-}
-
-fn require_extension(version: &Version, mode: SftpCommit) -> Result<(), SftpMutation> {
-    let extension = match mode {
-        SftpCommit::RenameNew => return Ok(()),
-        SftpCommit::Publish => extensions::HARDLINK,
-        SftpCommit::Replace => extensions::POSIX_RENAME,
-    };
-    if advertised(version, extension) {
-        Ok(())
-    } else {
-        Err(SftpMutation::Failed(io::Error::new(
-            io::ErrorKind::Unsupported,
-            extension,
-        )))
     }
 }

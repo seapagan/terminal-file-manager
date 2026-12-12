@@ -30,30 +30,31 @@ impl Destination {
     pub(super) async fn validate_parent(&self, sftp: &RawSftpSession) -> Result<(), SftpMutation> {
         self.parents.validate(sftp).await
     }
+}
 
-    pub(super) async fn validate_before_commit(
-        &self,
-        sftp: &RawSftpSession,
-        mode: SftpCommit,
-    ) -> Result<(), SftpMutation> {
-        self.validate_parent(sftp).await?;
-        let current = existing(sftp, &self.path).await?;
-        match (mode, &self.previous, &current) {
-            (SftpCommit::Replace, Some(previous), Some(actual))
-                if matches!(previous.file_type(), FileType::File | FileType::Symlink)
-                    && same_stage(previous, actual) =>
-            {
-                Ok(())
-            }
-            (SftpCommit::RenameNew | SftpCommit::Publish, None, None) => Ok(()),
-            _ => Err(invalid(
-                "SFTP destination conflicts with the approved publication",
-            )),
+pub(super) fn validate_destination(
+    guards: Option<&Destination>,
+    mode: SftpCommit,
+    current: Option<&FileAttributes>,
+) -> Result<(), SftpMutation> {
+    let previous = guards.and_then(|guards| guards.previous.as_ref());
+    match (mode, previous, current) {
+        (SftpCommit::Publish, _, Some(_)) => Err(SftpMutation::Failed(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "SFTP publication destination already exists",
+        ))),
+        (SftpCommit::Publish, None, None) => Ok(()),
+        (SftpCommit::Replace, Some(previous), Some(actual))
+            if matches!(previous.file_type(), FileType::File | FileType::Symlink)
+                && same_stage(previous, actual) =>
+        {
+            Ok(())
         }
+        _ => Err(invalid("SFTP destination changed since approval")),
     }
 }
 
-async fn existing(
+pub(super) async fn existing(
     sftp: &RawSftpSession,
     path: &SftpString,
 ) -> Result<Option<FileAttributes>, SftpMutation> {

@@ -32,7 +32,7 @@ fi
 cd "$fixtures/../../.."
 if [ "$selection" != manual ]; then
     rows=$(awk -F, -v selection="$selection" 'NR > 1 && (selection == $1 || selection == "full" ||
-        (selection == "smoke" && $1 ~ /^(debian|asyncssh|sftpgo)$/)) { print }' "$fixtures/images.csv")
+        (selection == "smoke" && $1 ~ /^(debian|asyncssh|sftpgo-2.8)$/)) { print }' "$fixtures/images.csv")
     if [ -z "$rows" ]; then
         echo "Unknown SSH fixture: $selection (see images.csv)" >&2
         exit 2
@@ -141,11 +141,11 @@ docker exec "$client" timeout -k 5s 60s bash /opt/tfm-ssh/client.sh prepare
 start_server() {
     image=$2
     case "$1" in
-        sftpgo) set -- /bin/sh /fixture/sftpgo.sh ;;
+        sftpgo*) set -- /bin/sh /fixture/sftpgo.sh ;;
         asyncssh) set -- /bin/sh -c 'sh /fixture/layout.sh /home/tfm && exec python /usr/local/lib/tfm-ssh/asyncssh_server.py' ;;
         *) set -- /bin/sh /usr/local/lib/tfm-ssh/openssh.sh "$1" ;;
     esac
-    if [ "$name" != sftpgo ]; then
+    if [ "${name#sftpgo}" = "$name" ]; then
         docker build --load --pull --no-cache ${platform:+--platform="$platform"} --iidfile "$state/server" \
             --build-arg "BASE=$image" --build-arg "SERVER=$name" "$fixtures" || return 1
         image=$(cat "$state/server") || return 1

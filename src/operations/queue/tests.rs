@@ -290,32 +290,7 @@ fn queue_owned_reconciliation_releases_quarantine_only_after_owned_cleanup() {
 
 #[test]
 fn unavailable_sftp_reconciliation_keeps_same_claims_without_touching_source() {
-    use super::super::{OperationPath, Recovery, SftpRecovery, SftpRecoveryPhase};
-    use crate::ssh::SftpWriterState;
-
-    let (root, mut plan) = recovery_fixture();
-    let target = remote_path(b"/destination");
-    plan.destination = None;
-    plan.sftp = Some(super::super::backend::SftpPlan {
-        destination: Some(target),
-        source: None,
-        route: super::super::SftpRoute::Upload,
-        options: Options::default(),
-    });
-    let mut record = unsuccessful(
-        &plan,
-        Outcome::OutcomeUnknown,
-        "publication acknowledgement missing",
-    );
-    record.entries[0].destination = Some(OperationPath::Sftp(remote_path(b"/destination/source")));
-    record.entries[0].recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
-        stage: remote_path(b"/destination/.tfm-stage-test"),
-        phase: SftpRecoveryPhase::Publication,
-        last_acknowledged: Some(SftpRecoveryPhase::StageVerified),
-        writer: SftpWriterState::Closed,
-        acknowledged_bytes: 14,
-    })));
-
+    let (root, plan, record) = unavailable_sftp_fixture();
     let mut driver = Driver::new();
     let pool = crate::workers::Pool::new(Default::default()).unwrap();
     assert!(driver.coordinator.acquire(7, &plan).unwrap());
@@ -342,6 +317,36 @@ fn unavailable_sftp_reconciliation_keeps_same_claims_without_touching_source() {
         std::fs::read(root.path().join("source")).unwrap(),
         b"original bytes"
     );
+}
+
+fn unavailable_sftp_fixture() -> (tempfile::TempDir, Plan, Record) {
+    use super::super::{OperationPath, Recovery, SftpRecovery, SftpRecoveryPhase};
+    use crate::ssh::SftpWriterState;
+
+    let (root, mut plan) = recovery_fixture();
+    let target = remote_path(b"/destination");
+    plan.destination = None;
+    plan.sftp = Some(super::super::backend::SftpPlan {
+        destination: Some(target),
+        source: None,
+        route: super::super::SftpRoute::Upload,
+        options: Options::default(),
+    });
+    let mut record = unsuccessful(
+        &plan,
+        Outcome::OutcomeUnknown,
+        "publication acknowledgement missing",
+    );
+    record.entries[0].destination = Some(OperationPath::Sftp(remote_path(b"/destination/source")));
+    record.entries[0].recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+        stage: remote_path(b"/destination/.tfm-stage-test"),
+        phase: SftpRecoveryPhase::Publication,
+        last_acknowledged: Some(SftpRecoveryPhase::StageVerified),
+        writer: SftpWriterState::Closed,
+        acknowledged_bytes: 14,
+    })));
+
+    (root, plan, record)
 }
 
 fn remote_path(path: &[u8]) -> super::super::SftpPath {

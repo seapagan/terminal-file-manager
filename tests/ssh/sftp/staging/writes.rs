@@ -301,9 +301,12 @@ async fn managed_stages_refuse_parent_stage_and_destination_changes() {
             }
         }
         let result = stage.commit(FINAL, SftpCommit::Publish, None).await;
-        assert!(
-            matches!(result, Err(SftpMutation::Failed(error)) if error.kind() == ErrorKind::InvalidInput)
-        );
+        let expected = if changed == "destination" {
+            ErrorKind::AlreadyExists
+        } else {
+            ErrorKind::InvalidInput
+        };
+        assert!(matches!(result, Err(SftpMutation::Failed(error)) if error.kind() == expected));
         {
             let state = state.lock().unwrap();
             assert_eq!(state.writes, b"new");

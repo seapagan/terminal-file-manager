@@ -34,6 +34,10 @@ enum Failure {
     Hold(oneshot::Sender<server::Handle>, oneshot::Receiver<()>),
     HoldRename(oneshot::Sender<()>, oneshot::Receiver<()>),
     Publish,
+    UnsupportedLink,
+    UnsupportedLinkWithCollision,
+    DeniedLink,
+    UnsupportedReplace,
     BadSize,
     Changed,
     SmallReadLimit,
@@ -60,6 +64,9 @@ struct State {
     close_requests: usize,
     remove_requests: usize,
     destination: Vec<u8>,
+    deny_destination_stat: bool,
+    last_stat: Option<SftpString>,
+    standard_renames: usize,
     private_stage: Option<SftpString>,
     stage_mtime: Option<u32>,
     parent_replaced: bool,
@@ -82,10 +89,15 @@ impl sftp::Handler for Fixture {
             version.extensions.insert(LIMITS.into(), "1".into());
         }
         match self.failure {
-            Some(Failure::HoldRename(..)) => {
+            Some(Failure::HoldRename(..) | Failure::UnsupportedReplace) => {
                 version.extensions.insert(POSIX_RENAME.into(), "1".into());
             }
-            Some(Failure::Publish) => {
+            Some(
+                Failure::Publish
+                | Failure::UnsupportedLink
+                | Failure::UnsupportedLinkWithCollision
+                | Failure::DeniedLink,
+            ) => {
                 version.extensions.insert(HARDLINK.into(), "1".into());
             }
             _ => {}
@@ -177,6 +189,7 @@ impl sftp::Handler for Fixture {
     }
 
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
+        self.state.lock().unwrap().last_stat = Some(path.clone());
         match path.as_bytes() {
             LINK => Ok(attributes(id, 0o120777, None)),
             STAGE => Ok(self.regular_file(id)),
@@ -190,7 +203,11 @@ impl sftp::Handler for Fixture {
                 Ok(attributes(id, mode, None))
             }
             FINAL => {
-                let size = self.state.lock().unwrap().destination.len();
+                let state = self.state.lock().unwrap();
+                if state.deny_destination_stat {
+                    return Err(StatusCode::PermissionDenied.into());
+                }
+                let size = state.destination.len();
                 if size == 0 {
                     Err(StatusCode::NoSuchFile.into())
                 } else {
@@ -206,6 +223,21 @@ impl sftp::Handler for Fixture {
                 }
             }
         }
+    }
+
+    async fn rename(
+        &mut self,
+        id: u32,
+        source: SftpString,
+        destination: SftpString,
+    ) -> Result<Status, Self::Error> {
+        let mut state = self.state.lock().unwrap();
+        assert!(source.as_bytes() == STAGE || state.private_stage.as_ref() == Some(&source));
+        assert_eq!(destination.as_bytes(), FINAL);
+        assert_eq!(state.last_stat.as_ref(), Some(&destination));
+        state.standard_renames += 1;
+        state.destination = std::mem::take(&mut state.writes);
+        Ok(ok(id))
     }
 
     async fn remove(&mut self, _: u32, _: SftpString) -> Result<Status, Self::Error> {
@@ -292,35 +324,6 @@ impl Fixture {
         } else {
             FILE
         }
-    }
-
-    fn publish(&self, id: u32, data: Vec<u8>) -> Result<Packet, sftp::StatusReply> {
-        let link: HardlinkExtension = de::from_bytes(&mut data.into()).unwrap();
-        assert_eq!(link.oldpath.as_bytes(), STAGE);
-        assert_eq!(link.newpath.as_bytes(), FINAL);
-        let mut state = self.state.lock().unwrap();
-        if state.destination.is_empty() {
-            state.destination = state.writes.clone();
-            Ok(ok(id).into())
-        } else {
-            Err(StatusCode::Failure.into())
-        }
-    }
-
-    async fn replace(&mut self, id: u32, data: Vec<u8>) -> Result<Packet, sftp::StatusReply> {
-        let rename: PosixRenameExtension = de::from_bytes(&mut data.into()).unwrap();
-        assert_eq!(rename.oldpath.as_bytes(), STAGE);
-        assert_eq!(rename.newpath.as_bytes(), FINAL);
-        let Some(Failure::HoldRename(entered, release)) = self.failure.take() else {
-            panic!("unexpected rename");
-        };
-        {
-            let mut state = self.state.lock().unwrap();
-            state.destination = std::mem::take(&mut state.writes);
-        }
-        entered.send(()).unwrap();
-        let _ = release.await;
-        Ok(ok(id).into())
     }
 
     fn regular_file(&self, id: u32) -> Attrs {

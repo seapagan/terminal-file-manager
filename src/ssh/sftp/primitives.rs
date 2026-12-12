@@ -260,15 +260,24 @@ async fn read_range(
         check_open_file(sftp, &handle, &before).await?;
         let count = read_bytes(sftp, &handle, offset, length, chunk, sink).await?;
         if complete {
-            check_open_file(sftp, &handle, &before).await?;
-            let after = read_request("SFTP LSTAT", sftp.lstat(path)).await?.attrs;
-            check_file_stamp(&before, &after)?;
+            check_read_end(sftp, &handle, path, &before).await?;
         }
         Ok(count)
     }
     .await;
     let closed = read_request("SFTP file close", sftp.close(handle)).await;
     result.and_then(|bytes| closed.map(|_| bytes))
+}
+
+async fn check_read_end(
+    sftp: &RawSftpSession,
+    handle: &SftpHandle,
+    path: SftpString,
+    before: &FileAttributes,
+) -> io::Result<()> {
+    check_open_file(sftp, handle, before).await?;
+    let after = read_request("SFTP LSTAT", sftp.lstat(path)).await?.attrs;
+    check_file_stamp(before, &after)
 }
 
 async fn check_open_file(

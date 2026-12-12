@@ -45,9 +45,9 @@ async fn staging_primitives() {
     ));
     let finished = [root.as_slice(), b"published"].concat();
     check_publish(&ssh, stage, &path, &finished, bytes).await;
-    check_replace(&ssh, &root, &finished).await;
+    check_replace(&ssh, &finished).await;
     if env::var("TFM_SSH_INTEROP_SFTPGO").as_deref() == Ok("1") {
-        check_sftpgo_rename(&ssh, &root).await;
+        check_collision(&ssh, &root).await;
     }
     ssh.disconnect().await.unwrap();
 }
@@ -58,7 +58,7 @@ async fn extension_free_staging() {
     let ssh = Fixture::from_env().key_login().await;
     let (home, _) = ssh.list_sftp(None).await.unwrap();
     let root = [home.as_bytes(), b"/suite/staging/"].concat();
-    let destination = [root.as_slice(), b"hardlink-unavailable"].concat();
+    let destination = [root.as_slice(), b"standard-new"].concat();
     let staged = ssh
         .stage_sftp_destination(
             &destination,
@@ -74,90 +74,36 @@ async fn extension_free_staging() {
         .unwrap();
     assert!(staged.verification().checksum_verified);
     assert!(!staged.verification().file_synced);
-    assert!(
-        matches!(staged.commit(&destination, SftpCommit::Publish, None).await,
-        Err(SftpMutation::Failed(error)) if error.kind() == io::ErrorKind::Unsupported)
-    );
-    assert_eq!(
-        ssh.lstat_sftp(&destination).await.unwrap_err().kind(),
-        io::ErrorKind::NotFound
-    );
-    check_extension_free_rename(&ssh, &root).await;
-    ssh.disconnect().await.unwrap();
-}
-
-async fn check_extension_free_rename(ssh: &Session, root: &[u8]) {
-    let destination = [root, b"standard-new"].concat();
-    let staged = ssh
-        .stage_sftp_destination(&destination, &b"verified"[..], 8, Default::default(), None)
-        .await
-        .unwrap();
-    let stage = staged.path().to_vec();
+    let stage_path = staged.path().to_vec();
     let receipt = staged
-        .publish(&destination, SftpCommit::RenameNew, None)
+        .publish(&destination, SftpCommit::Publish, None)
         .await
         .unwrap();
     assert!(receipt.remaining_stage.is_none());
-    assert_eq!(
-        ssh.lstat_sftp(&stage).await.unwrap_err().kind(),
-        io::ErrorKind::NotFound
-    );
-    assert_eq!(
-        ssh.read_sftp_range(&destination, 0, 8, None).await.unwrap(),
-        b"verified"
-    );
-    check_rename_collision(ssh, root, false).await;
+    assert_published(&ssh, &stage_path, &destination, b"verified", false).await;
+    check_collision(&ssh, &root).await;
+    ssh.disconnect().await.unwrap();
 }
 
-async fn check_sftpgo_rename(ssh: &Session, root: &[u8]) {
-    let destination = [root, b"standard-new"].concat();
-    let staged = ssh
-        .stage_sftp_destination(&destination, &b"verified"[..], 8, Default::default(), None)
+async fn check_collision(ssh: &Session, root: &[u8]) {
+    let destination = [root, b"standard-occupied"].concat();
+    let original = b"original destination";
+    let contender = b"late contender";
+    let stage = ssh
+        .stage_sftp_destination(
+            &destination,
+            &contender[..],
+            contender.len() as u64,
+            Default::default(),
+            None,
+        )
         .await
         .unwrap();
-    let stage = staged.path().to_vec();
-    let result = staged
-        .commit(&destination, SftpCommit::RenameNew, None)
-        .await;
-    assert_sftpgo_refusal(result);
-    assert_eq!(
-        ssh.lstat_sftp(&destination).await.unwrap_err().kind(),
-        io::ErrorKind::NotFound
-    );
-    assert_eq!(
-        ssh.read_sftp_range(&stage, 0, 8, None).await.unwrap(),
-        b"verified"
-    );
-    check_rename_collision(ssh, root, true).await;
-}
-
-fn assert_sftpgo_refusal(result: Result<(), SftpMutation>) {
-    assert!(matches!(
-        result, Err(SftpMutation::Failed(error))
-            if error.kind() == io::ErrorKind::Unsupported && error.to_string().contains("SFTPGo")
-    ));
-}
-
-async fn check_rename_collision(ssh: &Session, root: &[u8], sftpgo: bool) {
-    let destination = [root, b"standard-occupied"].concat();
-    let stage = [root, b"standard-stage"].concat();
-    let original = b"original standard destination";
-    let contender = b"late contender";
+    let path = stage.path().to_vec();
     ssh.stage_sftp(&destination, original, None).await.unwrap();
-    let receipt = ssh
-        .stage_sftp(&stage, contender, None)
-        .await
-        .unwrap()
-        .commit(&destination, SftpCommit::RenameNew, None)
-        .await;
-    if sftpgo {
-        assert_sftpgo_refusal(receipt);
-    } else {
-        assert!(
-            matches!(&receipt, Err(SftpMutation::Failed(error)) if error.kind() == io::ErrorKind::Other),
-            "{receipt:?}"
-        );
-    }
+    let result = stage.publish(&destination, SftpCommit::Publish, None).await;
+    assert!(matches!(result, Err(failure)
+        if matches!(&failure.error, SftpMutation::Failed(error) if error.kind() == io::ErrorKind::AlreadyExists)));
     assert_eq!(
         ssh.read_sftp_range(&destination, 0, 100, None)
             .await
@@ -165,7 +111,7 @@ async fn check_rename_collision(ssh: &Session, root: &[u8], sftpgo: bool) {
         original
     );
     assert_eq!(
-        ssh.read_sftp_range(&stage, 0, 100, None).await.unwrap(),
+        ssh.read_sftp_range(&path, 0, 100, None).await.unwrap(),
         contender
     );
 }
@@ -240,85 +186,84 @@ async fn check_publish(
     destination: &[u8],
     bytes: &[u8],
 ) {
-    let published = report_extension(
-        "hardlink",
-        stage.commit(destination, SftpCommit::Publish, None).await,
+    let receipt = stage
+        .publish(destination, SftpCommit::Publish, None)
+        .await
+        .unwrap();
+    let retained = receipt.remaining_stage.is_some();
+    if env::var("TFM_SSH_INTEROP_SFTPGO").as_deref() == Ok("1") {
+        assert!(!retained);
+    }
+    assert_published(ssh, stage_path, destination, bytes, retained).await;
+}
+
+async fn assert_published(
+    ssh: &Session,
+    source: &[u8],
+    destination: &[u8],
+    bytes: &[u8],
+    retained: bool,
+) {
+    assert_eq!(
+        ssh.read_sftp_range(destination, 0, bytes.len(), None)
+            .await
+            .unwrap(),
+        bytes
     );
-    if published {
+    if retained {
         assert_eq!(
-            ssh.read_sftp_range(destination, 0, bytes.len(), None)
+            ssh.read_sftp_range(source, 0, bytes.len(), None)
                 .await
                 .unwrap(),
             bytes
         );
     } else {
         assert_eq!(
-            ssh.stat_sftp(destination).await.unwrap_err().kind(),
+            ssh.lstat_sftp(source).await.unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
     }
-    assert_eq!(
-        ssh.read_sftp_range(stage_path, 0, bytes.len(), None)
-            .await
-            .unwrap(),
-        bytes
-    );
 }
 
-async fn check_replace(ssh: &Session, root: &[u8], destination: &[u8]) {
-    let path = [root, b"replacement"].concat();
+async fn check_replace(ssh: &Session, destination: &[u8]) {
     let replacement = b"replacement bytes";
-    const ORIGINAL: &[u8] = b"previous destination";
-    if ssh
-        .stat_sftp(destination)
-        .await
-        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-    {
-        ssh.stage_sftp(destination, ORIGINAL, None).await.unwrap();
-    }
     let original = ssh
         .read_sftp_range(destination, 0, 100, None)
         .await
         .unwrap();
-    let stage = ssh.stage_sftp(&path, replacement, None).await.unwrap();
-    let result = stage.commit(destination, SftpCommit::Replace, None).await;
-    if report_extension("posix-rename", result) {
-        assert_eq!(
-            ssh.read_sftp_range(destination, 0, replacement.len(), None)
-                .await
-                .unwrap(),
-            replacement
-        );
-        assert_eq!(
-            ssh.stat_sftp(&path).await.unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
-    } else {
-        assert_eq!(
-            ssh.read_sftp_range(destination, 0, 100, None)
-                .await
-                .unwrap(),
-            original
-        );
-        assert_eq!(
-            ssh.read_sftp_range(&path, 0, replacement.len(), None)
-                .await
-                .unwrap(),
-            replacement
-        );
-    }
-}
-
-fn report_extension(name: &str, result: Result<(), SftpMutation>) -> bool {
-    match result {
-        Ok(()) => {
-            println!("SFTP {name}: acknowledged");
-            true
+    let stage = ssh
+        .stage_sftp_destination(
+            destination,
+            &replacement[..],
+            replacement.len() as u64,
+            Default::default(),
+            None,
+        )
+        .await
+        .unwrap();
+    let path = stage.path().to_vec();
+    match stage.commit(destination, SftpCommit::Replace, None).await {
+        Ok(()) => assert_published(ssh, &path, destination, replacement, false).await,
+        Err(SftpMutation::Failed(error))
+            if env::var("TFM_SSH_INTEROP_SFTPGO").as_deref() != Ok("1")
+                && error.kind() == io::ErrorKind::Other
+                && error
+                    .to_string()
+                    .starts_with("SFTP standard rename failed:") =>
+        {
+            assert_eq!(
+                ssh.read_sftp_range(destination, 0, 100, None)
+                    .await
+                    .unwrap(),
+                original
+            );
+            assert_eq!(
+                ssh.read_sftp_range(&path, 0, replacement.len(), None)
+                    .await
+                    .unwrap(),
+                replacement
+            );
         }
-        Err(SftpMutation::Failed(error)) if error.kind() == io::ErrorKind::Unsupported => {
-            println!("SFTP {name}: unavailable");
-            false
-        }
-        Err(error) => panic!("SFTP {name}: {error:?}"),
+        Err(error) => panic!("SFTP replacement failed: {error:?}"),
     }
 }

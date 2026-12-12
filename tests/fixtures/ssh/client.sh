@@ -71,7 +71,7 @@ run_contract() {
         missing=1
         export TFM_SSH_INTEROP_RELATIVE_READLINK=0
     fi
-    if [[ "$1" == sftpgo ]]; then
+    if [[ "$1" == sftpgo* ]]; then
         export TFM_SSH_INTEROP_SFTPGO=1
     fi
     export TFM_SSH_INTEROP_HOST=server TFM_SSH_INTEROP_PORT=2022 TFM_SSH_INTEROP_ROOT="$root"

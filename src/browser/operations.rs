@@ -85,10 +85,10 @@ fn reconcile(
         })?;
     if job.plan.approved_sftp_route().is_some() {
         let pool = pool.ok_or_else(|| std::io::Error::other("SSH worker pool unavailable"))?;
-        queue.reconcile_sftp(id, job.plan.clone(), record.clone(), pool)?;
+        queue.reconcile_sftp(id, job.plan.clone(), record.clone(), pool)
     } else {
-        queue.reconcile(id, job.plan.clone(), record.clone())?;
-    }
+        queue.reconcile(id, job.plan.clone(), record.clone())
+    }?;
     job.state = crate::operations::JobState::Queued;
     job.progress = None;
     controller.app.status =

@@ -14,12 +14,12 @@ use std::{io, path::PathBuf};
 use tokio::time::timeout;
 
 use super::{
-    Authentication, CONNECT_TIMEOUT, ConnectionHandler, Factor, config::KeyPolicy, identity,
+    Authentication, CONNECT_TIMEOUT, Factor, PinnedHost, config::KeyPolicy, identity,
     private_key::rsa_hash, rejected_credentials,
 };
 
 pub(super) async fn authenticate(
-    handle: &mut client::Handle<ConnectionHandler>,
+    handle: &mut client::Handle<PinnedHost>,
     user: &str,
     allowed: Option<&[PublicKey]>,
     expected: Option<Fingerprint>,

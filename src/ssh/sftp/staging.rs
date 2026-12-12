@@ -54,11 +54,9 @@ pub struct SftpVerification {
 /// Explicit publication choices for an owned stage.
 #[derive(Clone, Copy, Debug)]
 pub enum SftpCommit {
-    /// Publish to a new name with SFTP v3 RENAME. Identified SFTPGo is refused.
-    RenameNew,
-    /// Publish using the server's hardlink extension. The stage name remains.
+    /// Publish to a new name, preferring a server-side no-clobber hardlink.
     Publish,
-    /// Replace using the server's POSIX rename extension.
+    /// Replace the guarded destination after explicit approval.
     Replace,
 }
 
@@ -435,10 +433,15 @@ async fn write_stage(
         }
     }
     pending.check_stopping()?;
-    if source_request(source.read(&mut buffer[..1])).await? != 0 {
+    require_source_end(source).await?;
+    Ok(digest)
+}
+
+async fn require_source_end(source: &mut (impl AsyncRead + Unpin)) -> Result<(), SftpMutation> {
+    if source_request(source.read(&mut [0])).await? != 0 {
         return Err(invalid("SFTP staging source exceeded its approved length"));
     }
-    Ok(digest)
+    Ok(())
 }
 
 async fn source_request<T>(
