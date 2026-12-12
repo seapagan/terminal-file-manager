@@ -175,6 +175,13 @@ fn footprint(plan: &Plan) -> io::Result<Vec<Claim>> {
 }
 
 fn sftp_footprint(plan: &Plan) -> io::Result<Vec<Claim>> {
+    if plan
+        .approved_sftp_route()
+        .is_some_and(|(route, _)| route == super::SftpRoute::Standalone)
+    {
+        return sftp_mutation_footprint(plan);
+    }
+
     let mut claims = Vec::new();
     if let Some(staging) = staging_claim(plan)? {
         claims.push(Claim::Native(staging));
@@ -185,6 +192,21 @@ fn sftp_footprint(plan: &Plan) -> io::Result<Vec<Claim>> {
             claims.push(sftp_source_claim(plan, entry, source)?);
             claims.push(transfer_destination_claim(target)?);
         }
+    }
+    Ok(claims)
+}
+
+fn sftp_mutation_footprint(plan: &Plan) -> io::Result<Vec<Claim>> {
+    plan.validate_sftp_mutation()?;
+    let mut claims = Vec::new();
+    for entry in &plan.operands {
+        let source = plan.operation_source(entry)?;
+        claims.push(sftp_source_claim(plan, entry, source)?);
+    }
+    if let Some(target) = plan.sftp_mutation_target()? {
+        claims.push(transfer_destination_claim(super::OperationPath::Sftp(
+            target,
+        ))?);
     }
     Ok(claims)
 }

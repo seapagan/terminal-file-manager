@@ -20,6 +20,8 @@ pub enum SftpRecoveryPhase {
     NativeRename,
     SourceRemoval,
     DirectoryCreation,
+    PermissionChange,
+    PermanentDeletion,
 }
 
 /// Exact stage evidence for an unresolved operation. It confers no permission to delete.

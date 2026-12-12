@@ -15,6 +15,7 @@ pub(crate) const FINAL: &[u8] = b"/parent/destination-\xfe";
 pub(super) const SOURCE_HANDLE: &[u8] = b"src-\xff";
 pub(super) const STAGE_HANDLE: &[u8] = b"stage-\xfe";
 pub(crate) const CONTENT: &[u8] = b"remote payload";
+pub(crate) const EMPTY_FILE: &[u8] = b"/parent/empty-file";
 
 #[derive(Clone, Copy, Default)]
 pub(crate) enum Fault {
@@ -59,6 +60,7 @@ pub(crate) struct State {
     pub(crate) fault: Fault,
     pub(super) size: u64,
     pub(super) stage: Option<SftpString>,
+    pub(crate) published: bool,
     pub(crate) bytes: Vec<u8>,
     pub(super) reads: Vec<(SftpHandle, u64, u32)>,
     pub(crate) writes: usize,
@@ -98,6 +100,7 @@ impl Default for State {
             fault: Fault::None,
             size: CONTENT.len() as u64,
             stage: None,
+            published: false,
             bytes: Vec::new(),
             reads: Vec::new(),
             writes: 0,
@@ -183,16 +186,7 @@ impl wire::Handler for Wire {
 
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
         let mut state = self.0.lock().unwrap();
-        state.stats.push(path.clone());
-        if let Some((name, count)) = state.stat_fault
-            && path.as_bytes() == name
-            && state
-                .stats
-                .iter()
-                .filter(|seen| seen.as_bytes() == name)
-                .count()
-                == count
-        {
+        if state.record_stat(&path) {
             return Err(StatusCode::PermissionDenied.into());
         }
         match path.as_bytes() {
@@ -207,10 +201,24 @@ impl wire::Handler for Wire {
                 state.cancel_at(Boundary::SourceLookup);
                 Ok(state.attributes(id, true))
             }
-            FINAL => Err(StatusCode::NoSuchFile.into()),
+            EMPTY_FILE if state.published => Ok(state.attributes(id, false)),
+            FINAL | EMPTY_FILE => Err(StatusCode::NoSuchFile.into()),
             _ if state.stage.as_ref() == Some(&path) => state.stage_lookup(id),
             _ => panic!("unexpected LSTAT path: {path:?}"),
         }
+    }
+
+    async fn rename(
+        &mut self,
+        id: u32,
+        source: SftpString,
+        destination: SftpString,
+    ) -> Result<Status, Self::Error> {
+        let mut state = self.0.lock().unwrap();
+        assert_eq!(destination.as_bytes(), EMPTY_FILE);
+        assert_eq!(state.stage.take(), Some(source));
+        assert!(!std::mem::replace(&mut state.published, true));
+        Ok(ok(id))
     }
 
     async fn open(

@@ -581,6 +581,18 @@ Optional SHA-256 independently rereads the source and stage through the
 client. For moves, the worker rechecks the published destination and source
 before it removes the source.
 
+Standalone SSH mutations use the same queue, claims, lease and recovery
+records. An approved deletion preview captures the exact subtree without
+following links. The worker rechecks the subtree before deleting children
+before parents. It records each acknowledgement and stops on uncertainty.
+
+For remote permissions, the worker prefers an advertised no-follow operation
+or a validated regular-file handle. It can use standard SETSTAT for files and
+directories after fresh type, target and ancestor checks, including when it
+cannot open an unreadable file. Link permissions require no-follow support.
+Another client can still change the remote pathname between the final check
+and a pathname mutation. SFTP v3 offers no atomic conditional SETSTAT.
+
 TFM resolves the SFTP SYMLINK operand order before it sends a mutation. A
 recognised value from the `symlink-order@rjk.greenend.org.uk` extension takes
 precedence. Next comes `SFTPSymlinkOrder link-first` or

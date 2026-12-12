@@ -1,12 +1,14 @@
+mod sftp;
+
 use super::{
-    Plan,
+    Plan, SftpPath,
     safety::{self, Parents, Result},
 };
 use crate::fs::{Entry, EntryKind};
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 /// A deletion preview is a counted no-follow snapshot, not approval to mutate.
@@ -17,6 +19,26 @@ pub struct Preview {
     pub bytes: u64,
     entries: HashMap<std::path::PathBuf, Entry>,
     parents: Vec<Parents>,
+    remote: Option<Arc<sftp::Inventory>>,
+}
+
+/// Exact remote inventory evidence, in deletion order within each approved root.
+#[derive(Clone, Debug)]
+pub(super) struct SftpPreviewEntry {
+    pub(super) path: SftpPath,
+    pub(super) attributes: russh_sftp::protocol::FileAttributes,
+    pub(super) link_target: Option<russh_sftp::protocol::SftpString>,
+}
+
+/// Read-only operations needed to capture and revalidate an SFTP preview.
+pub(super) trait SftpPreviewSource: Sized {
+    async fn lstat(&self, path: &[u8]) -> io::Result<russh_sftp::protocol::FileAttributes>;
+    async fn readlink(&self, path: &[u8]) -> io::Result<russh_sftp::protocol::SftpString>;
+    async fn list(
+        &self,
+        path: &[u8],
+        cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> io::Result<impl Iterator<Item = Entry> + use<Self>>;
 }
 
 impl Preview {
@@ -79,6 +101,7 @@ impl Preview {
             bytes: 0,
             entries: HashMap::new(),
             parents: Vec::new(),
+            remote: None,
         };
         for source in &plan.operands {
             crate::fs::check_cancelled(cancel)?;

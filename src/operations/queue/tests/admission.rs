@@ -1,0 +1,182 @@
+use super::*;
+use crate::{
+    fs::Entry,
+    operations::{Operation, OperationPath, SftpPath, SftpRoute, backend::SftpPlan},
+    ssh::{Session, test_sftp},
+};
+
+#[test]
+fn admission_slot_stays_occupied_until_cancelled_work_is_acknowledged() {
+    let root = tempfile::tempdir().unwrap();
+    let cancelled = root.path().join("cancelled");
+    let replacement = root.path().join("replacement");
+    let mut driver = Driver::new();
+    driver.queue.admission_limit = 1;
+    let id = driver
+        .queue
+        .submit(Plan::mkdir(cancelled.clone()), Options::default())
+        .unwrap();
+    assert_full(&mut driver, &replacement);
+
+    driver.queue.cancel(id);
+    driver.pump();
+    assert_full(&mut driver, &replacement);
+    let Some(Update::Finished {
+        id: stopped,
+        record,
+    }) = driver.queue.next(Duration::ZERO)
+    else {
+        panic!("expected cancellation acknowledgement");
+    };
+    assert_eq!(stopped, id);
+    assert_eq!(record.entries[0].outcome, Outcome::Cancelled);
+    assert!(!cancelled.exists() && !replacement.exists());
+
+    let next = driver
+        .queue
+        .submit(Plan::mkdir(replacement.clone()), Options::default())
+        .unwrap();
+    driver.pump();
+    assert_eq!(driver.finish(next).entries[0].outcome, Outcome::Completed);
+    assert!(replacement.is_dir());
+}
+
+fn assert_full(driver: &mut Driver, replacement: &std::path::Path) {
+    let failure = driver
+        .queue
+        .submit(Plan::mkdir(replacement.to_owned()), Options::default())
+        .unwrap_err();
+    assert_eq!(failure.to_string(), "Operation queue full (1 jobs)");
+    assert_eq!(driver.queue.tokens.len(), 1);
+}
+
+#[test]
+fn stopping_the_coordinator_cancels_pending_work_before_claim_acquisition() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("must-not-start");
+    let mut driver = Driver::new();
+    let id = driver
+        .queue
+        .submit(Plan::mkdir(path.clone()), Options::default())
+        .unwrap();
+    driver.pending.extend(driver.submissions.try_iter());
+    pump(
+        &mut driver.pending,
+        &mut driver.active,
+        &mut driver.coordinator,
+        &driver.events,
+        &driver.updates,
+        true,
+    );
+
+    let Some(Update::Finished {
+        id: stopped,
+        record,
+    }) = driver.queue.next(Duration::ZERO)
+    else {
+        panic!("shutdown must acknowledge pending work without starting it");
+    };
+    assert_eq!(stopped, id);
+    assert_eq!(record.entries[0].outcome, Outcome::Cancelled);
+    assert_eq!(driver.coordinator.active(), 0);
+    assert!(driver.active.is_empty());
+    assert!(!path.exists());
+}
+
+#[derive(Clone)]
+struct NoSftp;
+
+impl russh_sftp::server::Handler for NoSftp {
+    type Error = russh_sftp::server::StatusReply;
+
+    fn unimplemented(&self) -> Self::Error {
+        panic!("a standalone mutation must not reach SFTP on the closed lease");
+    }
+}
+
+#[tokio::test]
+async fn standalone_execution_reports_a_closed_approved_lease_before_any_mutation() {
+    let (session, peer) = test_sftp::connect(NoSftp).await;
+    let session = Arc::new(session);
+    let (plan, source) = permission_plan(&session);
+    let (mut driver, pool, id) = queued_standalone(plan, Arc::clone(&session)).await;
+    peer.handle()
+        .disconnect(
+            russh::Disconnect::ByApplication,
+            "fixture closed".into(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !session.is_closed() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("client observes the approved lease closing");
+
+    let record = tokio::task::spawn_blocking(move || {
+        driver.pump();
+        let result = driver.finish(id);
+        assert_eq!(driver.coordinator.active(), 0);
+        drop(pool);
+        result
+    })
+    .await
+    .unwrap();
+    assert_eq!(record.entries.len(), 1);
+    let entry = &record.entries[0];
+    assert_eq!(entry.source, OperationPath::Sftp(source));
+    assert_eq!(entry.outcome, Outcome::Failed);
+    assert_eq!(
+        entry.detail,
+        "Approved SSH connection closed before execution"
+    );
+    assert!(entry.recovery.is_none());
+}
+
+async fn queued_standalone(
+    plan: Plan,
+    session: Arc<Session>,
+) -> (Driver, crate::workers::Pool, u64) {
+    tokio::task::spawn_blocking(move || {
+        let mut pool = crate::workers::Pool::new(Default::default()).unwrap();
+        pool.attach_sftp(session);
+        let approval = plan.approve_sftp_mutation(&pool).unwrap();
+        let mut driver = Driver::new();
+        let id = driver.queue.submit_sftp(approval).unwrap();
+        (driver, pool, id)
+    })
+    .await
+    .unwrap()
+}
+
+fn permission_plan(session: &Session) -> (Plan, SftpPath) {
+    let root = SftpPath::new(
+        session.direct_endpoint().unwrap(),
+        session.filesystem_identity(),
+        b"/parent",
+    )
+    .unwrap();
+    let source = root.child(b"file-\xff").unwrap();
+    let mut plan = Plan::mkdir(Default::default());
+    plan.operation = Operation::Permissions(0o600);
+    plan.destination = None;
+    plan.sftp = Some(SftpPlan {
+        source: Some(root),
+        destination: None,
+        route: SftpRoute::Standalone,
+        options: Options::default(),
+    });
+    plan.operands.push(Entry::from_sftp_metadata(
+        source.as_bytes().into(),
+        source.filename().into(),
+        russh_sftp::protocol::FileAttributes {
+            permissions: Some(0o100644),
+            ..Default::default()
+        },
+        0,
+    ));
+    (plan, source)
+}

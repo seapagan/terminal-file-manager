@@ -25,7 +25,7 @@ struct SftpNamespace {
     identity: crate::ssh::FilesystemIdentity,
 }
 
-/// The approved strategy for a transfer involving SFTP.
+/// The approved strategy for an SFTP transfer or standalone mutation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SftpRoute {
     Download,
@@ -33,6 +33,7 @@ pub enum SftpRoute {
     SameEndpoint,
     SameEndpointStream,
     Relay,
+    Standalone,
 }
 
 #[derive(Clone, Debug)]
@@ -43,7 +44,7 @@ pub(super) struct SftpPlan {
     pub options: Options,
 }
 
-/// A frozen transfer paired with its original connection owners until submission.
+/// A frozen plan paired with its authenticated connection owners until submission.
 pub struct SftpApproval {
     pub(super) plan: super::Plan,
     pub(super) leases: Vec<Arc<Connection>>,

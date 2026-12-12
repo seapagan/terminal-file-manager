@@ -5,6 +5,8 @@ use crate::{
 use std::{collections::HashSet, io, path::PathBuf};
 
 mod sftp;
+#[cfg(test)]
+mod tests;
 
 /// The approved action; transfer destinations refer to a directory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -285,15 +287,14 @@ impl Plan {
     }
 
     pub(super) fn validate_directories(&self) -> super::safety::Result<()> {
-        if self.operation == Operation::CreateFile
-            && self
-                .destination
-                .as_ref()
-                .and_then(|path| path.file_name())
-                .is_none_or(|name| file_name_error(name).is_some())
+        if let Some(super::backend::SftpPlan {
+            route: super::SftpRoute::Standalone,
+            ..
+        }) = &self.sftp
         {
-            return Err(invalid("Enter one valid native file name").into());
+            return self.validate_sftp_mutation().map_err(Into::into);
         }
+        self.validate_create_file_destination()?;
         for evidence in &self.retained_directories {
             evidence.validate_directory()?;
         }
@@ -303,6 +304,19 @@ impl Plan {
         }
         if let Some(guard) = &self.destination_directory {
             guard.validate()?;
+        }
+        Ok(())
+    }
+
+    fn validate_create_file_destination(&self) -> super::safety::Result<()> {
+        if self.operation == Operation::CreateFile
+            && self
+                .destination
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .is_none_or(|name| file_name_error(name).is_some())
+        {
+            return Err(invalid("Enter one valid native file name").into());
         }
         Ok(())
     }

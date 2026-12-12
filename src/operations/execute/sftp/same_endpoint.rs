@@ -16,6 +16,9 @@ impl<T: TransferTransport> Worker<'_, T> {
     }
 
     pub(super) fn native_rename(&self, source: &Item, previous: Option<&Item>) -> Result<bool> {
+        if self.plan.operation == Operation::Rename {
+            return standalone_rename(source, previous);
+        }
         if self.route() != SftpRoute::SameEndpoint || self.plan.operation != Operation::Move {
             return Ok(false);
         }
@@ -115,6 +118,13 @@ impl<T: TransferTransport> Worker<'_, T> {
         item.link_target = uploaded.link_target;
         Ok(item)
     }
+}
+
+fn standalone_rename(source: &Item, previous: Option<&Item>) -> Result<bool> {
+    if previous.is_some_and(|item| source.entry.may_recurse() || item.entry.may_recurse()) {
+        return Err(invalid("SFTP rename cannot replace a directory").into());
+    }
+    Ok(true)
 }
 
 fn uncertain_rename(result: &mut EntryResult, detail: &str) -> Failure {

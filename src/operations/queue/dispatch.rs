@@ -34,6 +34,43 @@ pub(super) fn run(
     Update::Finished { id: job.id, record }
 }
 
+fn prepare(mut job: Submission) -> Update {
+    let preview = if job.plan.sftp.is_some() {
+        prepare_sftp(&job)
+    } else {
+        job.plan
+            .refresh_retry()
+            .map_err(|error| operations::safety::changed(&error.to_string()))
+            .and_then(|()| operations::Preview::capture(&job.plan, &job.cancel))
+    };
+    match preview {
+        Ok(preview) => {
+            job.plan.preview = Some(preview);
+            Update::Preview {
+                id: job.id,
+                plan: Box::new(job.plan),
+            }
+        }
+        Err(error) => job.fail(error.outcome, &error.detail),
+    }
+}
+
+fn prepare_sftp(job: &Submission) -> operations::safety::Result<operations::Preview> {
+    let unavailable = || io::Error::other("Approved SSH preview connection unavailable");
+    let runtime = job.runtime.as_ref().ok_or_else(unavailable)?;
+    let root = job.plan.sftp_mutation_root().ok_or_else(unavailable)?;
+    let connection = job
+        .leases
+        .iter()
+        .find(|lease| root.matches_connection(lease))
+        .ok_or_else(unavailable)?;
+    runtime.block_on(operations::Preview::capture_sftp(
+        &job.plan,
+        &***connection,
+        &job.cancel,
+    ))
+}
+
 fn execute_job(
     job: &Submission,
     events: &mpsc::SyncSender<Message>,

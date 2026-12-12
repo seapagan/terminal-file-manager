@@ -164,7 +164,9 @@ pub(super) fn header(app: &App) -> Vec<Row> {
                 )]
             },
         );
-        if let Some(form) = &app.transfer.form {
+        if let Some(root) = dialog.plan.sftp_mutation_root() {
+            rows.push(Row::key_value("SSH directory", remote_directory(root)));
+        } else if let Some(form) = &app.transfer.form {
             rows.push(Row::key_value("From", form.source.path.to_string()).single_line());
         } else if let Some(root) = native_root(&dialog.plan.operands) {
             rows.push(Row::styled(
@@ -191,7 +193,11 @@ fn form(
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     if dialog.plan.operation.creates_entry() {
-        rows.push(Row::key_value("Parent", dialog.base.display().to_string()));
+        if let Some(root) = dialog.plan.sftp_mutation_root() {
+            rows.push(Row::key_value("SSH parent", remote_directory(root)));
+        } else {
+            rows.push(Row::key_value("Parent", dialog.base.display().to_string()));
+        }
         rows.push(Row::plain(""));
     }
     rows.extend(rename_notice(dialog));
@@ -208,6 +214,10 @@ fn form(
         ));
     }
     rows
+}
+
+fn remote_directory(root: &crate::operations::SftpPath) -> String {
+    crate::operations::OperationPath::Sftp(root.clone()).to_string()
 }
 
 fn native_destination(dialog: &OperationDialog) -> bool {
@@ -319,7 +329,8 @@ fn counts(files: u64, directories: u64) -> String {
 
 fn rename_notice(dialog: &OperationDialog) -> Vec<Row> {
     let mut rows = Vec::new();
-    if dialog.plan.operation == Operation::Rename && dialog.plan.operands[0].name.to_str().is_none()
+    if dialog.plan.operation == Operation::Rename
+        && crate::input::escaped_rename(&dialog.plan.operands[0])
     {
         rows.push(Row::styled(
             "Original name is escaped for display. Ctrl+a and type a replacement; Esc cancels.",

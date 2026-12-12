@@ -1,6 +1,8 @@
 use super::*;
 use crate::operations::{self, OperationPath, Options, SftpRoute};
 
+mod mutation;
+
 impl Plan {
     pub(crate) fn capture_transfer_source(pane: &Pane, operation: Operation) -> io::Result<Self> {
         if !matches!(operation, Operation::Copy | Operation::Move) {
@@ -15,6 +17,9 @@ impl Plan {
 
     pub(crate) fn affects_sftp_directory(&self, directory: &operations::SftpPath) -> bool {
         self.sftp.as_ref().is_some_and(|sftp| {
+            if sftp.route == SftpRoute::Standalone {
+                return self.standalone_affects_directory(directory);
+            }
             sftp.destination
                 .as_ref()
                 .is_some_and(|path| path.overlaps(directory))
@@ -226,6 +231,13 @@ impl Plan {
     ) -> io::Result<Option<operations::OperationPath>> {
         use operations::OperationPath::{Local, Sftp};
 
+        if self
+            .sftp
+            .as_ref()
+            .is_some_and(|plan| plan.route == SftpRoute::Standalone)
+        {
+            return self.sftp_mutation_target().map(|target| target.map(Sftp));
+        }
         if let Some(root) = self
             .sftp
             .as_ref()
@@ -271,6 +283,7 @@ impl Plan {
         let endpoint = match route.route {
             operations::SftpRoute::Upload => route.destination.as_ref(),
             operations::SftpRoute::Download => route.source.as_ref(),
+            operations::SftpRoute::Standalone => return self.approve_sftp_mutation(pool),
             _ => None,
         }
         .ok_or_else(|| invalid("Retry requires an approved SFTP route"))?;
@@ -400,6 +413,7 @@ fn pane_at(app: &crate::app::App, index: usize) -> io::Result<&Pane> {
 
 #[cfg(test)]
 mod tests {
+    mod retry;
     mod same_endpoint;
     use super::*;
     use crate::fs::EntryKind;

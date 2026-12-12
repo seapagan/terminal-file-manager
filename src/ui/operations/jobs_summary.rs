@@ -69,6 +69,11 @@ pub(super) fn summary(app: &App, width: u16) -> Vec<Row> {
     }
     if let Some((route, _)) = job.plan.approved_sftp_route() {
         rows.push(Row::key_value("Route", super::jobs::route_name(route)));
+        rows.extend(
+            super::jobs::standalone_creation(&job.plan)
+                .into_iter()
+                .flatten(),
+        );
     }
     if job.plan.operation != crate::operations::Operation::Trash
         && let Some(destination) = &job.plan.destination

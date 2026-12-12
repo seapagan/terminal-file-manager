@@ -32,6 +32,7 @@ mod evidence;
 mod payload;
 mod recovery;
 mod same_endpoint;
+mod standalone;
 mod transport;
 use transport::TransferTransport;
 
@@ -50,7 +51,8 @@ pub(in crate::operations) async fn execute(
         SftpRoute::Download
         | SftpRoute::SameEndpoint
         | SftpRoute::SameEndpointStream
-        | SftpRoute::Relay => sftp.source.as_ref(),
+        | SftpRoute::Relay
+        | SftpRoute::Standalone => sftp.source.as_ref(),
         SftpRoute::Upload => sftp.destination.as_ref(),
     };
     let Some(connection) =
@@ -186,6 +188,10 @@ impl Item {
 
 impl<T: TransferTransport> Worker<'_, T> {
     async fn run(&mut self) {
+        if self.plan.operation.creates_entry() {
+            self.create_entry().await;
+            return;
+        }
         for operand in &self.plan.operands {
             let Ok(path) = self.plan.operation_source(operand) else {
                 continue;
@@ -196,6 +202,14 @@ impl<T: TransferTransport> Worker<'_, T> {
             let mut result = entry_result(path.clone(), operand.kind);
             let outcome = match self.unstarted() {
                 Some(failure) => Err(failure),
+                None if self
+                    .plan
+                    .sftp
+                    .as_ref()
+                    .is_some_and(|route| route.route == SftpRoute::Standalone) =>
+                {
+                    self.mutate_operand(operand, &path, &mut result).await
+                }
                 None => self.transfer_root(operand, &path, &mut result).await,
             };
             finish_result(&mut result, outcome);

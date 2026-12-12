@@ -1,4 +1,7 @@
-use super::Controller;
+use super::{
+    Controller,
+    operation_mutation::{REMOTE_DIRECTORY_RENAME_DISABLED, remote_directory_rename},
+};
 use crate::{
     app::Request,
     operations::{
@@ -342,13 +345,16 @@ fn conflict_key(controller: &mut Controller, key: KeyCode, geometry: &Geometry) 
         controller.app.operations.scroll = 0;
         return;
     }
-    let Some(conflict) = controller.app.operations.conflicts.front_mut() else {
+    let state = &mut controller.app.operations;
+    let Some(front) = state.conflicts.front() else {
         return;
     };
-    let Some(decision) = choose(conflict, key, geometry) else {
+    let rename_directory = remote_directory_rename(state, front);
+    let conflict = state.conflicts.front_mut().expect("pending conflict");
+    let Some(decision) = choose(conflict, key, geometry, rename_directory) else {
         return;
     };
-    if let Some(reason) = disabled(&conflict.event, &decision) {
+    if let Some(reason) = disabled(&conflict.event, &decision, rename_directory) {
         controller.app.status = reason.into();
         return;
     }
@@ -367,14 +373,19 @@ fn conflict_key(controller: &mut Controller, key: KeyCode, geometry: &Geometry) 
     controller.app.operations.scroll = 0;
 }
 
-fn choose(conflict: &mut PendingConflict, key: KeyCode, geometry: &Geometry) -> Option<Decision> {
+fn choose(
+    conflict: &mut PendingConflict,
+    key: KeyCode,
+    geometry: &Geometry,
+    rename_directory: bool,
+) -> Option<Decision> {
     Some(match key {
         KeyCode::Up | KeyCode::Left => {
-            advance(conflict, -1, geometry);
+            advance(conflict, -1, geometry, rename_directory);
             return None;
         }
         KeyCode::Down | KeyCode::Right => {
-            advance(conflict, 1, geometry);
+            advance(conflict, 1, geometry, rename_directory);
             return None;
         }
         KeyCode::Char('a' | 'A') => {
@@ -391,7 +402,12 @@ fn choose(conflict: &mut PendingConflict, key: KeyCode, geometry: &Geometry) -> 
     })
 }
 
-fn advance(conflict: &mut PendingConflict, direction: isize, geometry: &Geometry) {
+fn advance(
+    conflict: &mut PendingConflict,
+    direction: isize,
+    geometry: &Geometry,
+    rename_directory: bool,
+) {
     let mut choice = conflict.choice.min(4);
     loop {
         let next = (choice as isize + direction).clamp(0, 4) as usize;
@@ -399,7 +415,7 @@ fn advance(conflict: &mut PendingConflict, direction: isize, geometry: &Geometry
             return;
         }
         choice = next;
-        if disabled(&conflict.event, &selected(choice)).is_none()
+        if disabled(&conflict.event, &selected(choice), rename_directory).is_none()
             && visible_decision(geometry, &selected(choice))
         {
             conflict.choice = choice;
@@ -416,7 +432,10 @@ fn visible_decision(geometry: &Geometry, decision: &Decision) -> bool {
     }
 }
 
-fn disabled(event: &JobEvent, decision: &Decision) -> Option<&'static str> {
+fn disabled(event: &JobEvent, decision: &Decision, rename_directory: bool) -> Option<&'static str> {
+    if rename_directory && matches!(decision, Decision::Replace | Decision::Newer) {
+        return Some(REMOTE_DIRECTORY_RENAME_DISABLED);
+    }
     if let JobEvent::Conflict {
         source,
         destination,
@@ -451,6 +470,7 @@ fn selected(choice: usize) -> Decision {
 
 #[cfg(test)]
 mod tests {
+    mod rename_conflict;
     use super::*;
     use crate::{app::App, fs, input::Bindings};
 

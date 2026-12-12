@@ -44,7 +44,10 @@ impl<T: TransferTransport> Worker<'_, T> {
         let Some(previous) = self.inspect(target).await? else {
             return Ok(Some((target.clone(), None)));
         };
-        if source.entry.may_recurse() && previous.entry.may_recurse() {
+        if self.plan.operation != Operation::Rename
+            && source.entry.may_recurse()
+            && previous.entry.may_recurse()
+        {
             return Ok(Some((target.clone(), Some(previous))));
         }
         self.choose_destination(source, target, previous).await

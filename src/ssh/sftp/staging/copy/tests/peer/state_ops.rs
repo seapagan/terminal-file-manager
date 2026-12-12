@@ -2,6 +2,19 @@ use super::*;
 use russh_sftp::extensions::{FsyncExtension, LimitsExtension};
 
 impl State {
+    pub(super) fn record_stat(&mut self, path: &SftpString) -> bool {
+        self.stats.push(path.clone());
+        self.stat_fault.is_some_and(|(name, count)| {
+            path.as_bytes() == name
+                && self
+                    .stats
+                    .iter()
+                    .filter(|seen| seen.as_bytes() == name)
+                    .count()
+                    == count
+        })
+    }
+
     pub(super) fn cancel_at(&mut self, boundary: Boundary) {
         if self
             .cancel_after

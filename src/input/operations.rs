@@ -65,6 +65,9 @@ fn open(
     {
         return super::operation_transfer::open(controller, action, operation, dual);
     }
+    if controller.app.panes[controller.app.active].is_remote() {
+        return super::operation_mutation::open(controller, operation);
+    }
     open_native(controller, action, operation, geometry)
 }
 
@@ -225,37 +228,55 @@ fn immediate(action: Action, plan: &Plan, geometry: &Geometry) -> bool {
     plan.operands.len() == 1 || matches!(action, Action::CopyQuick | Action::MoveQuick)
 }
 
-fn validate_single(plan: &Plan) -> std::io::Result<()> {
+pub(super) fn validate_single(plan: &Plan) -> std::io::Result<()> {
     if plan.operation == Operation::Rename && plan.operands.len() != 1 {
         return Err(std::io::Error::other("Select one entry to rename"));
     }
     if matches!(
         plan.operation,
         Operation::Permissions(_) | Operation::ReadOnly(_)
-    ) && plan.operands.iter().any(|entry| {
-        !matches!(
-            entry.kind,
-            crate::fs::EntryKind::File | crate::fs::EntryKind::Directory
-        )
-    }) {
-        return Err(std::io::Error::other(
-            "Cannot change attributes of links or special entries; linked targets stay unchanged",
-        ));
+    ) {
+        validate_attribute_scope(plan)?;
     }
     Ok(())
+}
+
+fn validate_attribute_scope(plan: &Plan) -> std::io::Result<()> {
+    use crate::fs::EntryKind::{Directory, File, Link};
+
+    let sftp = plan.sftp_mutation_root().is_some();
+    if plan.operands.iter().all(|entry| match entry.kind {
+        File | Directory => true,
+        Link => sftp,
+        _ => false,
+    }) {
+        return Ok(());
+    }
+    Err(std::io::Error::other(if sftp {
+        "Cannot change SSH permissions on unsupported special entries"
+    } else {
+        "Cannot change attributes of links or special entries; linked targets stay unchanged"
+    }))
 }
 
 fn initial_text(plan: &Plan, target: &std::path::Path) -> String {
     match plan.operation {
         Operation::Mkdir | Operation::CreateFile => String::new(),
-        Operation::Rename => plan.operands[0]
-            .name
-            .to_str()
-            .map_or_else(|| format!("{:?}", plan.operands[0].name), str::to_owned),
+        Operation::Rename => rename_text(&plan.operands[0]),
         Operation::Permissions(_) => format!("{:04o}", plan.operands[0].mode.unwrap_or(0) & 0o7777),
         Operation::ReadOnly(_) => "true".into(),
         _ => target.to_str().unwrap_or("").into(),
     }
+}
+
+fn rename_text(entry: &crate::fs::Entry) -> String {
+    if let Some(raw) = entry.remote_name() {
+        return std::str::from_utf8(raw).unwrap_or_default().to_owned();
+    }
+    entry
+        .name
+        .to_str()
+        .map_or_else(|| format!("{:?}", entry.name), str::to_owned)
 }
 
 pub(super) fn handle(controller: &mut Controller, event: &Event, geometry: &Geometry) -> bool {

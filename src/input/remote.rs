@@ -19,9 +19,7 @@ fn ssh_only(app: &App, action: Action) -> Option<&'static str> {
             .ssh_link()
             .and_then(crate::app::Link::unavailable),
         Count => Some("Recursive totals are unavailable over SSH"),
-        Mkdir | CreateFile | Trash | Delete | Rename | Attributes => {
-            Some("This file operation is unavailable over SSH")
-        }
+        Trash => Some("Trash is unavailable over SSH"),
         _ => None,
     }
 }

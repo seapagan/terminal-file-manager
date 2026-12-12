@@ -214,6 +214,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                 self.session_for(path).remove(
                     path.as_bytes(),
                     source.attributes.as_ref().expect("remote source"),
+                    source.link_target.as_ref(),
                     directory,
                     cancelled,
                 )

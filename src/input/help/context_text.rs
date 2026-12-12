@@ -146,23 +146,23 @@ const TRANSFER: &[&str] = &[
     "`F2` toggles SHA-256 verification. Same-endpoint SSH transfers show their route before approval. `F4` switches between server-side transfer and client streaming. Server-side rename has no independent checksum. Relay between two SSH endpoints requires approval even with Shift. Data passes through the client. SHA-256 rereads both files through the client. If an entry already exists, choose how to handle it in the conflict prompt.",
 ];
 const CREATE: &[&str] = &[
-    "Create an empty file or directory in the shown parent. Type one name. `Ctrl+a` clears the field and `Backspace` edits. Existing entries are never overwritten.",
+    "Create an empty file or directory in the shown parent. The parent label shows the local directory or SSH location. Type one name. `Ctrl+a` clears the field and `Backspace` edits. Existing entries are never overwritten.",
     "Press `Enter` to create once the name is valid and the required details fit on screen. `Esc` cancels. Click the field or a control to focus it.",
 ];
 const RENAME: &[&str] = &[
-    "Rename the selected entry in its current directory. Type the new name; `Ctrl+a` clears the field. `Enter` renames and `Esc` cancels.",
-    "Check the source and new name. tfm will not overwrite another entry. If the original name contains escaped filename bytes, type the replacement name.",
+    "Rename the selected entry in its current local or SSH directory. Type the new name; `Ctrl+a` clears the field. `Enter` renames and `Esc` cancels.",
+    "Check the source and new name. Local rename refuses an occupied name. SSH rename may prompt you about an occupied name. If the original name contains escaped filename bytes, type the replacement name.",
 ];
 const TRASH: &[&str] = &[
     "Review the selected entries and folder totals. You cannot confirm while tfm is counting, after an error, or when required details do not fit on screen.",
     "Only uppercase `T` confirms the move to Trash. Lowercase `t` does not confirm. `Enter` and `Esc` cancel. Close Help before confirming.",
 ];
 const DELETE: &[&str] = &[
-    "Permanent deletion cannot be undone. Check the selected entries and folder totals. Counting must finish without errors, and the required details and selected entries must be visible before you can confirm.",
+    "Permanent deletion cannot be undone. Check the selected entries and folder totals on the local or SSH filesystem. Counting must finish without errors, and the required details and selected entries must be visible before you can confirm.",
     "Only uppercase `D` confirms permanent deletion. Lowercase `d` does not confirm. `Enter` and `Esc` cancel. Close Help before confirming.",
 ];
 const ATTRIBUTES: &[&str] = &[
-    "Change supported permissions or the read-only setting for the shown selection. tfm refuses links and unsupported entries. `Ctrl+a` clears the field; `Enter` applies the change and `Esc` cancels.",
+    "Change supported permissions or the local read-only setting for the shown selection. SSH permissions use octal mode bits. TFM refuses local links and special entries. To change an SSH link itself, the server must support no-follow permissions. `Ctrl+a` clears the field; `Enter` applies the change and `Esc` cancels.",
 ];
 const CONFLICT: &[&str] = &[
     "Compare ‘Incoming’ (source) with ‘Existing’ (destination). Use `Up` / `Down` to choose an available action, then `Enter` to apply it.",

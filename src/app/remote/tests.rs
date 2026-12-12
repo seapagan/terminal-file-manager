@@ -508,6 +508,8 @@ fn ssh_pane_border_setting_validates_and_round_trips() {
     );
 }
 
+mod mutations;
+
 mod layout;
 mod parity;
 mod recovery;

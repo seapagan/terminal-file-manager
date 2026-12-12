@@ -41,18 +41,81 @@ async fn session_adapter_preserves_raw_listing_and_link_operands() {
     crate::ssh::test_sftp::finish(session, peer).await;
 }
 
+#[tokio::test]
+async fn session_adapter_publishes_an_exclusively_staged_empty_file() {
+    use crate::{
+        operations::backend::SftpPlan,
+        ssh::test_sftp::{self, copy_peer},
+    };
+
+    let (wire, observed) = copy_peer::adapter_peer(copy_peer::State::default());
+    let (session, peer) = test_sftp::connect(wire).await;
+    let root = remote_path(&session, b"/parent");
+    let target = OperationPath::Sftp(remote_path(&session, copy_peer::EMPTY_FILE));
+    let mut plan = Plan::mkdir("unused".into());
+    plan.operation = Operation::CreateFile;
+    plan.destination = None;
+    plan.incoming_name = Some("empty-file".into());
+    plan.sftp = Some(SftpPlan {
+        source: Some(root.clone()),
+        destination: Some(root),
+        route: SftpRoute::Standalone,
+        options: Options::default(),
+    });
+
+    let record = execute_with_transport(
+        &plan,
+        Options::default(),
+        &AtomicBool::new(false),
+        &session,
+        |_| Decision::Replace,
+    )
+    .await;
+
+    assert_eq!(record.entries.len(), 1);
+    let entry = &record.entries[0];
+    assert_eq!(entry.outcome, Outcome::Completed, "{record:?}");
+    assert_eq!(entry.destination.as_ref(), Some(&target));
+    assert_eq!(entry.bytes, 0);
+    let published = TransferTransport::stat(&session, copy_peer::EMPTY_FILE)
+        .await
+        .unwrap();
+    assert_eq!(published.file_type(), FileType::File);
+    assert_eq!(published.size, Some(0));
+    {
+        let observed = observed.lock().unwrap();
+        assert!(observed.published);
+        assert_eq!(observed.writes, 0);
+        assert!(observed.bytes.is_empty());
+    }
+    test_sftp::finish(session, peer).await;
+}
+
 async fn mutate_entries(session: &Session, link: &FileAttributes) {
     TransferTransport::mkdir(session, EMPTY, None)
         .await
         .unwrap();
     let directory = TransferTransport::stat(session, EMPTY).await.unwrap();
     assert_eq!(directory.file_type(), FileType::Dir);
-    TransferTransport::remove(session, EMPTY, &directory, true, None)
+    let path = remote_path(session, EMPTY);
+    TransferTransport::chmod(session, &path, &directory, None, 0o700, None)
         .await
         .unwrap();
-    TransferTransport::remove(session, MOVED, link, false, None)
+    let directory = TransferTransport::stat(session, EMPTY).await.unwrap();
+    assert_eq!(directory.permissions, Some(0o40700));
+    TransferTransport::remove(session, EMPTY, &directory, None, true, None)
         .await
         .unwrap();
+    TransferTransport::remove(
+        session,
+        MOVED,
+        link,
+        Some(&SftpString::from(TARGET)),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
     for path in [EMPTY, MOVED] {
         let error = TransferTransport::stat(session, path).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
@@ -212,7 +275,7 @@ async fn session_adapter_uploads_a_native_dangling_link() {
 pub(in crate::operations::execute::sftp) struct DirectoryPeer {
     read: bool,
     links: Arc<Mutex<Vec<SftpString>>>,
-    directory: Arc<AtomicBool>,
+    directory: Arc<Mutex<Option<u32>>>,
 }
 
 impl Handler for DirectoryPeer {
@@ -284,8 +347,17 @@ impl Handler for DirectoryPeer {
     ) -> std::result::Result<Attrs, Self::Error> {
         let attrs = match path.as_bytes() {
             b"/" | ROOT => directory_attrs(),
-            EMPTY if self.directory.load(Ordering::Relaxed) => directory_attrs(),
-            EMPTY => return Err(StatusCode::NoSuchFile.into()),
+            EMPTY => {
+                let mode = self
+                    .directory
+                    .lock()
+                    .unwrap()
+                    .ok_or(StatusCode::NoSuchFile)?;
+                FileAttributes {
+                    permissions: Some(mode),
+                    ..directory_attrs()
+                }
+            }
             _ => {
                 self.require_link(&path)?;
                 link_attrs()
@@ -347,7 +419,20 @@ impl Handler for DirectoryPeer {
         _: FileAttributes,
     ) -> std::result::Result<Status, Self::Error> {
         assert_eq!(path.as_bytes(), EMPTY);
-        assert!(!self.directory.swap(true, Ordering::Relaxed));
+        let mode = directory_attrs().permissions.unwrap();
+        assert!(self.directory.lock().unwrap().replace(mode).is_none());
+        Ok(ok(id))
+    }
+
+    async fn setstat(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        attrs: FileAttributes,
+    ) -> std::result::Result<Status, Self::Error> {
+        assert_eq!(path.as_bytes(), EMPTY);
+        assert_eq!(attrs.permissions, Some(0o700));
+        assert!(self.directory.lock().unwrap().replace(0o40700).is_some());
         Ok(ok(id))
     }
 
@@ -357,7 +442,7 @@ impl Handler for DirectoryPeer {
         path: SftpString,
     ) -> std::result::Result<Status, Self::Error> {
         assert_eq!(path.as_bytes(), EMPTY);
-        assert!(self.directory.swap(false, Ordering::Relaxed));
+        assert!(self.directory.lock().unwrap().take().is_some());
         Ok(ok(id))
     }
 }

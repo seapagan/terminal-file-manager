@@ -127,6 +127,12 @@ relay. Review both endpoints before starting. The file data passes through
 your client. SHA-256 verification reads both remote files back through the
 client.
 
+In an SSH pane, you can create an empty file or directory, rename an entry
+and change permissions where the server supports it. Changing permissions on
+a symbolic link requires server support for changing the link itself. Remote
+deletion is permanent and asks for separate confirmation after the preview,
+including when you use a shortcut.
+
 Review the Trash or permanent-deletion preview before confirming. **Enter
 cancels permanent deletion.** If Windows asks whether to delete an item it
 cannot recycle, choose **No** to keep it. Open **Jobs** with F9 for progress,

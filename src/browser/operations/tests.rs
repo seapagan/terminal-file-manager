@@ -10,7 +10,7 @@ use crossterm::event::{Event as InputEvent, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use std::{fs, path::Path, time::Instant};
 
-fn fixture() -> (tempfile::TempDir, Controller, Queue, Plan) {
+pub(super) fn fixture() -> (tempfile::TempDir, Controller, Queue, Plan) {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir(root.path().join("target")).unwrap();
     fs::write(root.path().join("source"), "approved bytes").unwrap();
@@ -26,7 +26,7 @@ fn fixture() -> (tempfile::TempDir, Controller, Queue, Plan) {
     (root, controller, Queue::new().unwrap(), plan)
 }
 
-fn acknowledge(controller: &mut Controller, queue: &mut Queue, decision: Decision) -> u64 {
+pub(super) fn acknowledge(input: &mut Controller, queue: &mut Queue, decision: Decision) -> u64 {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -39,14 +39,14 @@ fn acknowledge(controller: &mut Controller, queue: &mut Queue, decision: Decisio
             Update::Finished { id, .. } | Update::Preview { id, .. } => Some(*id),
             _ => None,
         };
-        controller.complete_operation(update);
+        input.complete_operation(update);
         if let Some(id) = finished {
             return id;
         }
     }
 }
 
-fn key(controller: &mut Controller, code: KeyCode) {
+pub(super) fn key(controller: &mut Controller, code: KeyCode) {
     let geometry = crate::ui::geometry(&controller.app, Rect::new(0, 0, 120, 30));
     controller.handle(
         InputEvent::Key(KeyEvent::new(code, KeyModifiers::NONE)),

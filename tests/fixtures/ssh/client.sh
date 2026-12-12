@@ -92,6 +92,9 @@ run_contract() {
             run_counted_contract 1 45s --ignored --exact interoperability::transfers::openssh_uploads_symlinks
             ;;
     esac
+    if [[ "$1" == sftpgo-2.8 ]]; then
+        run_counted_contract 1 45s --ignored --exact interoperability::mutations::sftpgo_restores_unreadable_file_permissions
+    fi
     if [[ "$1" == debian ]]; then
         run_counted_contract 1 45s --ignored --exact interoperability::transfers::same_host_native_routes
         wait_for_ssh 2023
@@ -102,6 +105,8 @@ run_contract() {
         run_counted_contract 1 45s --ignored --exact openssh_proxyjump
         TFM_SSH_INTEROP_PORT=2025 \
             run_counted_contract 1 45s --ignored --exact interoperability::primitives::extension_free_staging
+        TFM_SSH_INTEROP_PORT=2025 TFM_SSH_INTEROP_MUTATION_OBSERVER_PORT=2022 \
+            run_counted_contract 1 65s --ignored --exact interoperability::mutations::standalone_mutations
         TFM_SSH_INTEROP_PORT=2025 \
             run_counted_contract 1 45s --ignored --exact interoperability::transfers::openssh_uploads_symlinks
         TFM_SSH_INTEROP_PORT=2025 \

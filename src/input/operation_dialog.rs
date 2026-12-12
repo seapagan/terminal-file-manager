@@ -144,7 +144,7 @@ fn submit(
     geometry: &crate::ui::Geometry,
 ) -> bool {
     if dialog.plan.operation.creates_entry()
-        && let Some(message) = dialog.name_error()
+        && let Some(message) = super::operation_name_error(dialog)
     {
         dialog.error = Some(message.into());
         controller.app.status = message.into();
@@ -201,6 +201,9 @@ fn submit_transfer(controller: &mut Controller, dialog: &mut OperationDialog) ->
 }
 
 fn prepare(controller: &mut Controller, dialog: &mut OperationDialog) -> io::Result<bool> {
+    if dialog.plan.sftp_mutation_root().is_some() {
+        return super::operation_mutation::prepare(controller, dialog);
+    }
     if dialog.track_scope && !dialog.plan.operation.creates_entry() {
         let fresh = Plan::capture(
             &controller.app.panes[dialog.pane],
@@ -249,7 +252,7 @@ pub(super) fn same_scope(a: &Plan, b: &Plan) -> bool {
         })
 }
 
-fn apply_fields(dialog: &mut OperationDialog) -> io::Result<()> {
+pub(super) fn apply_fields(dialog: &mut OperationDialog) -> io::Result<()> {
     match dialog.plan.operation {
         Operation::Copy | Operation::Move => {
             dialog.plan.set_destination(target(dialog)?);

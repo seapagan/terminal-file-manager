@@ -324,6 +324,15 @@ async fn copy_broken_link(browser: &mut Browser, outbox: &Path, observer: &Sessi
 }
 
 fn transfer_browser(fixture: &Fixture, home: &Path, outbox: &Path) -> Browser {
+    let (command, restoration) = transfer_command(fixture, home, outbox);
+    Browser::new(command, restoration)
+}
+
+pub(super) fn transfer_command(
+    fixture: &Fixture,
+    home: &Path,
+    outbox: &Path,
+) -> (portable_pty::CommandBuilder, &'static [u8]) {
     write_hashed_host(
         &home.join(".ssh/known_hosts"),
         &format!("[{}]:{}", fixture.host, fixture.port),
@@ -331,8 +340,7 @@ fn transfer_browser(fixture: &Fixture, home: &Path, outbox: &Path) -> Browser {
     );
     let mut command = browsing_command(home);
     command.get_argv_mut()[1] = outbox.into();
-    let (command, restoration) = interop_terminal(command);
-    Browser::new(command, restoration)
+    interop_terminal(command)
 }
 
 fn upload(browser: &mut Browser, fixture: &Fixture) {
@@ -401,7 +409,7 @@ async fn verify_partial_destination(observer: &Session) {
     .await;
 }
 
-async fn assert_remote_bytes(observer: &Session, path: &[u8], expected: &[u8]) {
+pub(super) async fn assert_remote_bytes(observer: &Session, path: &[u8], expected: &[u8]) {
     let actual = observer
         .read_sftp_range(path, 0, 4096, None)
         .await
@@ -413,7 +421,7 @@ async fn assert_remote_absent(observer: &Session) {
     assert_absent(observer, REMOTE).await;
 }
 
-async fn assert_absent(observer: &Session, path: &[u8]) {
+pub(super) async fn assert_absent(observer: &Session, path: &[u8]) {
     let result = observer.lstat_sftp(path).await;
     assert!(
         matches!(&result, Err(error) if error.kind() == io::ErrorKind::NotFound),

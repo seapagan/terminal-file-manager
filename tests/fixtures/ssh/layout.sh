@@ -36,3 +36,13 @@ fi
 ln -s child "$suite/linked-dir"
 ln -s plain-file "$suite/linked-file"
 ln -s missing "$suite/broken-link"
+
+if [ "${4:-}" = debian ]; then
+    mutations=$suite/staging/mutations
+    mkdir -m 750 "$mutations" "$mutations/attributes-dir" "$mutations/delete-tree"
+    printf 'mode target\000\377\r\n' > "$mutations/attributes-file"
+    printf 'outside sentinel\000\376\r\n' > "$mutations/sentinel"
+    printf 'delete payload\000\375\r\n' > "$mutations/delete-tree/payload"
+    chmod 640 "$mutations/attributes-file" "$mutations/sentinel"
+    ln -s ../sentinel "$mutations/delete-tree/link"
+fi

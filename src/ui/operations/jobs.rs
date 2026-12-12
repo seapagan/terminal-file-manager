@@ -190,6 +190,7 @@ fn route(app: &App, job: &Job) -> Vec<Row> {
     if let Some(id) = job.retry_of {
         rows.push(Row::plain(format!("Retry of job {id}")));
     }
+    rows.extend(standalone_creation(&job.plan).into_iter().flatten());
     rows.extend(content::sources(&job.plan.operands));
     for operand in &job.plan.operands {
         if route.is_some() {
@@ -217,11 +218,27 @@ fn route(app: &App, job: &Job) -> Vec<Row> {
     rows
 }
 
+pub(super) fn standalone_creation(plan: &crate::operations::Plan) -> Option<[Row; 2]> {
+    if !plan.operation.creates_entry() {
+        return None;
+    }
+    let root = crate::operations::OperationPath::Sftp(plan.sftp_mutation_root()?.clone());
+    let name = plan.incoming_name.as_deref()?;
+    Some([
+        Row::key_value("SSH parent", root.to_string()),
+        Row::key_value(
+            "Incoming name",
+            content::remote_name(name.as_encoded_bytes()),
+        ),
+    ])
+}
+
 pub(super) fn route_name(route: crate::operations::SftpRoute) -> &'static str {
     use crate::operations::SftpRoute;
     match route {
         SftpRoute::Upload => "local → SSH",
         SftpRoute::Download => "SSH → local",
+        SftpRoute::Standalone => "SSH (remote mutation)",
         SftpRoute::SameEndpoint => "SSH → SSH (server-side)",
         SftpRoute::SameEndpointStream => "SSH → SSH (client streaming)",
         SftpRoute::Relay => "SSH → SSH (client relay)",

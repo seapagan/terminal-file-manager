@@ -55,3 +55,85 @@ fn private_sibling_claim_is_conflict_checked_and_retained_on_quarantine() {
     coordinator.release(1);
     assert!(coordinator.acquire(2, &contender).unwrap());
 }
+
+#[test]
+fn active_claims_cannot_be_acquired_or_resumed_twice() {
+    let root = tempfile::tempdir().unwrap();
+    let first = upload(root.path(), "first");
+    let second = upload(root.path(), "second");
+    let mut coordinator = Coordinator::default();
+
+    assert!(coordinator.acquire(1, &first).unwrap());
+    let duplicate = coordinator.acquire(1, &second).unwrap_err();
+    assert_eq!(duplicate.to_string(), "Job already holds claims");
+    let resumed_active = coordinator.resume(1).unwrap_err();
+    assert_eq!(resumed_active.to_string(), "Job is still active");
+    coordinator.quarantine(1);
+    assert!(coordinator.acquire(2, &second).unwrap());
+    assert!(!coordinator.acquire(3, &first).unwrap());
+    assert!(coordinator.resume(1).unwrap());
+    assert_eq!(coordinator.active(), 2);
+}
+
+fn download(destination: &Path) -> Plan {
+    let mut plan = Plan::mkdir(destination.to_owned());
+    sftp_target(&mut plan, "person@host", 4, b"/source");
+    let route = plan.sftp.as_mut().unwrap();
+    route.source = route.destination.take();
+    route.route = super::super::super::SftpRoute::Download;
+    plan.destination = Some(destination.to_owned());
+    plan.operation = Operation::Copy;
+    plan.operands.push(crate::fs::Entry::from_sftp_metadata(
+        b"/source/item".as_slice().into(),
+        b"item".as_slice().into(),
+        russh_sftp::protocol::FileAttributes {
+            permissions: Some(0o100600),
+            ..Default::default()
+        },
+        0,
+    ));
+    plan
+}
+
+#[test]
+fn download_claims_only_remote_operands_with_representable_native_targets() {
+    let root = tempfile::tempdir().unwrap();
+    let mut download = download(root.path());
+    let mut chmod = download.clone();
+    chmod.operation = Operation::Permissions(0o600);
+    chmod.destination = None;
+    chmod.sftp.as_mut().unwrap().route = super::super::super::SftpRoute::Standalone;
+    let claims = footprint(&download).unwrap();
+    assert_eq!(claims.len(), 3);
+    let target = std::fs::canonicalize(root.path()).unwrap().join("item");
+    assert!(
+        claims.iter().any(
+            |claim| matches!(claim, Claim::Native(claim) if claim.write && claim.path == target)
+        )
+    );
+    let mut coordinator = Coordinator::default();
+
+    assert!(coordinator.acquire(1, &download).unwrap());
+    assert!(!coordinator.acquire(2, &chmod).unwrap());
+    coordinator.release(1);
+    download.incoming_name = Some("bad\0name".into());
+    assert!(download.operation_target(&download.operands[0]).is_err());
+    assert!(coordinator.acquire(1, &download).unwrap());
+    assert!(coordinator.acquire(2, &chmod).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_download_target_claim_leaves_no_remote_read_claim() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("destination");
+    std::fs::write(&dest, b"replaced directory").unwrap();
+    let plan = download(&dest);
+    let mut coordinator = Coordinator::default();
+    let failure = coordinator.acquire(1, &plan).unwrap_err();
+    assert_eq!(failure.kind(), io::ErrorKind::NotADirectory);
+    assert_eq!(coordinator.active(), 0);
+    std::fs::remove_file(&dest).unwrap();
+    std::fs::create_dir(&dest).unwrap();
+    assert!(coordinator.acquire(1, &plan).unwrap());
+}

@@ -178,6 +178,27 @@ impl Queue {
         self.submit_kind(plan, Options::default(), true, Vec::new(), None)
     }
 
+    /// Count an approved remote deletion scope while retaining its SSH lease.
+    ///
+    /// # Errors
+    /// Rejects a non-deletion plan or unavailable queue.
+    pub fn preview_sftp(&mut self, approval: super::SftpApproval) -> io::Result<u64> {
+        if approval.plan.operation != super::Operation::Delete
+            || approval.plan.sftp_mutation_root().is_none()
+        {
+            return Err(super::plan::invalid(
+                "SFTP preview requires an approved remote deletion",
+            ));
+        }
+        self.submit_kind(
+            approval.plan,
+            Options::default(),
+            true,
+            approval.leases,
+            Some(approval.runtime),
+        )
+    }
+
     fn submit_kind(
         &mut self,
         plan: Plan,
@@ -428,28 +449,6 @@ fn start(
             }
             let _ = updates.send(Update::Finished { id, record });
         }
-    }
-}
-
-fn prepare(mut job: Submission) -> Update {
-    if let Err(error) = job.plan.refresh_retry() {
-        return Update::Finished {
-            id: job.id,
-            record: unsuccessful(&job.plan, Outcome::Changed, &error.to_string()),
-        };
-    }
-    match super::Preview::capture(&job.plan, &job.cancel) {
-        Ok(preview) => {
-            job.plan.preview = Some(preview);
-            Update::Preview {
-                id: job.id,
-                plan: Box::new(job.plan),
-            }
-        }
-        Err(error) => Update::Finished {
-            id: job.id,
-            record: unsuccessful(&job.plan, error.outcome, &error.detail),
-        },
     }
 }
 

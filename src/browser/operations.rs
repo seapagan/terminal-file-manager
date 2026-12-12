@@ -1,10 +1,12 @@
 use crate::{
     input::Controller,
-    operations::{Dialog, Intent, Queue},
+    operations::{Dialog, Intent, Options, Plan, Queue},
     workers::Pool,
 };
 use std::time::Duration;
 
+#[cfg(test)]
+mod sftp_mutation_tests;
 #[cfg(test)]
 mod tests;
 
@@ -39,28 +41,79 @@ pub(super) fn submit_with_pool(controller: &mut Controller, queue: &mut Queue, p
 fn submit_intents(controller: &mut Controller, queue: &mut Queue, pool: Option<&Pool>) {
     for intent in std::mem::take(&mut controller.app.operations.outbox) {
         let result = match intent {
-            Intent::Submit(plan, options) => queue
-                .submit(plan.clone(), options)
-                .map(|id| controller.register_operation(id, plan, options, None)),
-            Intent::Preview(plan) => queue.preview(plan).map(|id| {
-                if let Some(Dialog::Operation(dialog)) = controller.app.operations.dialog_mut() {
-                    dialog.preview_id = Some(id);
-                }
-            }),
+            Intent::Submit(plan, options) => {
+                submit_plan(controller, queue, pool, plan, options, None)
+            }
+            Intent::Preview(plan) => start_preview(controller, queue, pool, plan),
             Intent::Cancel(id) => {
                 queue.cancel(id);
                 Ok(())
             }
             Intent::Retry(id) => retry(controller, queue, pool, id),
             Intent::Reconcile(id) => reconcile(controller, queue, id, pool),
-            Intent::SubmitRetry(plan, options, parent) => queue
-                .submit(plan.clone(), options)
-                .map(|id| controller.register_operation(id, plan, options, Some(parent))),
+            Intent::SubmitRetry(plan, options, parent) => {
+                submit_plan(controller, queue, pool, plan, options, Some(parent))
+            }
         };
         if let Err(error) = result {
             controller.app.reject_operation(error.to_string());
         }
     }
+}
+
+fn submit_plan(
+    controller: &mut Controller,
+    queue: &mut Queue,
+    pool: Option<&Pool>,
+    plan: Plan,
+    options: Options,
+    retry_of: Option<u64>,
+) -> std::io::Result<()> {
+    if plan.sftp_mutation_root().is_some() {
+        if plan.operation == crate::operations::Operation::Delete && plan.preview.is_none() {
+            return Err(std::io::Error::other(
+                "Review and confirm an SSH deletion preview first",
+            ));
+        }
+        let approval = plan.approve_sftp_mutation(require_pool(pool)?)?;
+        return register_sftp(controller, queue, approval, retry_of);
+    }
+    queue
+        .submit(plan.clone(), options)
+        .map(|id| controller.register_operation(id, plan, options, retry_of))
+}
+
+fn enqueue_preview(queue: &mut Queue, pool: Option<&Pool>, plan: Plan) -> std::io::Result<u64> {
+    if plan.sftp_mutation_root().is_some() {
+        queue.preview_sftp(plan.approve_sftp_mutation(require_pool(pool)?)?)
+    } else {
+        queue.preview(plan)
+    }
+}
+
+fn start_preview(
+    controller: &mut Controller,
+    queue: &mut Queue,
+    pool: Option<&Pool>,
+    plan: Plan,
+) -> std::io::Result<()> {
+    let result = enqueue_preview(queue, pool, plan);
+    if let Some(Dialog::Operation(dialog)) = controller.app.operations.dialog_mut() {
+        match &result {
+            Ok(id) => dialog.preview_id = Some(*id),
+            Err(error) if dialog.plan.sftp_mutation_root().is_some() => {
+                dialog.preview_id = None;
+                dialog.ready = false;
+                dialog.error = Some(error.to_string());
+            }
+            Err(_) => {}
+        }
+    }
+    result.map(|_| ())
+}
+
+fn require_pool(pool: Option<&Pool>) -> std::io::Result<&Pool> {
+    pool.ok_or_else(|| std::io::Error::other("SSH worker pool unavailable"))
 }
 
 fn submit_transfer(
@@ -155,35 +208,31 @@ fn submit_retry(
 ) -> std::io::Result<()> {
     use crate::operations::Operation;
 
-    match (plan.approved_sftp_route(), plan.operation) {
-        (Some(_), _) => {
-            let pool = pool.ok_or_else(|| std::io::Error::other("SSH worker pool unavailable"))?;
-            register_sftp(controller, queue, plan.approve_sftp_retry(pool)?, Some(id))
-        }
-        (None, Operation::Delete | Operation::Trash) => {
-            preview_retry(controller, queue, id, plan, options)
-        }
-        (None, _) => {
-            let next = queue.submit(plan.clone(), options)?;
-            controller.register_operation(next, plan, options, Some(id));
-            Ok(())
-        }
+    if matches!(plan.operation, Operation::Delete | Operation::Trash) {
+        return preview_retry(controller, queue, pool, id, plan, options);
     }
+    if plan.approved_sftp_route().is_some() && plan.sftp_mutation_root().is_none() {
+        let approval = plan.approve_sftp_retry(require_pool(pool)?)?;
+        return register_sftp(controller, queue, approval, Some(id));
+    }
+    submit_plan(controller, queue, pool, plan, options, Some(id))
 }
 
 fn preview_retry(
     controller: &mut Controller,
     queue: &mut Queue,
+    pool: Option<&Pool>,
     id: u64,
-    plan: crate::operations::Plan,
-    options: crate::operations::Options,
+    plan: Plan,
+    options: Options,
 ) -> std::io::Result<()> {
-    let preview_id = queue.preview(plan.clone())?;
-    let base = plan.operands[0]
-        .local_path()
-        .parent()
-        .unwrap_or(plan.operands[0].local_path())
-        .to_owned();
+    let preview_id = enqueue_preview(queue, pool, plan.clone())?;
+    let base = plan
+        .operands
+        .first()
+        .and_then(crate::fs::Entry::native_path)
+        .map(|path| path.parent().unwrap_or(path).to_owned())
+        .unwrap_or_default();
     controller.app.operations.show_history = false;
     controller.app.operations.scroll = 0;
     controller.app.operations.dialog = Some(Dialog::Operation(Box::new(

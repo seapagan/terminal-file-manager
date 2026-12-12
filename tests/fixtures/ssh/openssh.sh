@@ -4,7 +4,7 @@ set -eu
 mkdir -p /run/sshd
 useradd --create-home --shell /bin/sh tfm
 printf 'tfm:%s\n' "$(cat /fixture/password)" | chpasswd
-sh /fixture/layout.sh /home/tfm
+sh /fixture/layout.sh /home/tfm raw container "${1:-}"
 if [ "${1:-}" = relay ]; then
     printf 'independent relay sentinel\n' > /home/tfm/suite/staging/transfers/relay-source
 fi

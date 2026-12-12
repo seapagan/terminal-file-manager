@@ -43,3 +43,5 @@ fn failed_coordinator_delivery_never_approves_a_destination() {
         Decision::Cancel
     ));
 }
+
+mod signals;

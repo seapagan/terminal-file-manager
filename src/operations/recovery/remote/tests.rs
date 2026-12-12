@@ -318,3 +318,57 @@ impl russh_sftp::server::Handler for RecoveryPeer {
         }
     }
 }
+
+#[test]
+fn exit_report_records_exact_deletion_uncertainty_and_omits_unrelated_jobs() {
+    use crate::operations::{JobState, Operation, Plan};
+
+    let root = tempfile::tempdir().unwrap();
+    let child = OperationPath::Sftp(remote(b"/selected/tree/link-\xff"));
+    let mut unknown = unresolved(PathBuf::new(), None, None);
+    unknown.source = child;
+    unknown.kind = EntryKind::Link;
+    unknown.bytes = 0;
+    unknown.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+        stage: None,
+        phase: SftpRecoveryPhase::PermanentDeletion,
+        last_acknowledged: None,
+        writer: SftpWriterState::Absent,
+        acknowledged_bytes: 0,
+    })));
+    let mut plan = Plan::mkdir(root.path().join("unused"));
+    plan.operation = Operation::Delete;
+    let job = |id, state, record| Job {
+        presentation: None,
+        retry_eligible: false,
+        id,
+        plan: plan.clone(),
+        options: Default::default(),
+        state,
+        record,
+        progress: None,
+        started: std::time::UNIX_EPOCH,
+        finished: None,
+        retry_of: None,
+    };
+    let history = [
+        job(1, JobState::Queued, None),
+        job(2, JobState::Completed, Some(Record::default())),
+        job(
+            3,
+            JobState::Unknown,
+            Some(Record {
+                entries: vec![unknown],
+            }),
+        ),
+    ];
+
+    let path = write_exit_report(&root.path().join("config.toml"), &history).unwrap();
+    let report = fs::read_to_string(path).unwrap();
+
+    assert!(report.contains("Job 3 (Delete)"));
+    assert!(report.contains("/selected/tree/link-%FF"));
+    assert!(report.contains("Phase: PermanentDeletion; last acknowledged: None"));
+    assert!(!report.contains("Job 1") && !report.contains("Job 2"));
+    assert!(!report.contains("  Stage:"));
+}

@@ -23,9 +23,23 @@ pub(super) trait TransferTransport: Sized {
         &self,
         path: &[u8],
         expected: &FileAttributes,
+        link_target: Option<&SftpString>,
         directory: bool,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation>;
+    async fn chmod(
+        &self,
+        path: &SftpPath,
+        expected: &FileAttributes,
+        link_target: Option<&SftpString>,
+        mode: u32,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> std::result::Result<(), SftpMutation>;
+    async fn create_empty(
+        worker: &mut Worker<'_, Self>,
+        destination: &SftpPath,
+        result: &mut EntryResult,
+    ) -> Result<()>;
     async fn rename(
         &self,
         source: &SftpPath,
@@ -94,11 +108,32 @@ impl TransferTransport for Session {
         &self,
         path: &[u8],
         expected: &FileAttributes,
+        link_target: Option<&SftpString>,
         directory: bool,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation> {
-        self.remove_sftp_operation(path, expected, directory, cancelled)
+        self.remove_sftp_operation(path, expected, link_target, directory, cancelled)
             .await
+    }
+
+    async fn chmod(
+        &self,
+        path: &SftpPath,
+        expected: &FileAttributes,
+        link_target: Option<&SftpString>,
+        mode: u32,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> std::result::Result<(), SftpMutation> {
+        self.chmod_sftp_operation(path.as_bytes(), expected, link_target, mode, cancelled)
+            .await
+    }
+
+    async fn create_empty(
+        worker: &mut Worker<'_, Self>,
+        destination: &SftpPath,
+        result: &mut EntryResult,
+    ) -> Result<()> {
+        payload::upload::create_empty(worker, destination, result).await
     }
 
     async fn rename(
@@ -151,5 +186,23 @@ impl TransferTransport for Session {
         result: &mut EntryResult,
     ) -> Result<Entry> {
         payload::download(worker, source, attrs, destination, previous, result).await
+    }
+}
+
+impl<T: TransferTransport> crate::operations::preview::SftpPreviewSource for T {
+    async fn lstat(&self, path: &[u8]) -> io::Result<FileAttributes> {
+        self.stat(path).await
+    }
+
+    async fn readlink(&self, path: &[u8]) -> io::Result<SftpString> {
+        self.read_link(path).await
+    }
+
+    async fn list(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<impl Iterator<Item = Entry> + use<T>> {
+        TransferTransport::list(self, path, cancelled).await
     }
 }

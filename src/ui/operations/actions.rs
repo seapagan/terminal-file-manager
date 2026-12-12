@@ -248,7 +248,12 @@ pub(super) fn enabled(app: &App, key: KeyCode) -> bool {
         (Operation::Trash | Operation::Delete, KeyCode::Char('T' | 'D')) => {
             dialog.ready && dialog.plan.preview.is_some() && dialog.error.is_none()
         }
-        (Operation::Mkdir | Operation::CreateFile, KeyCode::Enter) => dialog.name_valid(),
+        (Operation::Mkdir | Operation::CreateFile, KeyCode::Enter) => {
+            crate::input::operation_name_error(dialog).is_none()
+        }
+        (Operation::Rename, KeyCode::Enter) if dialog.plan.sftp_mutation_root().is_some() => {
+            crate::input::operation_name_error(dialog).is_none()
+        }
         _ => true,
     }
 }
@@ -263,9 +268,12 @@ fn conflict_enabled(app: &App, key: KeyCode) -> bool {
             newer_available,
         } = &conflict.event
     {
+        let rename_directory = crate::input::remote_directory_rename(&app.operations, conflict);
         return match key {
-            KeyCode::Char('r') => source.may_recurse() == destination.may_recurse(),
-            KeyCode::Char('n') => *newer_available,
+            KeyCode::Char('r') => {
+                !rename_directory && source.may_recurse() == destination.may_recurse()
+            }
+            KeyCode::Char('n') => !rename_directory && *newer_available,
             _ => true,
         };
     }

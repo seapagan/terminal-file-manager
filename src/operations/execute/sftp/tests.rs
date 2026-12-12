@@ -439,3 +439,31 @@ async fn move_revalidates_committed_symlink_bytes_before_removing_native_source(
 }
 
 mod relay;
+
+mod standalone;
+
+#[tokio::test]
+async fn uncertain_removal_inside_a_download_retains_siblings_and_the_parent() {
+    let local = tempfile::tempdir().unwrap();
+    let remote = remote_tree();
+    remote.put(b"/source/tree/nested/second", attributes(0o100644, 7));
+    remote.lose_remove_reply.set(true);
+    let plan = download(&remote, local.path(), &[b"tree"]);
+
+    let record = run(&plan, &remote, &AtomicBool::new(false), no_conflict).await;
+
+    assert_eq!(
+        outcomes(&record),
+        [Outcome::OutcomeUnknown, Outcome::Changed, Outcome::Changed]
+    );
+    assert_eq!(
+        *remote.removals.borrow(),
+        [b"/source/tree/nested/file".as_slice()]
+    );
+    assert!(remote.contains(b"/source/tree/nested/second"));
+    assert!(remote.contains(b"/source/tree/nested"));
+    let nested = local.path().join("tree/nested");
+    assert_eq!(fs::read(nested.join("file")).unwrap(), b"payload");
+    assert!(!nested.join("second").exists());
+    assert!(plan.retry(&record).is_err());
+}

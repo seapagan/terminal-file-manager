@@ -15,6 +15,8 @@ pub(super) mod terminal_driver;
 
 #[path = "interop_jumps.rs"]
 pub(super) mod jumps;
+#[path = "interop_mutations.rs"]
+mod mutations;
 #[path = "interop_primitives.rs"]
 mod primitives;
 #[path = "interop_transfers.rs"]

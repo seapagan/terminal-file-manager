@@ -15,6 +15,8 @@ pub(super) struct Remote {
     pub(super) collide_once: Cell<bool>,
     pub(super) lose_remove_reply: Cell<bool>,
     pub(super) lose_mkdir_reply: Cell<bool>,
+    pub(super) replace_created_dir: Cell<bool>,
+    pub(super) lose_chmod_evidence: Cell<Option<&'static str>>,
     pub(super) cancel_at_remove: Option<Arc<AtomicBool>>,
     pub(super) renames: RefCell<Vec<(Vec<u8>, Vec<u8>)>>,
     pub(super) rename_fault: Cell<Option<RenameFault>>,
@@ -98,7 +100,11 @@ impl TransferTransport for Remote {
         _: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation> {
         assert!(!self.contains(path));
-        self.directory(path);
+        if self.replace_created_dir.replace(false) {
+            self.put(path, attributes(0o100640, 31));
+        } else {
+            self.directory(path);
+        }
         if self.lose_mkdir_reply.replace(false) {
             return Err(SftpMutation::OutcomeUnknown {
                 operation: "SFTP MKDIR",
@@ -112,6 +118,7 @@ impl TransferTransport for Remote {
         &self,
         path: &[u8],
         _: &FileAttributes,
+        _: Option<&SftpString>,
         directory: bool,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation> {
@@ -140,6 +147,44 @@ impl TransferTransport for Remote {
                 error: io::Error::from(io::ErrorKind::ConnectionReset),
             });
         }
+        Ok(())
+    }
+
+    async fn chmod(
+        &self,
+        path: &SftpPath,
+        expected: &FileAttributes,
+        _: Option<&SftpString>,
+        mode: u32,
+        _: Option<oneshot::Receiver<()>>,
+    ) -> std::result::Result<(), SftpMutation> {
+        let mut attributes = self
+            .stat(path.as_bytes())
+            .await
+            .map_err(SftpMutation::Failed)?;
+        assert!(super::same_remote(expected, &attributes, true));
+        attributes.permissions = attributes
+            .permissions
+            .map(|permissions| permissions & !0o7777 | mode);
+        self.put(path.as_bytes(), attributes);
+        if let Some(operation) = self.lose_chmod_evidence.take() {
+            return Err(SftpMutation::OutcomeUnknown {
+                operation,
+                error: io::ErrorKind::ConnectionReset.into(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn create_empty(
+        worker: &mut Worker<'_, Self>,
+        destination: &SftpPath,
+        _: &mut EntryResult,
+    ) -> Result<()> {
+        assert!(!worker.session.contains(destination.as_bytes()));
+        worker
+            .session
+            .put(destination.as_bytes(), attributes(0o100600, 0));
         Ok(())
     }
 

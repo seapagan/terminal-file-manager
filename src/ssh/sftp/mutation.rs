@@ -1,6 +1,8 @@
 //! Guarded namespace requests for transfer operations.
 use super::*;
 
+#[path = "mutation/permissions.rs"]
+mod permissions;
 #[path = "mutation/rename.rs"]
 mod rename;
 
@@ -18,7 +20,7 @@ impl Session {
         .0
     }
 
-    /// Remove a revalidated source after confirmed destination publication.
+    /// Unlink a revalidated entry or remove an approved empty directory.
     ///
     /// Callers must revalidate directories before traversing them and account for
     /// every child before requesting removal. RMDIR checks emptiness on the server.
@@ -26,11 +28,12 @@ impl Session {
         &self,
         path: &[u8],
         expected: &FileAttributes,
+        link_target: Option<&SftpString>,
         directory: bool,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<(), SftpMutation> {
         self.sftp_mutation(cancelled, async |sftp, _, _, pending| {
-            remove_source(sftp, path, expected, directory, pending).await
+            remove_source(sftp, path, expected, link_target, directory, pending).await
         })
         .await
         .0
@@ -56,6 +59,7 @@ async fn remove_source(
     sftp: &RawSftpSession,
     path: &[u8],
     expected: &FileAttributes,
+    link_target: Option<&SftpString>,
     directory: bool,
     pending: &mut Pending<'_>,
 ) -> Result<(), SftpMutation> {
@@ -66,11 +70,27 @@ async fn remove_source(
     if !matches_removal(expected, &actual, directory) {
         return Err(invalid("SFTP source changed before removal"));
     }
+    verify_removal_link(sftp, &path, &actual, link_target).await?;
     if directory {
         pending.request("SFTP RMDIR", sftp.rmdir(path)).await?;
     } else {
         pending.request("SFTP REMOVE", sftp.remove(path)).await?;
     }
+    Ok(())
+}
+
+async fn verify_removal_link(
+    sftp: &RawSftpSession,
+    path: &SftpString,
+    actual: &FileAttributes,
+    approved: Option<&SftpString>,
+) -> Result<(), SftpMutation> {
+    if actual.file_type() != FileType::Symlink {
+        return Ok(());
+    }
+    let target =
+        approved.ok_or_else(|| invalid("SFTP removal requires the approved symlink target"))?;
+    link::verify_target(sftp, path, actual, target).await?;
     Ok(())
 }
 
@@ -99,6 +119,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     const SOURCE: &[u8] = b"/parent/source-\xff";
+    const TARGET: &[u8] = b"../dangling-\xfe";
 
     struct MutationPeer {
         actual: Result<FileAttributes, StatusCode>,
@@ -123,6 +144,18 @@ mod tests {
                 _ => panic!("unexpected LSTAT path: {path:?}"),
             };
             Ok(Attrs { id, attrs })
+        }
+
+        async fn readlink(
+            &mut self,
+            id: u32,
+            path: SftpString,
+        ) -> Result<russh_sftp::protocol::Name, Self::Error> {
+            self.requests.lock().unwrap().push(("READLINK", path));
+            Ok(russh_sftp::protocol::Name {
+                id,
+                files: vec![russh_sftp::protocol::File::dummy(TARGET)],
+            })
         }
 
         async fn mkdir(
@@ -208,7 +241,7 @@ mod tests {
             (true, true, Some("RMDIR")),
         ] {
             let expected = FileAttributes {
-                permissions: Some(if directory { 0o40755 } else { 0o120777 }),
+                permissions: Some(if directory { 0o40755 } else { 0o100644 }),
                 mtime: Some(1),
                 ..FileAttributes::default()
             };
@@ -220,9 +253,47 @@ mod tests {
             let sftp = mutation_session(Ok(actual), requests.clone()).await;
             let stopping = AtomicBool::new(false);
             let mut pending = pending_request(&stopping);
-            let result = remove_source(&sftp, SOURCE, &expected, directory, &mut pending).await;
+            let result =
+                remove_source(&sftp, SOURCE, &expected, None, directory, &mut pending).await;
             assert_removal(mutation, result, &requests.lock().unwrap());
             assert_eq!(pending.operation, None);
+            sftp.close_session().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn unlink_checks_the_exact_approved_symlink_target() {
+        for (target, accepted) in [
+            (Some(SftpString::from(TARGET)), true),
+            (
+                Some(SftpString::from(b"../dangling-\xff".as_slice())),
+                false,
+            ),
+            (None, false),
+        ] {
+            let attrs = FileAttributes {
+                permissions: Some(0o120777),
+                ..Default::default()
+            };
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let sftp = mutation_session(Ok(attrs.clone()), requests.clone()).await;
+            let stopping = AtomicBool::new(false);
+            let mut pending = pending_request(&stopping);
+
+            let result =
+                remove_source(&sftp, SOURCE, &attrs, target.as_ref(), false, &mut pending).await;
+
+            assert_eq!(result.is_ok(), accepted);
+            assert_eq!(pending.operation, None);
+            let commands = requests.lock().unwrap();
+            assert_eq!(
+                commands.iter().filter(|(op, _)| *op == "READLINK").count(),
+                usize::from(target.is_some())
+            );
+            assert_eq!(
+                commands.iter().filter(|(op, _)| *op == "REMOVE").count(),
+                usize::from(accepted)
+            );
             sftp.close_session().unwrap();
         }
     }
