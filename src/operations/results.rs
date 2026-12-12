@@ -78,7 +78,7 @@ impl Outcome {
 #[derive(Clone, Debug)]
 pub struct EntryResult {
     pub trash: Option<TrashResult>,
-    pub recovery: Option<Box<super::Recovery>>,
+    pub recovery: Option<super::Recovery>,
     pub source: super::OperationPath,
     pub destination: Option<super::OperationPath>,
     pub kind: EntryKind,

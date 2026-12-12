@@ -22,7 +22,7 @@ pub(super) fn request(controller: &mut Controller, save: bool) {
     controller.app.operations.waiting_exit = None;
     controller.app.operations.scroll = 0;
     controller.app.operations.exit_snapshot = snapshot;
-    if controller.app.operations.active() || controller.app.operations.unknown() {
+    if controller.app.operations.active() || controller.app.operations.unknown_native() {
         controller.app.operations.dialog = Some(Dialog::Exit { save });
     } else {
         stopped(controller, save);
@@ -41,7 +41,7 @@ pub(super) fn check(controller: &mut Controller) {
 }
 
 fn stopped(controller: &mut Controller, save: bool) {
-    if controller.app.operations.unknown() {
+    if controller.app.operations.unknown_native() {
         controller.app.operations.exit_snapshot = None;
         controller.app.notify(
             crate::notifications::Severity::Warning,
@@ -55,13 +55,45 @@ fn stopped(controller: &mut Controller, save: bool) {
             typed: String::new(),
         });
     } else {
+        stopped_after_incident(controller, save);
+    }
+}
+
+fn stopped_after_incident(controller: &mut Controller, save: bool) {
+    if controller.app.operations.unknown() {
+        controller.app.operations.scroll = 0;
+        controller.app.operations.inspect_sftp_on_exit = true;
+        controller.app.operations.dialog = Some(Dialog::SftpExit { save });
+    } else {
         controller.save_session = save;
         controller.quit = true;
     }
 }
 
+pub(super) fn sftp_exit(controller: &mut Controller, save: bool, event: &Event) -> Option<Dialog> {
+    if let Event::Key(key) = event
+        && key.kind == KeyEventKind::Press
+        && key.modifiers.is_empty()
+    {
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('r') => return stay(controller),
+            KeyCode::F(10)
+                if !controller.app.operations.active()
+                    && !controller.app.operations.unknown_native()
+                    && controller.app.operations.unknown() =>
+            {
+                controller.app.operations.sftp_exit_report = Some(save);
+                return None;
+            }
+            _ => {}
+        }
+    }
+    Some(Dialog::SftpExit { save })
+}
+
 fn stay(controller: &mut Controller) -> Option<Dialog> {
     controller.app.operations.waiting_exit = None;
+    controller.app.operations.inspect_sftp_on_exit = false;
     controller.app.operations.exit_snapshot = None;
     None
 }
@@ -109,9 +141,8 @@ pub(super) fn incident(
             KeyCode::F(10)
                 if key.kind == KeyEventKind::Press && ready(controller, &typed, key.modifiers) =>
             {
-                controller.save_session = save;
-                controller.quit = true;
-                return None;
+                stopped_after_incident(controller, save);
+                return controller.app.operations.dialog.take();
             }
             _ => {
                 controller
@@ -129,6 +160,6 @@ fn ready(controller: &Controller, typed: &str, modifiers: KeyModifiers) -> bool 
     typed == "ACKNOWLEDGE"
         && modifiers.is_empty()
         && !controller.app.operations.active()
-        && !controller.app.operations.unknown()
+        && !controller.app.operations.unknown_native()
         && controller.app.operations.incidents()
 }

@@ -22,13 +22,19 @@ mod private_key;
 use private_key::private_key;
 pub(crate) use private_key::{key_load_error, read_private_key};
 mod sftp;
-pub use sftp::{SftpCommit, SftpMetadata, SftpMutation, SftpStage};
+pub use sftp::{
+    SftpCommit, SftpMetadata, SftpMutation, SftpPublication, SftpPublicationFailure, SftpStage,
+    SftpStageFailure, SftpStageOptions, SftpVerification, SftpWriterState,
+};
 pub(crate) mod trust;
 
 use std::{
     io,
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -58,13 +64,14 @@ pub enum Credentials<'a> {
 
 /// An authenticated SSH session.
 pub struct Session {
-    handle: Arc<client::Handle<PinnedHost>>,
+    handle: Arc<client::Handle<ConnectionHandler>>,
     opens: channels::Openers,
     forward: tokio::sync::Mutex<Option<handshake::Forward>>,
     capacity: capabilities::Capacity,
     jumps: Vec<Session>,
     direct_endpoint: Option<endpoint::Endpoint>,
     host_key: PublicKey,
+    identified_sftpgo: bool,
     authentication: Option<Authentication>,
     key_policy: config::KeyPolicy,
     ignore: Box<tokio::sync::Mutex<sftp::rules::Cache>>,
@@ -131,10 +138,12 @@ impl Session {
             PinnedHost::Pinned(key) => Ok(key.clone()),
             PinnedHost::Known(_, observation, _) => Err(observation.clone()),
         };
+        let handler = ConnectionHandler::new(check);
+        let identified_sftpgo = handler.identified_sftpgo.clone();
         let handle = timeout(CONNECT_TIMEOUT, async {
             match via {
-                Some(parent) => handshake::forward(config, (host, port), check, parent).await,
-                None => handshake::connect(config, (host, port), check).await,
+                Some(parent) => handshake::forward(config, (host, port), handler, parent).await,
+                None => handshake::connect(config, (host, port), handler).await,
             }
         })
         .await
@@ -155,6 +164,7 @@ impl Session {
             jumps: Vec::new(),
             direct_endpoint: None,
             host_key,
+            identified_sftpgo: identified_sftpgo.load(Ordering::Relaxed),
             authentication: None,
             key_policy,
             ignore: Default::default(),
@@ -270,7 +280,7 @@ impl Session {
         forwarded.and(close(handle, budget).await)
     }
 
-    fn authentication_handle(&mut self) -> &mut client::Handle<PinnedHost> {
+    fn authentication_handle(&mut self) -> &mut client::Handle<ConnectionHandler> {
         Arc::get_mut(&mut self.handle).expect("SSH authentication precedes channel use")
     }
 
@@ -314,7 +324,37 @@ enum PinnedHost {
     ),
 }
 
-impl client::Handler for PinnedHost {
+struct ConnectionHandler {
+    pin: PinnedHost,
+    identified_sftpgo: Arc<AtomicBool>,
+}
+
+impl ConnectionHandler {
+    fn new(pin: PinnedHost) -> Self {
+        Self {
+            pin,
+            identified_sftpgo: Arc::default(),
+        }
+    }
+}
+
+/// SFTPGo can overwrite on SSH_FXP_RENAME. Identification only excludes
+/// that route. An intermediary or custom build can conceal the software name.
+fn identifies_sftpgo(id: &[u8]) -> bool {
+    let software = id.split(|byte| *byte == b' ').next().unwrap_or(id);
+    software == b"SSH-2.0-SFTPGo" || software.starts_with(b"SSH-2.0-SFTPGo_")
+}
+
+#[test]
+fn sftpgo_identification_matches_only_the_software_token() {
+    assert!(identifies_sftpgo(b"SSH-2.0-SFTPGo"));
+    assert!(identifies_sftpgo(b"SSH-2.0-SFTPGo_2.7.6"));
+    assert!(identifies_sftpgo(b"SSH-2.0-SFTPGo custom comment"));
+    assert!(!identifies_sftpgo(b"SSH-2.0-OpenSSH SFTPGo"));
+    assert!(!identifies_sftpgo(b"SSH-2.0-SFTPGoCompatible"));
+}
+
+impl client::Handler for ConnectionHandler {
     type Error = russh::Error;
 
     async fn check_server_key(
@@ -324,9 +364,9 @@ impl client::Handler for PinnedHost {
         let PublicKeyOrCertificate::PublicKey { key, .. } = presented else {
             return Ok(false);
         };
-        match self {
-            Self::Pinned(trusted) => Ok(trusted.key_data() == key.key_data()),
-            Self::Known(records, observation, policy) => {
+        match &self.pin {
+            PinnedHost::Pinned(trusted) => Ok(trusted.key_data() == key.key_data()),
+            PinnedHost::Known(records, observation, policy) => {
                 if !policy.permits_host_key(key) {
                     let _ = observation.set(HostObservation::Prohibited);
                     return Ok(false);
@@ -342,6 +382,16 @@ impl client::Handler for PinnedHost {
                 Ok(accepted)
             }
         }
+    }
+    async fn kex_done(
+        &mut self,
+        _: Option<&[u8]>,
+        _: &russh::Names,
+        session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        self.identified_sftpgo
+            .store(identifies_sftpgo(session.remote_sshid()), Ordering::Relaxed);
+        Ok(())
     }
 }
 
@@ -398,7 +448,7 @@ fn connection_error(error: russh::Error) -> io::Error {
 }
 
 async fn authenticate(
-    handle: &mut client::Handle<PinnedHost>,
+    handle: &mut client::Handle<ConnectionHandler>,
     user: &str,
     credentials: Credentials<'_>,
     expected_key: Option<Fingerprint>,
@@ -429,14 +479,14 @@ fn rejected_credentials() -> io::Error {
     )
 }
 
-async fn send_disconnect(handle: &client::Handle<PinnedHost>) -> io::Result<()> {
+async fn send_disconnect(handle: &client::Handle<ConnectionHandler>) -> io::Result<()> {
     handle
         .disconnect(Disconnect::ByApplication, "Client finished", "")
         .await
         .map_err(|e| io::Error::other(format!("Could not send SSH disconnect: {e}")))
 }
 
-async fn close(handle: client::Handle<PinnedHost>, budget: Duration) -> io::Result<()> {
+async fn close(handle: client::Handle<ConnectionHandler>, budget: Duration) -> io::Result<()> {
     // A keepalive reply drains preceding channel traffic before russh exits its
     // read loop on DISCONNECT. Leave time for disconnect if the peer stalls.
     let _ = timeout(budget / 2, handle.send_ping()).await;

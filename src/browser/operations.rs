@@ -19,10 +19,19 @@ pub(super) fn collect(controller: &mut Controller, queue: &mut Queue, pool: &mut
         }
         changed = true;
     }
-    changed
+    changed | inspect_sftp_on_exit(controller, queue, pool)
 }
 
-pub(super) fn submit(controller: &mut Controller, queue: &mut Queue) {
+#[cfg(test)]
+fn submit(controller: &mut Controller, queue: &mut Queue) {
+    submit_intents(controller, queue, None);
+}
+
+pub(super) fn submit_with_pool(controller: &mut Controller, queue: &mut Queue, pool: &Pool) {
+    submit_intents(controller, queue, Some(pool));
+}
+
+fn submit_intents(controller: &mut Controller, queue: &mut Queue, pool: Option<&Pool>) {
     for intent in std::mem::take(&mut controller.app.operations.outbox) {
         let result = match intent {
             Intent::Submit(plan, options) => queue
@@ -38,7 +47,7 @@ pub(super) fn submit(controller: &mut Controller, queue: &mut Queue) {
                 Ok(())
             }
             Intent::Retry(id) => retry(controller, queue, id),
-            Intent::Reconcile(id) => reconcile(controller, queue, id),
+            Intent::Reconcile(id) => reconcile(controller, queue, id, pool),
             Intent::SubmitRetry(plan, options, parent) => queue
                 .submit(plan.clone(), options)
                 .map(|id| controller.register_operation(id, plan, options, Some(parent))),
@@ -49,7 +58,12 @@ pub(super) fn submit(controller: &mut Controller, queue: &mut Queue) {
     }
 }
 
-fn reconcile(controller: &mut Controller, queue: &mut Queue, id: u64) -> std::io::Result<()> {
+fn reconcile(
+    controller: &mut Controller,
+    queue: &mut Queue,
+    id: u64,
+    pool: Option<&Pool>,
+) -> std::io::Result<()> {
     let job = controller
         .app
         .operations
@@ -69,7 +83,12 @@ fn reconcile(controller: &mut Controller, queue: &mut Queue, id: u64) -> std::io
         .ok_or_else(|| {
             std::io::Error::other("Only an acknowledged unknown job needs reconciliation")
         })?;
-    queue.reconcile(id, job.plan.clone(), record.clone())?;
+    if job.plan.approved_sftp_route().is_some() {
+        let pool = pool.ok_or_else(|| std::io::Error::other("SSH worker pool unavailable"))?;
+        queue.reconcile_sftp(id, job.plan.clone(), record.clone(), pool)?;
+    } else {
+        queue.reconcile(id, job.plan.clone(), record.clone())?;
+    }
     job.state = crate::operations::JobState::Queued;
     job.progress = None;
     controller.app.status =
@@ -137,4 +156,57 @@ pub(super) fn save_state(controller: Controller) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub(super) fn inspect_sftp_on_exit(
+    controller: &mut Controller,
+    jobs: &mut Queue,
+    pool: &Pool,
+) -> bool {
+    if !std::mem::take(&mut controller.app.operations.inspect_sftp_on_exit) {
+        return false;
+    }
+    let ids: Vec<_> = controller
+        .app
+        .operations
+        .history
+        .iter()
+        .filter(|job| job.plan.approved_sftp_route().is_some() && job.can_reconcile())
+        .map(|job| job.id)
+        .collect();
+    for id in ids {
+        if let Err(error) = reconcile(controller, jobs, id, Some(pool)) {
+            controller
+                .app
+                .notify(crate::notifications::Severity::Warning, error.to_string());
+        }
+    }
+    true
+}
+
+pub(super) fn finish_sftp_exit(controller: &mut Controller, config: Option<&std::path::Path>) {
+    let state = &mut controller.app.operations;
+    let Some(save) = state.sftp_exit_report.take() else {
+        return;
+    };
+    if state.active() || state.unknown_native() || !state.unknown() {
+        state.dialog = Some(Dialog::Exit { save });
+        return;
+    }
+    let result = config
+        .ok_or_else(|| std::io::Error::other("TFM data directory unavailable"))
+        .and_then(|path| crate::operations::write_exit_report(path, &state.history));
+    match result {
+        Ok(_) => {
+            controller.save_session = save;
+            controller.quit = true;
+        }
+        Err(error) => {
+            state.dialog = Some(Dialog::SftpExit { save });
+            controller.app.notify(
+                crate::notifications::Severity::Error,
+                format!("Could not save the SFTP recovery report: {error}"),
+            );
+        }
+    }
 }

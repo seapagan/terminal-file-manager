@@ -1,3 +1,5 @@
+#[path = "staging/publication.rs"]
+mod publication;
 #[path = "staging/reads.rs"]
 mod reads;
 #[path = "staging/writes.rs"]
@@ -39,6 +41,7 @@ enum Failure {
     NoWritePayload { reject_close: bool },
     NoLimits,
     OverlongRead,
+    CorruptRead,
 }
 
 pub(super) struct Fixture {
@@ -57,6 +60,9 @@ struct State {
     close_requests: usize,
     remove_requests: usize,
     destination: Vec<u8>,
+    private_stage: Option<SftpString>,
+    stage_mtime: Option<u32>,
+    parent_replaced: bool,
 }
 
 impl sftp::Handler for Fixture {
@@ -94,7 +100,11 @@ impl sftp::Handler for Fixture {
         flags: OpenFlags,
         attrs: FileAttributes,
     ) -> Result<Handle, Self::Error> {
-        assert_eq!(path.as_bytes(), STAGE);
+        if path.as_bytes().starts_with(b"/staging/.tfm-stage-") {
+            self.state.lock().unwrap().private_stage = Some(path.clone());
+        } else {
+            assert_eq!(path.as_bytes(), STAGE);
+        }
         if !flags.contains(OpenFlags::READ) {
             assert_eq!(
                 flags.bits(),
@@ -170,7 +180,31 @@ impl sftp::Handler for Fixture {
         match path.as_bytes() {
             LINK => Ok(attributes(id, 0o120777, None)),
             STAGE => Ok(self.regular_file(id)),
-            _ => Err(StatusCode::NoSuchFile.into()),
+            b"/" => Ok(attributes(id, 0o040755, None)),
+            b"/staging" => {
+                let mode = if self.state.lock().unwrap().parent_replaced {
+                    0o120777
+                } else {
+                    0o040755
+                };
+                Ok(attributes(id, mode, None))
+            }
+            FINAL => {
+                let size = self.state.lock().unwrap().destination.len();
+                if size == 0 {
+                    Err(StatusCode::NoSuchFile.into())
+                } else {
+                    Ok(attributes(id, 0o100600, Some(size as u64)))
+                }
+            }
+            _ => {
+                let matches = self.state.lock().unwrap().private_stage.as_ref() == Some(&path);
+                if matches {
+                    Ok(self.regular_file(id))
+                } else {
+                    Err(StatusCode::NoSuchFile.into())
+                }
+            }
         }
     }
 
@@ -186,7 +220,7 @@ impl sftp::Handler for Fixture {
 
     async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, Self::Error> {
         assert_eq!(handle.as_bytes(), FILE);
-        let mut attrs = self.regular_file(id);
+        let mut attrs = self.file_attributes(id);
         if matches!(self.failure, Some(Failure::Changed)) {
             attrs.attrs.mtime = Some(1);
         }
@@ -229,10 +263,11 @@ impl sftp::Handler for Fixture {
         if start >= end {
             return Err(StatusCode::Eof.into());
         }
-        Ok(Data {
-            id,
-            data: state.writes[start..end].to_vec(),
-        })
+        let mut data = state.writes[start..end].to_vec();
+        if matches!(self.failure, Some(Failure::CorruptRead)) {
+            data[0] ^= 1;
+        }
+        Ok(Data { id, data })
     }
 
     async fn extended(
@@ -289,11 +324,20 @@ impl Fixture {
     }
 
     fn regular_file(&self, id: u32) -> Attrs {
+        assert!(
+            self.state.lock().unwrap().closed,
+            "validation must follow acknowledged CLOSE"
+        );
+        self.file_attributes(id)
+    }
+
+    fn file_attributes(&self, id: u32) -> Attrs {
         let state = self.state.lock().unwrap();
-        assert!(state.closed, "validation must follow acknowledged CLOSE");
         let size =
             state.writes.len() as u64 + u64::from(matches!(self.failure, Some(Failure::BadSize)));
-        attributes(id, 0o100600, Some(size))
+        let mut result = attributes(id, 0o100600, Some(size));
+        result.attrs.mtime = state.stage_mtime;
+        result
     }
 }
 
@@ -415,81 +459,6 @@ async fn interrupted_write(disconnect: bool) {
     }
     let _ = release.send(());
     peer.server_finished().await.unwrap();
-}
-
-#[tokio::test]
-async fn cancelled_rename_is_unknown_even_if_the_server_already_published() {
-    let (started, entered) = oneshot::channel();
-    let (release, held) = oneshot::channel();
-    let (cancel, cancelled) = oneshot::channel();
-    let (peer, state, _events) = start([None, Some(Failure::HoldRename(started, held))]).await;
-    state.lock().unwrap().destination = b"old".to_vec();
-    let session = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
-    let stage = session.stage_sftp(STAGE, b"new", None).await.unwrap();
-    let (result, ()) = timeout(LIMIT, async {
-        tokio::join!(
-            stage.commit(FINAL, SftpCommit::Replace, Some(cancelled)),
-            async {
-                entered.await.unwrap();
-                cancel.send(()).unwrap();
-            }
-        )
-    })
-    .await
-    .unwrap();
-    assert!(matches!(
-        result,
-        Err(SftpMutation::OutcomeUnknown {
-            operation: "SFTP replace",
-            ..
-        })
-    ));
-    assert_eq!(state.lock().unwrap().destination, b"new");
-    let _ = release.send(());
-    session.disconnect().await.unwrap();
-    peer.server_finished().await.unwrap();
-}
-
-#[tokio::test]
-async fn staging_publication_requires_its_extension_and_preserves_existing_files() {
-    for (behavior, occupied) in [
-        (Some(Failure::Publish), false),
-        (Some(Failure::Publish), true),
-        (None, false),
-    ] {
-        let supported = behavior.is_some();
-        let (peer, state, _events) = start([None, behavior]).await;
-        let session = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
-        if occupied {
-            state.lock().unwrap().destination = b"old".to_vec();
-        }
-        let stage = session.stage_sftp(STAGE, b"new", None).await.unwrap();
-        let result = stage.commit(FINAL, SftpCommit::Publish, None).await;
-        {
-            let state = state.lock().unwrap();
-            assert_eq!(state.writes, b"new");
-            match (supported, occupied) {
-                (true, false) => {
-                    result.unwrap();
-                    assert_eq!(state.destination, b"new");
-                }
-                (true, true) => {
-                    assert!(
-                        matches!(result, Err(SftpMutation::Failed(error)) if error.kind() == ErrorKind::Other)
-                    );
-                    assert_eq!(state.destination, b"old");
-                }
-                (false, _) => {
-                    assert!(
-                        matches!(result, Err(SftpMutation::Failed(error)) if error.kind() == ErrorKind::Unsupported)
-                    );
-                    assert!(state.destination.is_empty());
-                }
-            }
-        }
-        session.disconnect().await.unwrap();
-        peer.server_finished().await.unwrap();
-    }
 }
 
 #[tokio::test]

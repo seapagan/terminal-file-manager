@@ -1,3 +1,4 @@
+mod reconciliation;
 mod records;
 pub(super) use records::unsuccessful;
 
@@ -47,6 +48,7 @@ struct Submission {
     cancel: Arc<AtomicBool>,
     preview: bool,
     reconciliation: Option<Record>,
+    inspection_runtime: Option<tokio::runtime::Handle>,
 }
 
 impl Submission {
@@ -163,38 +165,6 @@ impl Queue {
         self.submit_kind(plan, Options::default(), true, Vec::new())
     }
 
-    /// Reinspect a stopped unknown job under the same retained claims and identity.
-    ///
-    /// # Errors
-    /// Refuses active jobs, resolved records, a full queue or an unavailable coordinator.
-    pub fn reconcile(&mut self, id: u64, plan: Plan, record: Record) -> io::Result<()> {
-        if plan.sftp.is_some() {
-            return Err(super::plan::invalid("SFTP reconciliation is unavailable"));
-        }
-        if self.tokens.contains_key(&id)
-            || !record.reconcilable()
-            || self.tokens.len() >= self.admission_limit
-        {
-            return Err(io::Error::other(
-                "Only a stopped unknown job can be reconciled",
-            ));
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.sender
-            .try_send(Submission {
-                id,
-                plan,
-                leases: Vec::new(),
-                options: Options::default(),
-                cancel: cancel.clone(),
-                preview: false,
-                reconciliation: Some(record),
-            })
-            .map_err(|_| io::Error::other("Operation queue unavailable"))?;
-        self.tokens.insert(id, cancel);
-        Ok(())
-    }
-
     fn submit_kind(
         &mut self,
         plan: Plan,
@@ -222,6 +192,7 @@ impl Queue {
                 cancel: cancel.clone(),
                 preview,
                 reconciliation: None,
+                inspection_runtime: None,
             })
             .map_err(|_| io::Error::other("Operation queue unavailable"))?;
         self.tokens.insert(id, cancel);
@@ -448,11 +419,17 @@ fn run(
     events: &mpsc::SyncSender<Message>,
     progress: &Mutex<Option<Event>>,
 ) -> Update {
-    if let Some(record) = job.reconciliation.take() {
-        return Update::Finished {
-            id: job.id,
-            record: super::reconcile(&job.plan, record, &job.cancel),
-        };
+    if let Some(mut record) = job.reconciliation.take() {
+        if let Some(runtime) = &job.inspection_runtime {
+            runtime.block_on(super::recovery::inspect_sftp(
+                &mut record,
+                &job.leases,
+                &job.cancel,
+            ));
+        } else {
+            record = super::reconcile(&job.plan, record, &job.cancel);
+        }
+        return Update::Finished { id: job.id, record };
     }
     if job.preview {
         return prepare(job);

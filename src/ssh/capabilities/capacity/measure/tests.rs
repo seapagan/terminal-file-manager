@@ -323,7 +323,7 @@ async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {
     let mut handle = client::connect_stream(
         pin.config(russh::Preferred::DEFAULT).unwrap().into(),
         client_stream,
-        pin,
+        crate::ssh::ConnectionHandler::new(pin),
     )
     .await
     .unwrap();
@@ -342,6 +342,7 @@ async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {
         jumps: Vec::new(),
         direct_endpoint: None,
         host_key,
+        identified_sftpgo: false,
         authentication: Some(crate::ssh::Authentication::Password),
         key_policy: Default::default(),
         ignore: Default::default(),

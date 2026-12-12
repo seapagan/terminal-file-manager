@@ -7,7 +7,7 @@ use crossterm::event::KeyCode;
 
 pub(super) fn role(app: &App, key: KeyCode) -> Role {
     match (&app.operations.dialog, key) {
-        (Some(Dialog::IncidentExit { .. }), KeyCode::F(10))
+        (Some(Dialog::IncidentExit { .. } | Dialog::SftpExit { .. }), KeyCode::F(10))
         | (Some(Dialog::Operation(_)), KeyCode::Char('D')) => Role::Error,
         (Some(Dialog::Operation(_)), KeyCode::Char('T')) => Role::Warning,
         (None, KeyCode::Char('r'))
@@ -22,7 +22,7 @@ pub(super) fn role(app: &App, key: KeyCode) -> Role {
 /// Presentation mirrors existing domain focus; it never changes Enter authorization.
 pub(super) fn focused(app: &App) -> Option<KeyCode> {
     match &app.operations.dialog {
-        Some(Dialog::IncidentExit { .. }) => Some(KeyCode::Esc),
+        Some(Dialog::IncidentExit { .. } | Dialog::SftpExit { .. }) => Some(KeyCode::Esc),
         Some(Dialog::Exit { .. }) => Some(KeyCode::Char('r')),
         Some(Dialog::Operation(dialog))
             if matches!(dialog.plan.operation, Operation::Delete | Operation::Trash) =>
@@ -51,7 +51,10 @@ pub(super) fn buttons(app: &App, narrow: bool) -> Vec<Button> {
     match &app.operations.dialog {
         Some(Dialog::IncidentExit { typed, .. }) => {
             let mut buttons = vec![("Esc Stay", KeyCode::Esc)];
-            if typed == "ACKNOWLEDGE" && !app.operations.active() && !app.operations.unknown() {
+            if typed == "ACKNOWLEDGE"
+                && !app.operations.active()
+                && !app.operations.unknown_native()
+            {
                 buttons.push((
                     if narrow {
                         "F10 Exit"
@@ -60,6 +63,13 @@ pub(super) fn buttons(app: &App, narrow: bool) -> Vec<Button> {
                     },
                     KeyCode::F(10),
                 ));
+            }
+            buttons
+        }
+        Some(Dialog::SftpExit { .. }) => {
+            let mut buttons = vec![("Esc Stay", KeyCode::Esc)];
+            if !app.operations.active() {
+                buttons.push(("F10 Save report and exit", KeyCode::F(10)));
             }
             buttons
         }

@@ -180,6 +180,18 @@ impl Pool {
             .cloned()
     }
 
+    pub(crate) fn operation_runtime(&self) -> Option<tokio::runtime::Handle> {
+        self.runtime
+            .as_ref()
+            .map(|runtime| runtime.handle().clone())
+    }
+
+    pub(crate) fn operation_leases(&self) -> Vec<Arc<Connection>> {
+        (0..self.sftp.len())
+            .filter_map(|pane| self.operation_lease(pane))
+            .collect()
+    }
+
     /// Attach a borrowed session for integration tests that also inspect the same session.
     pub fn attach_sftp(&mut self, session: Arc<crate::ssh::Session>) {
         self.install_connection(1, ssh::Connection::borrowed(session));

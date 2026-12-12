@@ -251,7 +251,7 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         let transfer = self.staged(source, destination, previous, &mut stage, result, &guards);
         let mut evidence = stage.recovery(source, destination, previous, &guards);
         evidence.committed = transfer.as_ref().ok().cloned();
-        result.recovery = Some(Box::new(evidence));
+        result.recovery = Some(super::Recovery::Native(Box::new(evidence)));
         let committed = stage.finish(transfer)?;
         if self.plan.operation == Operation::Move {
             let removal = self.remove_source(source, &committed, &guards);

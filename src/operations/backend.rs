@@ -105,7 +105,7 @@ impl std::fmt::Display for OperationPath {
 }
 
 impl SftpPath {
-    pub(super) fn new(
+    pub(crate) fn new(
         endpoint: Endpoint,
         identity: crate::ssh::FilesystemIdentity,
         raw: &[u8],
@@ -143,6 +143,27 @@ impl SftpPath {
             return Err(invalid("SFTP operand is outside the approved directory"));
         }
         Ok(path)
+    }
+
+    pub(super) fn matches_connection(&self, connection: &Connection) -> bool {
+        !connection.is_closed()
+            && connection.endpoint().as_ref() == Some(&self.endpoint)
+            && connection.filesystem_identity() == self.identity
+    }
+
+    pub(super) fn raw_sibling(&self, raw: &[u8]) -> io::Result<Self> {
+        let directory = |path: &[u8]| path.iter().rposition(|&byte| byte == b'/').unwrap_or(0);
+        let end = directory(self.as_bytes());
+        if raw == self.as_bytes() || directory(raw) != end || raw[..end] != self.raw[..end] {
+            return Err(invalid(
+                "SFTP recovery stage is outside the approved destination directory",
+            ));
+        }
+        Self::new(self.endpoint.clone(), self.identity.clone(), raw)
+    }
+
+    pub(super) fn host_fingerprint(&self) -> &russh::keys::ssh_key::Fingerprint {
+        &self.identity.host_key
     }
 
     /// Exact protocol bytes.

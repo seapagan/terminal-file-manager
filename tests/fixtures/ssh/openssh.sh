@@ -27,6 +27,10 @@ if [ "${1:-}" = debian ]; then
         -o 'AuthenticationMethods password' -o 'PasswordAuthentication yes' \
         -o 'AllowUsers tfm' -o 'AllowAgentForwarding no' -o 'AllowTcpForwarding local' \
         -o 'PermitOpen 127.0.0.1:2023' -o 'ForceCommand internal-sftp -R' &
+    /usr/sbin/sshd -D -e -f /dev/null -p 2025 -h /tmp/tfm-host \
+        -o 'AllowUsers tfm' -o 'DisableForwarding yes' \
+        -o 'ForceCommand internal-sftp -p open,close,read,write,lstat,fstat,setstat,fsetstat,opendir,readdir,remove,mkdir,rmdir,realpath,stat,rename,readlink,symlink' \
+        -o 'Subsystem sftp internal-sftp' &
 fi
 # Use the distribution configuration and its crypto policy.
 exec /usr/sbin/sshd -D -e -p 2022 -h /tmp/tfm-host \

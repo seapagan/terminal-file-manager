@@ -24,9 +24,8 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         }
         let mut target = crate::fs::inspect(destination);
         let guards = [source_parents, target_parents];
-        result.recovery = Some(Box::new(crate::operations::Recovery::directory(
-            source, &target, &guards,
-        )));
+        let evidence = super::super::recovery::NativeRecovery::directory(source, &target, &guards);
+        result.recovery = Some(crate::operations::Recovery::Native(Box::new(evidence)));
         let complete = self.children(source, &target, depth, [&guards[0], &guards[1]])?;
         if !complete {
             return Err(safety::changed(
@@ -39,7 +38,11 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
             [&guards[0], &guards[1]],
             result.created_directory,
         );
-        if let Some(evidence) = &mut result.recovery {
+        if let Some(evidence) = result
+            .recovery
+            .as_mut()
+            .and_then(crate::operations::Recovery::native_mut)
+        {
             evidence.committed = Some(target);
         }
         finished
@@ -188,7 +191,10 @@ fn update_permission_attributes(source: &Entry, target: &mut Entry) -> Result<()
 
 pub(super) fn failure(result: &EntryResult, mut error: Failure, unknown_children: bool) -> Failure {
     if result.kind == EntryKind::Directory
-        && let Some(evidence) = &result.recovery
+        && let Some(evidence) = result
+            .recovery
+            .as_ref()
+            .and_then(crate::operations::Recovery::native)
     {
         error.outcome = if unknown_children
             || error.outcome == Outcome::OutcomeUnknown

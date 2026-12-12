@@ -13,6 +13,7 @@ pub(super) fn handle(
     geometry: &crate::ui::Geometry,
 ) -> Option<Dialog> {
     match dialog {
+        Dialog::SftpExit { save } => super::operation_exit::sftp_exit(controller, save, event),
         Dialog::Exit { save } => super::operation_exit::choices(controller, save, event),
         Dialog::IncidentExit { save, typed } => {
             super::operation_exit::incident(controller, save, typed, event)

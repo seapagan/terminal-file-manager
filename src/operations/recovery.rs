@@ -11,9 +11,42 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+mod remote;
+pub use remote::{SftpRecovery, SftpRecoveryPhase};
+
+/// Backend-specific evidence retained by the existing job record.
+#[derive(Clone, Debug)]
+pub enum Recovery {
+    Native(Box<NativeRecovery>),
+    Sftp(Box<SftpRecovery>),
+}
+
+impl Recovery {
+    pub fn staging_path(&self) -> Option<&Path> {
+        self.native()?.staging_path()
+    }
+
+    pub(super) fn native(&self) -> Option<&NativeRecovery> {
+        match self {
+            Self::Native(evidence) => Some(evidence),
+            Self::Sftp(_) => None,
+        }
+    }
+
+    pub(super) fn native_mut(&mut self) -> Option<&mut NativeRecovery> {
+        match self {
+            Self::Native(evidence) => Some(evidence),
+            Self::Sftp(_) => None,
+        }
+    }
+}
+
+pub(crate) use remote::write_exit_report;
+pub(super) use remote::{inspect_sftp, unresolved_sftp};
+
 /// Exact ownership evidence survives uncertain cleanup; display text is never parsed as a path.
 #[derive(Clone, Debug)]
-pub struct Recovery {
+pub struct NativeRecovery {
     pub(super) source: Entry,
     pub(super) destination: PathBuf,
     pub(super) previous: Option<Entry>,
@@ -28,7 +61,7 @@ pub(super) struct Staging {
     pub payload: Entry,
 }
 
-impl Recovery {
+impl NativeRecovery {
     pub fn staging_path(&self) -> Option<&Path> {
         self.staging
             .as_ref()
@@ -159,7 +192,10 @@ pub fn reconcile(plan: &Plan, mut record: Record, cancel: &AtomicBool) -> Record
         if entry.outcome != Outcome::OutcomeUnknown {
             continue;
         }
-        let (Some(evidence), Some(path)) = (&entry.recovery, entry.source.as_local()) else {
+        let (Some(evidence), Some(path)) = (
+            entry.recovery.as_ref().and_then(Recovery::native),
+            entry.source.as_local(),
+        ) else {
             continue;
         };
         if waiting_on_children(evidence, &pending) {
@@ -192,7 +228,7 @@ fn annotate(entry: &mut super::EntryResult, detail: &str) {
     }
 }
 
-fn waiting_on_children(evidence: &Recovery, pending: &BTreeSet<PathBuf>) -> bool {
+fn waiting_on_children(evidence: &NativeRecovery, pending: &BTreeSet<PathBuf>) -> bool {
     evidence.staging.is_none()
         && pending
             .range(evidence.source.local_path().clone()..)

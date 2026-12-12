@@ -72,6 +72,7 @@ fn reconciliation_without_evidence_keeps_the_original_quarantined_claims() {
         options: Options::default(),
         cancel: Arc::new(false.into()),
         preview: false,
+        inspection_runtime: None,
         reconciliation: Some(unsuccessful(
             &plan,
             Outcome::OutcomeUnknown,
@@ -285,4 +286,75 @@ fn queue_owned_reconciliation_releases_quarantine_only_after_owned_cleanup() {
     assert_eq!(driver.finish(blocked).completed_directories(), 1);
     assert!(target.join("later").is_dir());
     assert!(driver.pending.is_empty());
+}
+
+#[test]
+fn unavailable_sftp_reconciliation_keeps_same_claims_without_touching_source() {
+    use super::super::{OperationPath, Recovery, SftpRecovery, SftpRecoveryPhase};
+    use crate::ssh::SftpWriterState;
+
+    let (root, mut plan) = recovery_fixture();
+    let target = remote_path(b"/destination");
+    plan.destination = None;
+    plan.sftp = Some(super::super::backend::SftpPlan {
+        destination: Some(target),
+        source: None,
+        route: super::super::SftpRoute::Upload,
+        options: Options::default(),
+    });
+    let mut record = unsuccessful(
+        &plan,
+        Outcome::OutcomeUnknown,
+        "publication acknowledgement missing",
+    );
+    record.entries[0].destination = Some(OperationPath::Sftp(remote_path(b"/destination/source")));
+    record.entries[0].recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+        stage: remote_path(b"/destination/.tfm-stage-test"),
+        phase: SftpRecoveryPhase::Publication,
+        last_acknowledged: Some(SftpRecoveryPhase::StageVerified),
+        writer: SftpWriterState::Closed,
+        acknowledged_bytes: 14,
+    })));
+
+    let mut driver = Driver::new();
+    let pool = crate::workers::Pool::new(Default::default()).unwrap();
+    assert!(driver.coordinator.acquire(7, &plan).unwrap());
+    driver.coordinator.quarantine(7);
+    driver
+        .queue
+        .reconcile_sftp(7, plan.clone(), record, &pool)
+        .unwrap();
+    driver.pump();
+    let record = driver.finish(7);
+    assert!(record.unresolved());
+    assert!(
+        record.entries[0]
+            .detail
+            .contains("trusted access unavailable")
+    );
+    assert!(
+        record.entries[0]
+            .detail
+            .contains("publication acknowledgement missing")
+    );
+    assert!(!driver.coordinator.acquire(8, &plan).unwrap());
+    assert_eq!(
+        std::fs::read(root.path().join("source")).unwrap(),
+        b"original bytes"
+    );
+}
+
+fn remote_path(path: &[u8]) -> super::super::SftpPath {
+    use crate::ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint};
+    use russh::keys::ssh_key::Fingerprint;
+
+    super::super::SftpPath::new(
+        Endpoint::parse("fixture@offline").unwrap(),
+        FilesystemIdentity {
+            host_key: Fingerprint::Sha256([7; 32]),
+            authentication: Authentication::Password,
+        },
+        path,
+    )
+    .unwrap()
 }

@@ -35,8 +35,8 @@ impl OwnedStage {
         destination: &Path,
         previous: Option<&Entry>,
         guards: &[Parents; 2],
-    ) -> super::Recovery {
-        super::Recovery {
+    ) -> super::recovery::NativeRecovery {
+        super::recovery::NativeRecovery {
             source: source.clone(),
             destination: destination.to_owned(),
             previous: previous.cloned(),

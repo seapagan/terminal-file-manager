@@ -14,6 +14,7 @@ pub enum Intent {
 pub enum Dialog {
     Operation(Box<OperationDialog>),
     Exit { save: bool },
+    SftpExit { save: bool },
     IncidentExit { save: bool, typed: String },
 }
 
@@ -175,6 +176,8 @@ pub struct State {
     pub cursor: usize,
     pub scroll: usize,
     pub waiting_exit: Option<bool>,
+    pub(crate) sftp_exit_report: Option<bool>,
+    pub(crate) inspect_sftp_on_exit: bool,
     pub exit_snapshot: Option<crate::session::NavigationSession>,
     pub last_error: Option<String>,
 }
@@ -214,16 +217,21 @@ impl State {
         })
     }
     /// Ordinary uncertainty never receives the incident acknowledgement bypass.
-    pub fn unknown(&self) -> bool {
+    pub(crate) fn unknown_native(&self) -> bool {
+        self.unknown_entries()
+            .any(|entry| !super::recovery::unresolved_sftp(entry))
+    }
+
+    pub(crate) fn unknown_entries(&self) -> impl Iterator<Item = &super::EntryResult> {
         self.history
             .iter()
             .filter_map(|job| job.record.as_ref())
-            .any(|record| {
-                record
-                    .entries
-                    .iter()
-                    .any(|entry| entry.outcome == Outcome::OutcomeUnknown)
-            })
+            .flat_map(|record| &record.entries)
+            .filter(|entry| entry.outcome == Outcome::OutcomeUnknown)
+    }
+
+    pub fn unknown(&self) -> bool {
+        self.unknown_entries().next().is_some()
     }
 }
 

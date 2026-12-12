@@ -11,6 +11,7 @@ pub(super) fn title(app: &App) -> &'static str {
     match &app.operations.dialog {
         Some(Dialog::IncidentExit { .. }) => "Critical incident — acknowledge exit",
         Some(Dialog::Exit { .. }) => "Active jobs — safe exit",
+        Some(Dialog::SftpExit { .. }) => "Unresolved SFTP operations",
         Some(Dialog::Operation(dialog)) => operation(dialog.plan.operation),
         None if app.operations.show_history => "Jobs / progress / results",
         None if !app.operations.conflicts.is_empty() => super::conflict::title(app),
@@ -49,6 +50,7 @@ pub(super) fn rows(app: &App) -> Vec<Row> {
     match &app.operations.dialog {
         Some(Dialog::IncidentExit { typed, .. }) => incident(app, typed),
         Some(Dialog::Exit { save }) => exit(*save),
+        Some(Dialog::SftpExit { .. }) => sftp_exit(app),
         Some(Dialog::Operation(dialog)) => dialog_rows(dialog),
         None if app.operations.show_history => super::jobs::details(app),
         None => app.operations.conflicts.front().map_or_else(
@@ -60,6 +62,35 @@ pub(super) fn rows(app: &App) -> Vec<Row> {
             |_| Vec::new(),
         ),
     }
+}
+
+fn sftp_exit(app: &App) -> Vec<Row> {
+    let mut rows = vec![
+        Row::styled("Sent SFTP requests may still complete.", Role::Warning),
+        Row::plain("Exit saves a private recovery report and preserves unverified stages."),
+    ];
+    if app.operations.active() {
+        rows.push(Row::plain(
+            "Checking retained paths through trusted SSH connections.",
+        ));
+    }
+    for entry in app.operations.unknown_entries() {
+        if let Some(crate::operations::Recovery::Sftp(evidence)) = entry.recovery.as_ref() {
+            rows.push(Row::styled(
+                format!("Unresolved phase: {:?}", evidence.phase),
+                Role::Warning,
+            ));
+            rows.push(Row::plain(format!("Source: {}", entry.source)));
+            if let Some(destination) = &entry.destination {
+                rows.push(Row::plain(format!("Destination: {destination}")));
+            }
+            rows.push(Row::plain(format!(
+                "Stage: {}",
+                crate::operations::OperationPath::Sftp(evidence.stage.clone())
+            )));
+        }
+    }
+    rows
 }
 
 fn incident(app: &App, typed: &str) -> Vec<Row> {

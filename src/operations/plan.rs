@@ -32,7 +32,7 @@ pub struct Plan {
     pub(super) retrying: bool,
     pub(super) source_directories: Vec<DirectoryGuard>,
     pub(super) destination_directory: Option<Box<DirectoryGuard>>,
-    retained_directories: Vec<super::Recovery>,
+    retained_directories: Vec<super::recovery::NativeRecovery>,
 }
 
 impl Operation {
@@ -270,7 +270,13 @@ impl Plan {
             .filter_map(|entry| {
                 (entry.kind == crate::fs::EntryKind::Directory
                     && entry.outcome == super::Outcome::CopiedSourceRetained)
-                    .then(|| entry.recovery.as_deref().cloned())
+                    .then(|| {
+                        entry
+                            .recovery
+                            .as_ref()
+                            .and_then(super::Recovery::native)
+                            .cloned()
+                    })
                     .flatten()
             })
             .collect();

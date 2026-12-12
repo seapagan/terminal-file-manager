@@ -12,7 +12,8 @@ mod preview;
 mod recovery;
 pub use model::{Dialog, Intent, Job, JobState, OperationDialog, PendingConflict, State};
 pub(crate) use model::{counts_summary, summary};
-pub use recovery::{Recovery, reconcile};
+pub(crate) use recovery::write_exit_report;
+pub use recovery::{Recovery, SftpRecovery, SftpRecoveryPhase, reconcile};
 mod queue;
 pub use preview::Preview;
 #[cfg(test)]

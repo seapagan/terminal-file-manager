@@ -1,6 +1,6 @@
 //! Bound the socket lifetime until russh hands back the client session.
 use super::{
-    PinnedHost, Session,
+    ConnectionHandler, Session,
     channels::{Priority, SessionChannel},
 };
 use russh::{ChannelWriteHalf, client};
@@ -15,9 +15,9 @@ use tokio::{
 pub(super) async fn forward(
     config: client::Config,
     (host, port): (&str, u16),
-    handler: PinnedHost,
+    handler: ConnectionHandler,
     parent: &Session,
-) -> Result<client::Handle<PinnedHost>, russh::Error> {
+) -> Result<client::Handle<ConnectionHandler>, russh::Error> {
     let (stream, ready) = {
         let mut owner = parent.forward.lock().await;
         close_forward(&mut owner).await?;
@@ -144,8 +144,8 @@ pub(super) async fn stop_forward(owner: &mut Option<Forward>) {
 pub(super) async fn connect(
     config: client::Config,
     endpoint: (&str, u16),
-    handler: PinnedHost,
-) -> Result<client::Handle<PinnedHost>, russh::Error> {
+    handler: ConnectionHandler,
+) -> Result<client::Handle<ConnectionHandler>, russh::Error> {
     let socket = TcpStream::connect(endpoint).await?.into_std()?;
     let mut pending = HandshakeSocket(Some(socket.try_clone()?));
     let handle =
@@ -190,7 +190,7 @@ mod tests {
             connect(
                 client::Config::default(),
                 ("127.0.0.1", port),
-                PinnedHost::Pinned(key.public_key().clone()),
+                ConnectionHandler::new(crate::ssh::PinnedHost::Pinned(key.public_key().clone())),
             )
             .await
         });
@@ -310,7 +310,7 @@ mod tests {
         Session::negotiate(
             "127.0.0.1",
             port,
-            PinnedHost::Pinned(parent.host_key().clone()),
+            crate::ssh::PinnedHost::Pinned(parent.host_key().clone()),
             &Preferred::DEFAULT,
             Some(parent),
             Default::default(),
@@ -341,7 +341,7 @@ mod tests {
         let child = Session::negotiate(
             "127.0.0.1",
             target_port,
-            PinnedHost::Pinned(trusted),
+            crate::ssh::PinnedHost::Pinned(trusted),
             &Preferred::DEFAULT,
             Some(&parent),
             Default::default(),

@@ -127,7 +127,7 @@ impl HelpTopic {
     fn dialog(app: &App) -> Option<Self> {
         match &app.operations.dialog {
             Some(Dialog::Operation(dialog)) => Some(Self::Operation(dialog.plan.operation)),
-            Some(Dialog::Exit { .. }) => Some(Self::Exit),
+            Some(Dialog::Exit { .. } | Dialog::SftpExit { .. }) => Some(Self::Exit),
             Some(Dialog::IncidentExit { .. }) => Some(Self::Incident),
             None => None,
         }

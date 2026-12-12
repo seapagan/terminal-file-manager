@@ -71,6 +71,9 @@ run_contract() {
         missing=1
         export TFM_SSH_INTEROP_RELATIVE_READLINK=0
     fi
+    if [[ "$1" == sftpgo ]]; then
+        export TFM_SSH_INTEROP_SFTPGO=1
+    fi
     export TFM_SSH_INTEROP_HOST=server TFM_SSH_INTEROP_PORT=2022 TFM_SSH_INTEROP_ROOT="$root"
     export TFM_SSH_INTEROP_MISSING_METADATA="$missing" TFM_SSH_INTEROP_CLIENT=/opt/tfm-ssh/tfm
     TFM_SSH_INTEROP_PASSPHRASE=$(cat "$root/passphrase")
@@ -82,9 +85,12 @@ run_contract() {
     if [[ "$1" == debian ]]; then
         wait_for_ssh 2023
         wait_for_ssh 2024
+        wait_for_ssh 2025
         TFM_SSH_INTEROP_PORT=2023 \
             run_counted_contract 1 30s --ignored --exact openssh_mfa
         run_counted_contract 1 45s --ignored --exact openssh_proxyjump
+        TFM_SSH_INTEROP_PORT=2025 \
+            run_counted_contract 1 45s --ignored --exact interoperability::primitives::extension_free_staging
     fi
 }
 
