@@ -149,6 +149,7 @@ mod tests {
         pool.install_ssh(1, session);
         let owner = pool.operation_lease(1).unwrap();
         check_browser_upload(&app, &pool);
+        check_browser_download(&app, &pool);
         pool.install_connection(0, owner.clone());
         let plan = approve_transfer(&app, &pool).unwrap();
         let cancelled = approve_transfer(&app, &pool).unwrap();
@@ -225,6 +226,126 @@ mod tests {
         assert_eq!(refresh.len(), 1);
         assert_eq!(refresh[0].pane, 1);
         assert_eq!(refresh[0].generation, generation + 1);
+    }
+
+    fn check_browser_download(ssh_app: &App, pool: &crate::workers::Pool) {
+        use crate::operations::{OperationPath, QueueTestDriver, SftpRoute, Update};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut app = download_app(ssh_app, root.path());
+        app.dual = true;
+        app.active = 1;
+        let mut c = Controller::new(
+            app,
+            Bindings::new(&Default::default()).unwrap(),
+            Settings::default(),
+        );
+        browser_key(&mut c, KeyCode::F(5));
+        let mut driver = QueueTestDriver::new();
+        super::super::operations::submit_with_pool(&mut c, &mut driver.queue, pool);
+        let job = &c.app.operations.history[0];
+        assert_eq!(
+            job.plan.approved_sftp_route().unwrap().0,
+            SftpRoute::Download
+        );
+        let (OperationPath::Sftp(source), Some(OperationPath::Local(target))) =
+            job.plan.operation_paths(&job.plan.operands[0]).unwrap()
+        else {
+            panic!("expected an SSH source and a native destination");
+        };
+        assert_eq!(source.as_bytes(), b"/source/report.txt");
+        assert_eq!(target, root.path().join("report.txt"));
+
+        let id = job.id;
+        driver.queue.cancel(id);
+        driver.pump();
+        let record = finished_record(&mut driver.queue, id);
+        let refresh = c.complete_operation(Update::Finished { id, record });
+        assert_eq!(
+            refresh
+                .iter()
+                .map(|request| request.pane)
+                .collect::<Vec<_>>(),
+            [0]
+        );
+        assert!(!target.exists());
+        check_download_retry(&mut c, &mut driver, pool, id);
+    }
+
+    fn check_download_retry(
+        c: &mut Controller,
+        driver: &mut crate::operations::QueueTestDriver,
+        pool: &crate::workers::Pool,
+        previous: u64,
+    ) {
+        let offline = crate::workers::Pool::new(Default::default()).unwrap();
+        browser_key(c, KeyCode::F(9));
+        browser_key(c, KeyCode::Char('r'));
+        super::super::operations::submit_with_pool(c, &mut driver.queue, &offline);
+        assert_eq!(c.app.operations.history.len(), 1);
+        assert_eq!(
+            c.app.operations.last_error.as_deref(),
+            Some("Connect to the approved authenticated SSH endpoint")
+        );
+
+        browser_key(c, KeyCode::Char('r'));
+        super::super::operations::submit_with_pool(c, &mut driver.queue, pool);
+        let jobs = &c.app.operations.history;
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[1].retry_of, Some(previous));
+        assert_eq!(
+            jobs[1]
+                .plan
+                .operation_paths(&jobs[1].plan.operands[0])
+                .unwrap(),
+            jobs[0]
+                .plan
+                .operation_paths(&jobs[0].plan.operands[0])
+                .unwrap()
+        );
+        let id = jobs[1].id;
+        driver.queue.cancel(id);
+        driver.pump();
+        assert_eq!(
+            finished_record(&mut driver.queue, id).entries[0].outcome,
+            crate::operations::Outcome::Cancelled
+        );
+    }
+
+    fn browser_key(c: &mut Controller, code: KeyCode) {
+        let geometry = ui::geometry(&c.app, Rect::new(0, 0, 120, 30));
+        c.handle(
+            Event::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+            &geometry,
+            Default::default(),
+        );
+    }
+
+    fn download_app(ssh_app: &App, local: &std::path::Path) -> App {
+        let mut app = App::new(local.into());
+        let snapshot =
+            crate::fs::list(local, &crate::fs::IgnoreContext::isolated(), &false.into()).unwrap();
+        app.complete_listing(0, 1, Ok(snapshot));
+        let (endpoint, identity, raw) = ssh_app.panes[1].sftp_operation_location().unwrap();
+        app.install_sftp(
+            1,
+            raw.into(),
+            std::iter::empty(),
+            endpoint.clone(),
+            identity.clone(),
+        );
+        app.panes[1].entries = vec![crate::fs::Entry::from_sftp_metadata(
+            "/source/report.txt".into(),
+            "report.txt".into(),
+            russh_sftp::protocol::FileAttributes {
+                permissions: Some(0o100644),
+                ..Default::default()
+            },
+            0,
+        )];
+        app.panes[1].visible = vec![0];
+        app.panes[1].select_all();
+        app
     }
 
     fn request_upload(c: &mut Controller) {

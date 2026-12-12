@@ -473,6 +473,9 @@ mod tests {
         coordinator.release(1);
         assert!(coordinator.acquire(2, &waiting).unwrap());
     }
+
+    mod reservations;
+
     #[test]
     fn sftp_claims_use_raw_components_and_verified_service_identity() {
         use crate::ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint};

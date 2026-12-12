@@ -266,3 +266,6 @@ async fn observe(path: &SftpPath, leases: &[std::sync::Arc<crate::workers::Conne
         Err(_) => "could not be inspected".into(),
     }
 }
+
+#[cfg(test)]
+mod tests;

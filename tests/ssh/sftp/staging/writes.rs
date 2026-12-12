@@ -345,3 +345,30 @@ async fn large_stream_stays_within_one_bounded_write_request() {
     ssh.disconnect().await.unwrap();
     peer.server_finished().await.unwrap();
 }
+
+#[tokio::test]
+async fn exclusive_open_rejection_leaves_the_existing_file_untouched() {
+    let (peer, state, _events) = start([Some(Failure::ExclusiveCollision)]).await;
+    state.lock().unwrap().writes = b"sentinel".to_vec();
+    let session = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
+    let Err(failure) = session.stage_sftp_reader(STAGE, &b"new"[..], 3, None).await else {
+        panic!("exclusive open unexpectedly succeeded");
+    };
+    assert_eq!(failure.path.as_bytes(), STAGE);
+    assert_eq!(
+        failure.writer,
+        terminal_file_manager::ssh::SftpWriterState::Absent
+    );
+    assert_eq!(failure.acknowledged_bytes, 0);
+    assert!(matches!(failure.error, SftpMutation::Failed(error)
+        if error.kind() == ErrorKind::Other));
+    {
+        let state = state.lock().unwrap();
+        assert_eq!(state.writes, b"sentinel");
+        assert_eq!(state.write_requests, 0);
+        assert_eq!(state.close_requests, 0);
+        assert_eq!(state.remove_requests, 0);
+    }
+    session.disconnect().await.unwrap();
+    peer.server_finished().await.unwrap();
+}

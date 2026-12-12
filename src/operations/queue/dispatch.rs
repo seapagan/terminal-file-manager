@@ -133,3 +133,6 @@ fn claim(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

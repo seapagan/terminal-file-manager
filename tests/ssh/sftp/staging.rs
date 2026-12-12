@@ -26,6 +26,8 @@ const FINAL: &[u8] = b"/staging/output";
 const LINK: &[u8] = b"/staging/link-\xff";
 
 enum Failure {
+    ExclusiveCollision,
+    DiscardOwnedStage,
     Write,
     WriteNoAck,
     WriteAndRejectClose,
@@ -36,6 +38,7 @@ enum Failure {
     Publish,
     UnsupportedLink,
     UnsupportedLinkWithCollision,
+    UnsupportedReplaceWithChangedParent,
     DeniedLink,
     UnsupportedReplace,
     BadSize,
@@ -89,7 +92,11 @@ impl sftp::Handler for Fixture {
             version.extensions.insert(LIMITS.into(), "1".into());
         }
         match self.failure {
-            Some(Failure::HoldRename(..) | Failure::UnsupportedReplace) => {
+            Some(
+                Failure::HoldRename(..)
+                | Failure::UnsupportedReplace
+                | Failure::UnsupportedReplaceWithChangedParent,
+            ) => {
                 version.extensions.insert(POSIX_RENAME.into(), "1".into());
             }
             Some(
@@ -123,6 +130,9 @@ impl sftp::Handler for Fixture {
                 (OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE).bits()
             );
             assert_eq!(attrs.permissions, Some(0o600));
+            if matches!(self.failure, Some(Failure::ExclusiveCollision)) {
+                return Err(StatusCode::Failure.into());
+            }
         }
         Ok(Handle {
             id,
@@ -240,9 +250,17 @@ impl sftp::Handler for Fixture {
         Ok(ok(id))
     }
 
-    async fn remove(&mut self, _: u32, _: SftpString) -> Result<Status, Self::Error> {
-        self.state.lock().unwrap().remove_requests += 1;
-        Err(StatusCode::PermissionDenied.into())
+    async fn remove(&mut self, id: u32, path: SftpString) -> Result<Status, Self::Error> {
+        let mut state = self.state.lock().unwrap();
+        state.remove_requests += 1;
+        if !matches!(self.failure, Some(Failure::DiscardOwnedStage)) {
+            return Err(StatusCode::PermissionDenied.into());
+        }
+        assert_eq!(state.private_stage.as_ref(), Some(&path));
+        assert_eq!(state.last_stat.as_ref(), Some(&path));
+        state.private_stage = None;
+        state.writes.clear();
+        Ok(ok(id))
     }
 
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {

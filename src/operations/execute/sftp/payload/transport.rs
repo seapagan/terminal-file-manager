@@ -1,0 +1,166 @@
+use super::*;
+use crate::ssh::{Session, SftpVerification};
+#[cfg(unix)]
+use russh_sftp::protocol::SftpString;
+
+// The leaf owns verification, publication policy and recovery. The transport
+// supplies observations and performs individual requests.
+pub(in crate::operations::execute::sftp) trait Transport {
+    type Stage: UploadStage;
+
+    async fn stat(&mut self, path: &SftpPath) -> io::Result<FileAttributes>;
+    #[cfg(unix)]
+    async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString>;
+    async fn read(
+        &mut self,
+        path: &SftpPath,
+        size: u64,
+        sink: &mut (impl AsyncWrite + Unpin),
+        cancel: &AtomicBool,
+    ) -> io::Result<()>;
+    async fn stage(
+        &mut self,
+        path: &SftpPath,
+        reader: impl AsyncRead + Unpin,
+        size: u64,
+        options: SftpStageOptions,
+        cancel: &AtomicBool,
+    ) -> Result<Self::Stage, SftpStageFailure>;
+}
+
+pub(in crate::operations::execute::sftp) type Publication<T> =
+    Result<Option<T>, Box<(SftpMutation, Option<T>)>>;
+
+pub(in crate::operations::execute::sftp) trait UploadStage:
+    Sized
+{
+    fn path(&self) -> &[u8];
+    fn attributes(&self) -> &FileAttributes;
+    fn verification(&self) -> SftpVerification;
+    fn approves(&self, previous: Option<&FileAttributes>) -> bool;
+    async fn publish(
+        self,
+        destination: &SftpPath,
+        mode: SftpCommit,
+        cancel: &AtomicBool,
+    ) -> Publication<Self>;
+    async fn discard(self) -> Result<(), SftpMutation>;
+}
+
+// Keep job-side state and request borrowing independent. In production both
+// point at the same authenticated session.
+pub(in crate::operations::execute::sftp) trait JobContext {
+    fn cancel(&self) -> &AtomicBool;
+    fn stream_context(&mut self) -> (&AtomicBool, &mut dyn FnMut(Event) -> Decision);
+    fn checksum(&self) -> bool;
+    fn notify(&mut self) -> &mut dyn FnMut(Event) -> Decision;
+    fn remote_error(&mut self, error: io::Error) -> Failure;
+    async fn check_source_parents(&mut self, source: &SftpPath) -> safety::Result<()>;
+}
+
+impl<T: super::super::transport::TransferTransport> JobContext for Worker<'_, T> {
+    fn cancel(&self) -> &AtomicBool {
+        self.cancel
+    }
+
+    fn stream_context(&mut self) -> (&AtomicBool, &mut dyn FnMut(Event) -> Decision) {
+        (self.cancel, self.notify)
+    }
+
+    fn checksum(&self) -> bool {
+        self.options.checksum
+    }
+
+    fn notify(&mut self) -> &mut dyn FnMut(Event) -> Decision {
+        self.notify
+    }
+
+    fn remote_error(&mut self, error: io::Error) -> Failure {
+        Worker::remote_error(self, error)
+    }
+
+    async fn check_source_parents(&mut self, source: &SftpPath) -> safety::Result<()> {
+        self.check_parents(&OperationPath::Sftp(source.clone()))
+            .await
+    }
+}
+
+impl<'session> Transport for &'session Session {
+    type Stage = SftpStage<'session>;
+
+    async fn stat(&mut self, path: &SftpPath) -> io::Result<FileAttributes> {
+        self.lstat_sftp(path.as_bytes()).await
+    }
+
+    #[cfg(unix)]
+    async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString> {
+        self.read_link_sftp(path.as_bytes()).await
+    }
+
+    async fn read(
+        &mut self,
+        path: &SftpPath,
+        size: u64,
+        sink: &mut (impl AsyncWrite + Unpin),
+        cancel: &AtomicBool,
+    ) -> io::Result<()> {
+        cancellable(cancel, |cancelled| {
+            self.read_sftp_into(path.as_bytes(), size, sink, cancelled)
+        })
+        .await
+    }
+
+    async fn stage(
+        &mut self,
+        path: &SftpPath,
+        reader: impl AsyncRead + Unpin,
+        size: u64,
+        options: SftpStageOptions,
+        cancel: &AtomicBool,
+    ) -> Result<Self::Stage, SftpStageFailure> {
+        let session = *self;
+        cancellable(cancel, |cancelled| {
+            session.stage_sftp_destination(path.as_bytes(), reader, size, options, cancelled)
+        })
+        .await
+    }
+}
+
+impl UploadStage for SftpStage<'_> {
+    fn path(&self) -> &[u8] {
+        self.path()
+    }
+
+    fn attributes(&self) -> &FileAttributes {
+        self.attributes()
+    }
+
+    fn verification(&self) -> SftpVerification {
+        self.verification()
+    }
+
+    fn approves(&self, previous: Option<&FileAttributes>) -> bool {
+        self.require_destination(previous).is_ok()
+    }
+
+    async fn publish(
+        self,
+        destination: &SftpPath,
+        mode: SftpCommit,
+        cancel: &AtomicBool,
+    ) -> Publication<Self> {
+        cancellable(cancel, |cancelled| {
+            self.publish_with_stage(destination.as_bytes(), mode, cancelled)
+        })
+        .await
+        .map(|publication| publication.remaining_stage)
+        .map_err(|rejection| {
+            let (failure, stage) = *rejection;
+            Box::new((failure.error, stage))
+        })
+    }
+
+    async fn discard(self) -> Result<(), SftpMutation> {
+        self.discard(None).await
+    }
+}

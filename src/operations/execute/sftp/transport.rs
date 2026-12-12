@@ -1,0 +1,104 @@
+//! Transport operations used by the executor. Payload staging stays with the Session adapter.
+use super::*;
+use std::path::Path;
+
+pub(super) trait TransferTransport: Sized {
+    fn is_closed(&self) -> bool;
+    async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes>;
+    async fn read_link(&self, path: &[u8]) -> io::Result<SftpString>;
+    async fn list(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<impl Iterator<Item = Entry> + use<Self>>;
+    async fn mkdir(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> std::result::Result<(), SftpMutation>;
+    async fn remove(
+        &self,
+        path: &[u8],
+        expected: &FileAttributes,
+        directory: bool,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> std::result::Result<(), SftpMutation>;
+    async fn upload(
+        worker: &mut Worker<'_, Self>,
+        source: &Entry,
+        destination: &SftpPath,
+        previous: Option<&FileAttributes>,
+        result: &mut EntryResult,
+    ) -> Result<FileAttributes>;
+    async fn download(
+        worker: &mut Worker<'_, Self>,
+        source: &SftpPath,
+        attrs: &FileAttributes,
+        destination: &Path,
+        previous: Option<&Entry>,
+        result: &mut EntryResult,
+    ) -> Result<Entry>;
+}
+
+impl TransferTransport for Session {
+    fn is_closed(&self) -> bool {
+        Session::is_closed(self)
+    }
+
+    async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes> {
+        self.lstat_sftp(path).await
+    }
+
+    async fn read_link(&self, path: &[u8]) -> io::Result<SftpString> {
+        self.read_link_sftp(path).await
+    }
+
+    async fn list(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<impl Iterator<Item = Entry> + use<>> {
+        let (_, children) = self.list_sftp_operation(path, cancelled).await?;
+        Ok(children.map(|child| Entry::from_sftp(child, 0)))
+    }
+
+    async fn mkdir(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> std::result::Result<(), SftpMutation> {
+        self.mkdir_sftp_operation(path, cancelled).await
+    }
+
+    async fn remove(
+        &self,
+        path: &[u8],
+        expected: &FileAttributes,
+        directory: bool,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> std::result::Result<(), SftpMutation> {
+        self.remove_sftp_operation(path, expected, directory, cancelled)
+            .await
+    }
+
+    async fn upload(
+        worker: &mut Worker<'_, Self>,
+        source: &Entry,
+        destination: &SftpPath,
+        previous: Option<&FileAttributes>,
+        result: &mut EntryResult,
+    ) -> Result<FileAttributes> {
+        payload::upload(worker, source, destination, previous, result).await
+    }
+
+    async fn download(
+        worker: &mut Worker<'_, Self>,
+        source: &SftpPath,
+        attrs: &FileAttributes,
+        destination: &Path,
+        previous: Option<&Entry>,
+        result: &mut EntryResult,
+    ) -> Result<Entry> {
+        payload::download(worker, source, attrs, destination, previous, result).await
+    }
+}

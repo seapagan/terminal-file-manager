@@ -352,12 +352,115 @@ pub(super) fn native_protocol_name(name: &std::ffi::OsStr) -> io::Result<&[u8]> 
         .ok_or_else(|| invalid("Native filename is not Unicode"))
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::fs::Entry;
     use russh_sftp::protocol::FileAttributes;
 
+    fn path(raw: &[u8]) -> io::Result<SftpPath> {
+        SftpPath::new(
+            Endpoint::parse("person@[::1]:2200").unwrap(),
+            crate::ssh::FilesystemIdentity {
+                host_key: russh::keys::ssh_key::Fingerprint::Sha256([7; 32]),
+                authentication: crate::ssh::Authentication::Password,
+            },
+            raw,
+        )
+    }
+
+    #[test]
+    fn remote_components_preserve_identity_and_reject_namespace_escape() {
+        let root = path(b"/").unwrap();
+        let directory = root.child(b"parent").unwrap();
+        let leaf = directory.child(b"child%\xff").unwrap();
+        assert!(root.parent().is_none());
+        assert_eq!(directory.parent(), Some(root.clone()));
+        assert_eq!(leaf.parent(), Some(directory.clone()));
+        assert_eq!(leaf.filename(), b"child%\xff");
+        assert_eq!(
+            OperationPath::Sftp(leaf.clone()).to_string(),
+            "sftp://person@[::1]:2200/parent/child%25%FF",
+        );
+        for invalid in [
+            b"relative".as_slice(),
+            b"/parent//child",
+            b"/../child",
+            b"/x/.",
+            b"/a\0b",
+        ] {
+            assert_eq!(
+                path(invalid).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        for invalid in [
+            b"".as_slice(),
+            b".",
+            b"..",
+            b"nested/item",
+            b"embedded\0nul",
+        ] {
+            assert_eq!(
+                directory.child(invalid).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
+
+    #[test]
+    fn listing_and_recovery_paths_must_remain_in_the_approved_directory() {
+        let root = path(b"/approved").unwrap();
+        let child = root.child(b"item").unwrap();
+        let entry = |raw: &[u8]| {
+            Entry::from_sftp_metadata(
+                raw.into(),
+                b"item".as_slice().into(),
+                FileAttributes::default(),
+                0,
+            )
+        };
+        assert_eq!(
+            root.listed_child(entry(child.as_bytes()).remote.as_ref().unwrap())
+                .unwrap(),
+            child
+        );
+        let outside = entry(b"/other/item");
+        assert!(root.listed_child(outside.remote.as_ref().unwrap()).is_err());
+        let stage = child.raw_sibling(b"/approved/.tfm-stage-\xff").unwrap();
+        assert_eq!(stage.parent(), Some(root));
+        for invalid in [
+            child.as_bytes(),
+            b"/outside/.tfm-stage-1",
+            b"/approved/sub/.tfm-stage-2",
+        ] {
+            assert!(child.raw_sibling(invalid).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn representable_unix_download_names_preserve_the_protocol_bytes() {
+        let name = b"name-';\xff".as_slice();
+        let entry = Entry::from_sftp_metadata(
+            [b"/source/".as_slice(), name].concat().into(),
+            name.into(),
+            FileAttributes::default(),
+            0,
+        );
+        let target = download_target(
+            std::path::Path::new("/destination"),
+            entry.remote.as_ref().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            native_protocol_name(target.file_name().unwrap()).unwrap(),
+            name
+        );
+        assert_eq!(protocol_name(&entry).unwrap(), name);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn unsafe_windows_names_are_refused_without_rewriting_the_operand() {
         for name in [

@@ -30,13 +30,18 @@ mod conflicts;
 mod directories;
 mod payload;
 mod recovery;
+mod transport;
+use transport::TransferTransport;
+
+#[cfg(test)]
+mod tests;
 
 pub(in crate::operations) async fn execute(
     plan: &Plan,
     options: Options,
     cancel: &AtomicBool,
     leases: &[Arc<Connection>],
-    mut notify: impl FnMut(Event) -> Decision,
+    notify: impl FnMut(Event) -> Decision,
 ) -> Record {
     let sftp = plan.sftp.as_ref().expect("approved SFTP plan");
     let root = match sftp.route {
@@ -44,7 +49,7 @@ pub(in crate::operations) async fn execute(
         SftpRoute::Upload => sftp.destination.as_ref(),
         _ => None,
     };
-    let Some(session) =
+    let Some(connection) =
         root.and_then(|root| leases.iter().find(|lease| root.matches_connection(lease)))
     else {
         return queue::unsuccessful(
@@ -53,6 +58,17 @@ pub(in crate::operations) async fn execute(
             "Approved Local ↔ SSH route or connection unavailable",
         );
     };
+    let session: &Session = connection;
+    execute_with_transport(plan, options, cancel, session, notify).await
+}
+
+async fn execute_with_transport(
+    plan: &Plan,
+    options: Options,
+    cancel: &AtomicBool,
+    session: &impl TransferTransport,
+    mut notify: impl FnMut(Event) -> Decision,
+) -> Record {
     if let Err(error) = plan.validate_directories() {
         return queue::unsuccessful(plan, error.outcome, &error.detail);
     }
@@ -75,8 +91,8 @@ pub(in crate::operations) async fn execute(
     worker.record
 }
 
-struct Worker<'a> {
-    session: &'a Session,
+struct Worker<'a, T = Session> {
+    session: &'a T,
     options: Options,
     cancel: &'a AtomicBool,
     notify: &'a mut dyn FnMut(Event) -> Decision,
@@ -120,7 +136,7 @@ impl Item {
     }
 }
 
-impl Worker<'_> {
+impl<T: TransferTransport> Worker<'_, T> {
     async fn run(&mut self) {
         for operand in &self.plan.operands {
             let Ok(path) = self.plan.operation_source(operand) else {
@@ -288,7 +304,7 @@ impl Worker<'_> {
         let local = native_parents(&source.path, destination)?;
         let committed = match (&source.path, destination) {
             (OperationPath::Local(_), OperationPath::Sftp(path)) => {
-                let attrs = payload::upload(
+                let attrs = T::upload(
                     self,
                     &source.entry,
                     path,
@@ -299,7 +315,7 @@ impl Worker<'_> {
                 Item::remote(path, attrs)
             }
             (OperationPath::Sftp(path), OperationPath::Local(target)) => {
-                let entry = payload::download(
+                let entry = T::download(
                     self,
                     path,
                     source.attributes.as_ref().expect("remote source"),
@@ -321,7 +337,7 @@ impl Worker<'_> {
             OperationPath::Local(path) => {
                 Ok(safety::existing(path)?.map(|entry| Item::local(path, entry)))
             }
-            OperationPath::Sftp(path) => match self.session.lstat_sftp(path.as_bytes()).await {
+            OperationPath::Sftp(path) => match self.session.stat(path.as_bytes()).await {
                 Ok(attrs) => Ok(Some(Item::remote(path, attrs))),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(self.remote_error(error)),
@@ -339,7 +355,7 @@ impl Worker<'_> {
         {
             let target = self
                 .session
-                .read_link_sftp(path.as_bytes())
+                .read_link(path.as_bytes())
                 .await
                 .map_err(|error| self.remote_error(error))?;
             item.link_target = Some(target);
@@ -365,7 +381,7 @@ impl Worker<'_> {
                 if let Some(expected) = &item.link_target {
                     let target = self
                         .session
-                        .read_link_sftp(path.as_bytes())
+                        .read_link(path.as_bytes())
                         .await
                         .map_err(|error| self.remote_error(error))?;
                     if &target != expected {
@@ -386,7 +402,7 @@ impl Worker<'_> {
                     self.check_cancel()?;
                     let attrs = self
                         .session
-                        .lstat_sftp(directory.as_bytes())
+                        .stat(directory.as_bytes())
                         .await
                         .map_err(|error| self.remote_error(error))?;
                     if attrs.file_type() != FileType::Dir {

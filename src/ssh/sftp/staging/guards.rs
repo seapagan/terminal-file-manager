@@ -111,3 +111,53 @@ impl Parents {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacement_requires_matching_file_or_link_evidence() {
+        for permissions in [0o100600, 0o120777] {
+            let previous = FileAttributes {
+                permissions: Some(permissions),
+                size: Some(3),
+                mtime: Some(1),
+                ..FileAttributes::default()
+            };
+            let guard = Destination {
+                path: b"/raw-\xff".as_slice().into(),
+                previous: Some(previous.clone()),
+                parents: Parents(Vec::new()),
+            };
+            assert!(guard.approves(b"/raw-\xff"));
+            assert!(!guard.approves(b"/raw-\xfe"));
+            let mut observed = previous.clone();
+            observed.atime = Some(2);
+            guard.require_previous(Some(&observed)).unwrap();
+            validate_destination(Some(&guard), SftpCommit::Replace, Some(&observed)).unwrap();
+
+            observed.mtime = Some(2);
+            assert!(guard.require_previous(Some(&observed)).is_err());
+            assert!(
+                validate_destination(Some(&guard), SftpCommit::Replace, Some(&observed)).is_err()
+            );
+            assert!(validate_destination(Some(&guard), SftpCommit::Replace, None).is_err());
+            assert!(validate_destination(Some(&guard), SftpCommit::Publish, None).is_err());
+        }
+    }
+
+    #[test]
+    fn replacement_refuses_directories_even_with_matching_evidence() {
+        let directory = FileAttributes {
+            permissions: Some(0o40755),
+            ..FileAttributes::default()
+        };
+        let guard = Destination {
+            path: b"/directory".as_slice().into(),
+            previous: Some(directory.clone()),
+            parents: Parents(Vec::new()),
+        };
+        assert!(validate_destination(Some(&guard), SftpCommit::Replace, Some(&directory)).is_err());
+    }
+}

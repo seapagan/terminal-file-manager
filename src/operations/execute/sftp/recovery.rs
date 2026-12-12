@@ -1,6 +1,6 @@
 use super::*;
 
-impl Worker<'_> {
+impl<T: TransferTransport> Worker<'_, T> {
     pub(super) fn mutation_failure(
         &mut self,
         error: SftpMutation,

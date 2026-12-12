@@ -1,6 +1,6 @@
 use super::*;
 
-impl Worker<'_> {
+impl<T: TransferTransport> Worker<'_, T> {
     pub(super) async fn directory(
         &mut self,
         source: &Item,
@@ -71,14 +71,13 @@ impl Worker<'_> {
         path: &SftpPath,
         depth: usize,
     ) -> Result<bool> {
-        let (_, children) = cancellable(self.cancel, |cancelled| {
-            self.session.list_sftp_operation(path.as_bytes(), cancelled)
+        let children = cancellable(self.cancel, |cancelled| {
+            self.session.list(path.as_bytes(), cancelled)
         })
         .await
         .map_err(|error| self.remote_error(error))?;
         let mut complete = true;
-        for child in children {
-            let entry = Entry::from_sftp(child, 0);
+        for entry in children {
             let raw = entry.remote.as_ref().expect("remote listing");
             if matches!(raw.name.as_bytes(), b"." | b"..") {
                 continue;
@@ -151,8 +150,7 @@ impl Worker<'_> {
             OperationPath::Local(path) => create_native_directory(path)?,
             OperationPath::Sftp(path) => {
                 cancellable(self.cancel, |cancelled| {
-                    self.session
-                        .mkdir_sftp_operation(path.as_bytes(), cancelled)
+                    self.session.mkdir(path.as_bytes(), cancelled)
                 })
                 .await
                 .map_err(|error| {
@@ -213,7 +211,7 @@ impl Worker<'_> {
         match &source.path {
             OperationPath::Local(_) => remove_native(source, directory, result),
             OperationPath::Sftp(path) => cancellable(self.cancel, |cancelled| {
-                self.session.remove_sftp_operation(
+                self.session.remove(
                     path.as_bytes(),
                     source.attributes.as_ref().expect("remote source"),
                     directory,

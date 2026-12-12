@@ -28,8 +28,13 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 const CHUNK: usize = 64 * 1024;
 
-mod download;
-mod upload;
+pub(super) mod download;
+pub(super) mod transport;
+pub(super) mod upload;
+use transport::{JobContext, Transport, UploadStage};
+
+#[cfg(test)]
+pub(super) mod tests;
 pub(super) use download::download;
 pub(super) use upload::upload;
 
@@ -42,8 +47,8 @@ fn same_remote(expected: &FileAttributes, actual: &FileAttributes) -> bool {
         && expected.gid == actual.gid
 }
 
-fn progress(worker: &mut Worker<'_>, result: &EntryResult, stage: Stage) {
-    (worker.notify)(Event::SftpProgress {
+fn progress(worker: &mut impl JobContext, result: &EntryResult, stage: Stage) {
+    worker.notify()(Event::SftpProgress {
         source: result.source.clone(),
         destination: result.destination.clone().expect("approved destination"),
         stage,
@@ -74,7 +79,7 @@ fn note(result: &mut EntryResult, detail: &str) {
     result.detail.push_str(detail);
 }
 
-fn classify_remote_mutation(worker: &mut Worker<'_>, error: SftpMutation) -> Failure {
+fn classify_remote_mutation(worker: &mut impl JobContext, error: SftpMutation) -> Failure {
     match error {
         SftpMutation::Failed(error)
             if matches!(
@@ -119,8 +124,8 @@ fn unsupported(message: &'static str) -> Failure {
 // These adapters run on the dedicated queue thread that owns block_on. Each
 // poll does at most one bounded native I/O operation and holds no buffered data.
 
-fn require_link_checksum_supported(worker: &Worker<'_>) -> safety::Result<()> {
-    if worker.options.checksum {
+fn require_link_checksum_supported(worker: &impl JobContext) -> safety::Result<()> {
+    if worker.checksum() {
         return Err(unsupported(
             "Independent SHA-256 verification is unavailable for symlinks",
         ));

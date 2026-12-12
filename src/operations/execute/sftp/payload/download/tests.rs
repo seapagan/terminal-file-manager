@@ -1,0 +1,398 @@
+use super::*;
+use crate::operations::execute::sftp::payload::tests::*;
+use std::{cell::RefCell, sync::atomic::Ordering};
+
+struct Fixture {
+    _root: tempfile::TempDir,
+    path: std::path::PathBuf,
+    expected: FileAttributes,
+    wire: Wire,
+    result: EntryResult,
+}
+
+impl Fixture {
+    fn new(kind: EntryKind, expected: FileAttributes) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("download");
+        Self {
+            _root: root,
+            result: result(&path, false, kind),
+            path,
+            expected,
+            wire: Wire::default(),
+        }
+    }
+
+    fn regular(data: Vec<u8>) -> Self {
+        let mut fixture = Self::new(EntryKind::File, regular(data.len()));
+        fixture.wire.stats = [Ok(fixture.expected.clone()), Ok(fixture.expected.clone())].into();
+        fixture.wire.download = Some((data, Ok(())));
+        fixture
+    }
+
+    async fn run(
+        &mut self,
+        job: &mut Job<impl FnMut(Event) -> Decision>,
+        previous: Option<&Entry>,
+    ) -> safety::Result<Entry> {
+        download_leaf(
+            job,
+            &mut self.wire,
+            &remote(REMOTE),
+            &self.expected,
+            &self.path,
+            previous,
+            &mut self.result,
+        )
+        .await
+    }
+
+    fn assert_directory(&self, entries: usize) {
+        assert_eq!(
+            std::fs::read_dir(self._root.path()).unwrap().count(),
+            entries
+        );
+    }
+}
+
+#[tokio::test]
+async fn download_streams_verifies_metadata_and_publishes_regular_replacement() {
+    let bytes = payload();
+    let mut fixture = Fixture::regular(bytes.clone());
+    std::fs::write(&fixture.path, b"old").unwrap();
+    let previous = fs::inspect(&fixture.path);
+    let path = fixture.path.clone();
+    let route = (
+        fixture.result.source.clone(),
+        fixture.result.destination.clone().unwrap(),
+    );
+    let mut progress = Vec::new();
+    let mut job = Job::new(true, |event| {
+        match event {
+            Event::OwnedStage { payload, .. } => {
+                assert_eq!(payload.kind, EntryKind::File);
+                assert_eq!(std::fs::read(&path).unwrap(), b"old");
+            }
+            event => record_progress(event, &route, &mut progress),
+        }
+        Decision::Replace
+    });
+    let committed = fixture.run(&mut job, Some(&previous)).await.unwrap();
+    assert_eq!(job.parent_checks, 2);
+    let size = bytes.len() as u64;
+    assert_native_metadata(&committed, size);
+    assert_eq!(std::fs::read(&fixture.path).unwrap(), bytes);
+    assert!(fixture.result.checksum_verified);
+    assert_eq!(fixture.result.bytes, size);
+    assert!(fixture.result.recovery.is_none());
+    fixture.assert_directory(1);
+    assert_eq!(
+        progress,
+        [
+            (Stage::Reading, CHUNK as u64),
+            (Stage::Reading, 2 * CHUNK as u64),
+            (Stage::Reading, size),
+            (Stage::Verified, size),
+            (Stage::Committed, size)
+        ]
+    );
+}
+
+fn assert_native_metadata(committed: &Entry, size: u64) {
+    assert_eq!(committed.size, Some(size));
+    assert_eq!(committed.modified, Some(native_time(MTIME)));
+    assert_eq!(committed.accessed, Some(native_time(MTIME + 2)));
+    #[cfg(unix)]
+    assert_eq!(committed.mode.map(|mode| mode & 0o777), Some(0o640));
+}
+
+#[tokio::test]
+async fn download_missing_metadata_is_reported_without_checksum_or_replacement() {
+    let mut fixture = Fixture::regular(b"data".to_vec());
+    fixture.expected.atime = None;
+    fixture.expected.mtime = None;
+    fixture.wire.stats = [Ok(fixture.expected.clone()), Ok(fixture.expected.clone())].into();
+    fixture
+        .run(&mut Job::new(false, |_| Decision::Replace), None)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .result
+            .detail
+            .contains("omitted one or more file timestamps")
+    );
+    assert!(!fixture.result.checksum_verified);
+    assert_eq!(std::fs::read(&fixture.path).unwrap(), b"data");
+    fixture.assert_directory(1);
+}
+
+#[tokio::test]
+async fn download_partial_stream_and_size_mismatch_clean_up_without_replacing() {
+    for transport_error in [true, false] {
+        let mut fixture = Fixture::regular(b"full contents".to_vec());
+        let transfer = if transport_error {
+            Err(io::ErrorKind::BrokenPipe.into())
+        } else {
+            Ok(())
+        };
+        fixture.wire.download = Some((b"partial".to_vec(), transfer));
+        std::fs::write(&fixture.path, b"sentinel").unwrap();
+        let previous = fs::inspect(&fixture.path);
+        let mut job = Job::new(true, |event| {
+            assert!(matches!(
+                event,
+                Event::OwnedStage { .. }
+                    | Event::SftpProgress {
+                        stage: Stage::Reading,
+                        ..
+                    }
+            ));
+            Decision::Replace
+        });
+        let error = fixture.run(&mut job, Some(&previous)).await.unwrap_err();
+        if transport_error {
+            assert_eq!(error.outcome, Outcome::Failed);
+            assert_eq!(job.errors, [io::ErrorKind::BrokenPipe]);
+        } else {
+            assert_eq!(error.outcome, Outcome::Changed);
+            assert!(error.detail.contains("size differs"));
+        }
+        assert_eq!(fixture.result.bytes, 7);
+        assert!(!fixture.result.checksum_verified);
+        assert!(fixture.result.recovery.is_none());
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), b"sentinel");
+        fixture.assert_directory(1);
+    }
+}
+
+#[tokio::test]
+async fn download_independent_checksum_rejects_same_length_stage_corruption() {
+    let mut fixture = Fixture::regular(b"good".to_vec());
+    let mut stage_path = None;
+    let mut job = Job::new(true, |event| {
+        match event {
+            Event::OwnedStage { payload, .. } => stage_path = payload.path.clone(),
+            Event::SftpProgress {
+                stage: Stage::Reading,
+                ..
+            } => {
+                std::fs::write(stage_path.as_ref().unwrap(), b"evil").unwrap();
+            }
+            _ => panic!("unverified stage advanced"),
+        }
+        Decision::Replace
+    });
+    let error = fixture.run(&mut job, None).await.unwrap_err();
+    assert_eq!(error.outcome, Outcome::Changed);
+    assert!(error.detail.contains("SHA-256 differs"));
+    assert!(!fixture.result.checksum_verified);
+    fixture.assert_directory(0);
+}
+
+#[tokio::test]
+async fn download_source_change_or_disappearance_after_verification_prevents_commit() {
+    for observation in [Ok(regular(99)), Err(io::ErrorKind::NotFound.into())] {
+        let mut fixture = Fixture::regular(b"contents".to_vec());
+        fixture.wire.stats[1] = observation;
+        let mut stages = Vec::new();
+        let mut job = Job::new(false, |event| {
+            if let Event::SftpProgress { stage, .. } = event {
+                stages.push(stage);
+            }
+            Decision::Replace
+        });
+        let error = fixture.run(&mut job, None).await.unwrap_err();
+        assert_eq!(error.outcome, Outcome::Changed);
+        assert_eq!(job.parent_checks, 2);
+        assert_eq!(stages, [Stage::Reading, Stage::Verified]);
+        fixture.assert_directory(0);
+    }
+}
+
+#[tokio::test]
+async fn download_late_collision_preserves_new_occupant() {
+    let mut fixture = Fixture::regular(b"contents".to_vec());
+    let path = fixture.path.clone();
+    let mut job = Job::new(false, |event| {
+        if matches!(
+            event,
+            Event::SftpProgress {
+                stage: Stage::Verified,
+                ..
+            }
+        ) {
+            std::fs::write(&path, b"late occupant").unwrap();
+        }
+        Decision::Replace
+    });
+    assert_eq!(
+        fixture.run(&mut job, None).await.unwrap_err().outcome,
+        Outcome::Changed
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"late occupant");
+    fixture.assert_directory(1);
+}
+
+#[tokio::test]
+async fn download_refused_claim_stops_before_remote_io() {
+    let mut fixture = Fixture::regular(b"contents".to_vec());
+    let mut job = Job::new(false, |event| {
+        assert!(matches!(event, Event::OwnedStage { .. }));
+        Decision::Cancel
+    });
+    assert_eq!(
+        fixture.run(&mut job, None).await.unwrap_err().outcome,
+        Outcome::Changed
+    );
+    assert_eq!(job.parent_checks, 0);
+    assert!(fixture.wire.download.is_some());
+    assert_eq!(fixture.result.bytes, 0);
+    fixture.assert_directory(0);
+}
+
+#[tokio::test]
+async fn download_cancellation_during_stream_stops_writes_and_removes_stage() {
+    let mut fixture = Fixture::regular(payload());
+    let cancel = std::rc::Rc::new(AtomicBool::new(false));
+    let mut job = Job::new(true, |event| {
+        if matches!(
+            event,
+            Event::SftpProgress {
+                stage: Stage::Reading,
+                ..
+            }
+        ) {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        Decision::Replace
+    });
+    job.cancel = cancel.clone();
+    assert_eq!(
+        fixture.run(&mut job, None).await.unwrap_err().outcome,
+        Outcome::Cancelled
+    );
+    assert_eq!(fixture.result.bytes, CHUNK as u64);
+    assert!(!fixture.result.checksum_verified);
+    fixture.assert_directory(0);
+}
+
+#[tokio::test]
+async fn download_post_commit_cleanup_failure_retains_publication_evidence() {
+    let mut fixture = Fixture::regular(b"contents".to_vec());
+    let root_path = RefCell::new(None);
+    let mut job = Job::new(false, |event| {
+        if let Event::OwnedStage { root, .. } = event {
+            let path = root.local_path();
+            std::fs::write(path.join("unexpected"), b"occupant").unwrap();
+            root_path.replace(Some(path.clone()));
+        }
+        Decision::Replace
+    });
+    let error = fixture.run(&mut job, None).await.unwrap_err();
+    assert_eq!(error.outcome, Outcome::OutcomeUnknown);
+    let evidence = evidence(&fixture.result);
+    let root = root_path.into_inner().unwrap();
+    assert_eq!(evidence.stage, Some(OperationPath::Local(root.clone())));
+    assert_eq!(evidence.phase, SftpRecoveryPhase::StageCleanup);
+    assert_eq!(
+        evidence.last_acknowledged,
+        Some(SftpRecoveryPhase::Publication)
+    );
+    assert_eq!(evidence.acknowledged_bytes, 8);
+    assert_eq!(std::fs::read(root.join("unexpected")).unwrap(), b"occupant");
+    assert_eq!(std::fs::read(&fixture.path).unwrap(), b"contents");
+}
+
+fn link_attrs() -> FileAttributes {
+    FileAttributes {
+        permissions: Some(0o120777),
+        ..FileAttributes::default()
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn download_broken_raw_link_is_published_only_if_target_still_matches() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let raw = &b"missing-\xff"[..];
+    for changed in [false, true] {
+        let mut fixture = Fixture::new(EntryKind::Link, link_attrs());
+        fixture.wire.stats = [Ok(fixture.expected.clone()), Ok(fixture.expected.clone())].into();
+        let current = if changed { &b"changed"[..] } else { raw };
+        fixture.wire.links = [Ok(raw.into()), Ok(current.into())].into();
+        let mut stages = Vec::new();
+        let mut job = Job::new(false, |event| {
+            if let Event::SftpProgress { stage, bytes, .. } = event {
+                assert_eq!(bytes, 0);
+                stages.push(stage);
+            }
+            Decision::Replace
+        });
+        let result = fixture.run(&mut job, None).await;
+        assert_eq!(job.parent_checks, 2);
+        if changed {
+            let error = result.unwrap_err();
+            assert_eq!(error.outcome, Outcome::Changed);
+            assert!(error.detail.contains("target changed"));
+            assert_eq!(stages, [Stage::Verified]);
+            fixture.assert_directory(0);
+        } else {
+            assert_eq!(result.unwrap().kind, EntryKind::Link);
+            assert_eq!(
+                std::fs::read_link(&fixture.path)
+                    .unwrap()
+                    .as_os_str()
+                    .as_bytes(),
+                raw
+            );
+            assert_eq!(stages, [Stage::Verified, Stage::Committed]);
+            fixture.assert_directory(1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn download_refuses_unsupported_source_before_creating_stage() {
+    for (attrs, checksum, detail) in [
+        (link_attrs(), true, "SHA-256 verification is unavailable"),
+        (
+            FileAttributes {
+                size: None,
+                ..regular(0)
+            },
+            false,
+            "source size was unavailable",
+        ),
+        (
+            FileAttributes {
+                permissions: Some(0o040755),
+                ..FileAttributes::default()
+            },
+            false,
+            "not a verified regular file",
+        ),
+    ] {
+        let mut fixture = Fixture::new(EntryKind::File, attrs);
+        let mut job = Job::new(checksum, |_| panic!("unexpected event"));
+        let error = fixture.run(&mut job, None).await.unwrap_err();
+        assert_eq!(error.outcome, Outcome::Failed);
+        assert!(error.detail.contains(detail));
+        assert_eq!(job.parent_checks, 0);
+        fixture.assert_directory(0);
+    }
+}
+
+#[cfg(not(unix))]
+#[tokio::test]
+async fn download_rejects_links_without_native_type_evidence() {
+    let mut fixture = Fixture::new(EntryKind::Link, link_attrs());
+    let error = fixture
+        .run(&mut Job::new(false, |_| panic!("unexpected event")), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.outcome, Outcome::Failed);
+    assert!(error.detail.contains("native Windows link type"));
+    fixture.assert_directory(0);
+}

@@ -1,0 +1,286 @@
+use super::{transport::Publication, *};
+use crate::ssh::{Authentication, FilesystemIdentity, SftpVerification, endpoint::Endpoint};
+use russh::keys::ssh_key::Fingerprint;
+#[cfg(unix)]
+use russh_sftp::protocol::SftpString;
+use std::{collections::VecDeque, rc::Rc, sync::atomic::Ordering};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+pub(in crate::operations::execute::sftp) const MTIME: u32 = 1_700_000_000;
+pub(in crate::operations::execute::sftp) const REMOTE: &[u8] = b"/dir/item";
+pub(in crate::operations::execute::sftp) const STAGE: &[u8] = b"/dir/.stage";
+
+pub(in crate::operations::execute::sftp) fn remote(raw: &[u8]) -> SftpPath {
+    SftpPath::new(
+        Endpoint::parse("fixture@offline").unwrap(),
+        FilesystemIdentity {
+            host_key: Fingerprint::Sha256([7; 32]),
+            authentication: Authentication::Password,
+        },
+        raw,
+    )
+    .unwrap()
+}
+
+pub(in crate::operations::execute::sftp) fn regular(size: usize) -> FileAttributes {
+    FileAttributes {
+        size: Some(size as u64),
+        permissions: Some(0o100640),
+        mtime: Some(MTIME),
+        atime: Some(MTIME + 2),
+        ..FileAttributes::default()
+    }
+}
+
+pub(in crate::operations::execute::sftp) fn payload() -> Vec<u8> {
+    (0..CHUNK * 2 + 17).map(|i| (i % 251) as u8).collect()
+}
+
+pub(in crate::operations::execute::sftp) fn result(
+    local: &Path,
+    upload: bool,
+    kind: EntryKind,
+) -> EntryResult {
+    let mut source = OperationPath::Local(local.to_owned());
+    let mut destination = OperationPath::Sftp(remote(REMOTE));
+    if !upload {
+        std::mem::swap(&mut source, &mut destination);
+    }
+    EntryResult {
+        trash: None,
+        recovery: None,
+        source,
+        destination: Some(destination),
+        kind,
+        outcome: Outcome::Completed,
+        bytes: 0,
+        checksum_verified: false,
+        created_directory: false,
+        detail: String::new(),
+    }
+}
+
+pub(in crate::operations::execute::sftp) fn evidence(result: &EntryResult) -> &SftpRecovery {
+    let Some(Recovery::Sftp(evidence)) = &result.recovery else {
+        panic!("expected SFTP recovery evidence");
+    };
+    evidence
+}
+
+pub(super) fn record_progress(
+    event: Event,
+    route: &(OperationPath, OperationPath),
+    progress: &mut Vec<(Stage, u64)>,
+) {
+    let Event::SftpProgress {
+        source,
+        destination,
+        stage,
+        bytes,
+    } = event
+    else {
+        panic!("expected progress event");
+    };
+    assert_eq!((source, destination), *route);
+    progress.push((stage, bytes));
+}
+
+pub(in crate::operations::execute::sftp) struct Job<F> {
+    pub cancel: Rc<AtomicBool>,
+    pub checksum: bool,
+    pub notify: F,
+    pub parent_checks: usize,
+    pub errors: Vec<io::ErrorKind>,
+}
+
+impl<F: FnMut(Event) -> Decision> Job<F> {
+    pub fn new(checksum: bool, notify: F) -> Self {
+        Self {
+            checksum,
+            notify,
+            cancel: Rc::default(),
+            parent_checks: 0,
+            errors: Vec::new(),
+        }
+    }
+}
+
+impl<F: FnMut(Event) -> Decision> JobContext for Job<F> {
+    fn cancel(&self) -> &AtomicBool {
+        &self.cancel
+    }
+
+    fn stream_context(&mut self) -> (&AtomicBool, &mut dyn FnMut(Event) -> Decision) {
+        (&self.cancel, &mut self.notify)
+    }
+
+    fn checksum(&self) -> bool {
+        self.checksum
+    }
+
+    fn notify(&mut self) -> &mut dyn FnMut(Event) -> Decision {
+        &mut self.notify
+    }
+
+    fn remote_error(&mut self, error: io::Error) -> Failure {
+        self.errors.push(error.kind());
+        error.into()
+    }
+
+    async fn check_source_parents(&mut self, path: &SftpPath) -> safety::Result<()> {
+        assert_eq!(path.as_bytes(), REMOTE);
+        self.parent_checks += 1;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(in crate::operations::execute::sftp) struct Wire {
+    pub stats: VecDeque<io::Result<FileAttributes>>,
+    #[cfg(unix)]
+    pub links: VecDeque<io::Result<SftpString>>,
+    pub download: Option<(Vec<u8>, io::Result<()>)>,
+    pub upload: Option<Result<StageHandle, SftpStageFailure>>,
+    pub uploaded: Vec<u8>,
+    pub options: Option<SftpStageOptions>,
+}
+
+impl Transport for Wire {
+    type Stage = StageHandle;
+
+    async fn stat(&mut self, path: &SftpPath) -> io::Result<FileAttributes> {
+        assert_eq!(path.as_bytes(), REMOTE);
+        self.stats.pop_front().expect("unexpected stat")
+    }
+
+    #[cfg(unix)]
+    async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString> {
+        assert_eq!(path.as_bytes(), REMOTE);
+        self.links.pop_front().expect("unexpected readlink")
+    }
+
+    async fn read(
+        &mut self,
+        path: &SftpPath,
+        _: u64,
+        sink: &mut (impl AsyncWrite + Unpin),
+        _: &AtomicBool,
+    ) -> io::Result<()> {
+        assert_eq!(path.as_bytes(), REMOTE);
+        let (body, result) = self.download.take().expect("unexpected download");
+        let mut remaining = body.as_slice();
+        while !remaining.is_empty() {
+            let written = sink.write(remaining).await?;
+            assert_eq!(written, remaining.len().min(CHUNK));
+            remaining = &remaining[written..];
+        }
+        sink.shutdown().await?;
+        result
+    }
+
+    async fn stage(
+        &mut self,
+        path: &SftpPath,
+        mut reader: impl AsyncRead + Unpin,
+        size: u64,
+        options: SftpStageOptions,
+        cancel: &AtomicBool,
+    ) -> Result<Self::Stage, SftpStageFailure> {
+        assert_eq!(path.as_bytes(), REMOTE);
+        self.options = Some(options);
+        let stage = self.upload.take().expect("unexpected upload")?;
+        let mut buffer = vec![0; CHUNK * 2];
+        while (self.uploaded.len() as u64) < size {
+            let count = reader.read(&mut buffer).await.unwrap();
+            assert_eq!(
+                count as u64,
+                (size - self.uploaded.len() as u64).min(CHUNK as u64)
+            );
+            self.uploaded.extend_from_slice(&buffer[..count]);
+            if cancel.load(Ordering::Relaxed) {
+                let error = reader.read(&mut buffer).await.unwrap_err();
+                return Err(SftpStageFailure {
+                    path: STAGE.into(),
+                    writer: SftpWriterState::Closed,
+                    acknowledged_bytes: self.uploaded.len() as u64,
+                    error: SftpMutation::Failed(error),
+                });
+            }
+        }
+        assert_eq!(reader.read(&mut buffer).await.unwrap(), 0);
+        Ok(stage)
+    }
+}
+
+pub(in crate::operations::execute::sftp) struct StageHandle {
+    pub attributes: FileAttributes,
+    pub verification: SftpVerification,
+    pub approves: bool,
+    pub previous: Option<FileAttributes>,
+    pub publication: Result<bool, (SftpMutation, bool)>,
+    pub cleanup: Result<(), SftpMutation>,
+    pub operations: Rc<std::cell::RefCell<Vec<&'static str>>>,
+}
+
+impl StageHandle {
+    pub fn new(attributes: FileAttributes) -> Self {
+        Self {
+            attributes,
+            verification: SftpVerification {
+                checksum_verified: true,
+                metadata_supported: true,
+                file_synced: false,
+            },
+            approves: true,
+            previous: None,
+            publication: Ok(true),
+            cleanup: Ok(()),
+            operations: Rc::default(),
+        }
+    }
+}
+
+impl UploadStage for StageHandle {
+    fn path(&self) -> &[u8] {
+        STAGE
+    }
+
+    fn attributes(&self) -> &FileAttributes {
+        &self.attributes
+    }
+
+    fn verification(&self) -> SftpVerification {
+        self.verification
+    }
+
+    fn approves(&self, previous: Option<&FileAttributes>) -> bool {
+        match (previous, self.previous.as_ref()) {
+            (Some(actual), Some(expected)) => assert!(same_remote(expected, actual)),
+            (None, None) => {}
+            _ => panic!("unexpected approved destination"),
+        }
+        self.approves
+    }
+
+    async fn publish(
+        mut self,
+        path: &SftpPath,
+        mode: SftpCommit,
+        _: &AtomicBool,
+    ) -> Publication<Self> {
+        assert_eq!(path.as_bytes(), REMOTE);
+        self.operations.borrow_mut().push(match mode {
+            SftpCommit::Publish => "publish",
+            SftpCommit::Replace => "replace",
+        });
+        match std::mem::replace(&mut self.publication, Ok(false)) {
+            Ok(remaining) => Ok(remaining.then_some(self)),
+            Err((error, remaining)) => Err(Box::new((error, remaining.then_some(self)))),
+        }
+    }
+
+    async fn discard(self) -> Result<(), SftpMutation> {
+        self.operations.borrow_mut().push("discard");
+        self.cleanup
+    }
+}

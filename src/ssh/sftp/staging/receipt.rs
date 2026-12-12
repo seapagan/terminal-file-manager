@@ -72,3 +72,72 @@ fn rejected(error: &Error) -> bool {
         || matches!(error, Error::Status(status)
             if !matches!(status.status_code, StatusCode::NoConnection | StatusCode::ConnectionLost))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use russh_sftp::protocol::Status;
+
+    fn status(status_code: StatusCode) -> Error {
+        Error::Status(Status {
+            id: 1,
+            status_code,
+            error_message: String::new(),
+            language_tag: String::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn request_distinguishes_unsent_rejected_and_unacknowledged_mutations() {
+        let stopping = AtomicBool::new(true);
+        let mut pending = Pending {
+            stopping: &stopping,
+            operation: None,
+            stage_to_close: None,
+            progress: WriterProgress::default(),
+        };
+        let result = pending
+            .request::<()>("write", async { panic!("cancelled request was polled") })
+            .await;
+        assert!(matches!(result, Err(SftpMutation::Failed(error))
+            if error.kind() == io::ErrorKind::Interrupted));
+        assert_eq!(pending.operation, None);
+
+        stopping.store(false, Ordering::Relaxed);
+        for rejection in [
+            status(StatusCode::PermissionDenied),
+            Error::Limited("packet limit".into()),
+        ] {
+            let result = pending
+                .request::<()>("write", async { Err(rejection) })
+                .await;
+            assert!(matches!(result, Err(SftpMutation::Failed(_))));
+            assert_eq!(pending.operation, None);
+        }
+
+        for lost_reply in [
+            status(StatusCode::ConnectionLost),
+            status(StatusCode::NoConnection),
+            Error::UnexpectedPacket,
+        ] {
+            let result = pending
+                .request::<()>("write", async { Err(lost_reply) })
+                .await;
+            assert!(matches!(
+                result,
+                Err(SftpMutation::OutcomeUnknown {
+                    operation: "write",
+                    ..
+                })
+            ));
+            assert_eq!(pending.operation, Some("write"));
+        }
+
+        stopping.store(true, Ordering::Relaxed);
+        pending
+            .request("SFTP file close", async { Ok(()) })
+            .await
+            .unwrap();
+        assert_eq!(pending.operation, None);
+    }
+}

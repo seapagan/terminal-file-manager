@@ -7,60 +7,101 @@ pub(in crate::operations::execute::sftp) async fn upload(
     previous: Option<&FileAttributes>,
     result: &mut EntryResult,
 ) -> safety::Result<FileAttributes> {
-    fs::check_cancelled(worker.cancel)?;
+    let mut session = worker.session;
+    upload_leaf(worker, &mut session, source, destination, previous, result).await
+}
+
+pub(in crate::operations::execute::sftp) async fn upload_leaf(
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
+    source: &Entry,
+    destination: &SftpPath,
+    previous: Option<&FileAttributes>,
+    result: &mut EntryResult,
+) -> safety::Result<FileAttributes> {
+    fs::check_cancelled(worker.cancel())?;
     let parents = safety::Parents::capture(source.local_path())?;
-    let stage = match source.kind {
-        EntryKind::File => stage_regular_upload(worker, source, destination, result).await,
-        EntryKind::Link => {
-            require_link_checksum_supported(worker)?;
-            return Err(unsupported(
-                "SFTP symlink upload is unavailable without verified server operand order",
-            ));
-        }
-        _ => return Err(unsupported("Unsupported native upload entry")),
-    }?;
-    let path = OperationPath::Sftp(destination.raw_sibling(stage.path())?);
-    if let Err(mut error) = reserve_stage(worker, path.clone()) {
-        let mut evidence = publication_evidence(path, result.bytes);
+    require_regular_upload(worker, source.kind)?;
+    let stage = stage_regular_upload(worker, transport, source, destination, result).await?;
+    let evidence = claim_verified_upload(worker, destination, stage.path(), result)?;
+    let approved = stage
+        .approves(previous)
+        .then_some(())
+        .ok_or_else(|| safety::changed("SFTP destination changed since approval"))
+        .and_then(|()| fs::check_cancelled(worker.cancel()).map_err(Into::into))
+        .and_then(|()| parents.validate())
+        .and_then(|()| safety::revalidate(source, true));
+    if let Err(error) = approved {
+        discard_upload(stage, evidence, result).await?;
+        return Err(error);
+    }
+    let mode = previous.map_or(SftpCommit::Publish, |_| SftpCommit::Replace);
+    let committed = publish_upload(
+        worker,
+        transport,
+        stage,
+        destination,
+        mode,
+        result,
+        evidence,
+    )
+    .await?;
+    report_upload_atime(source, &committed, result);
+    Ok(committed)
+}
+
+fn claim_verified_upload(
+    worker: &mut impl JobContext,
+    destination: &SftpPath,
+    stage: &[u8],
+    result: &mut EntryResult,
+) -> safety::Result<SftpRecovery> {
+    let path = OperationPath::Sftp(destination.raw_sibling(stage)?);
+    let mut evidence = publication_evidence(path.clone(), result.bytes);
+    if let Err(mut error) = reserve_stage(worker, path) {
         evidence.phase = SftpRecoveryPhase::StageVerified;
         retain_stage(&mut error, result, evidence);
         return Err(error);
     }
     progress(worker, result, Stage::Verified);
-    let approved = stage
-        .require_destination(previous)
-        .map_err(|_| safety::changed("SFTP destination changed since approval"))
-        .and_then(|()| fs::check_cancelled(worker.cancel).map_err(Into::into))
-        .and_then(|()| parents.validate())
-        .and_then(|()| safety::revalidate(source, true));
-    let committed =
-        publish_upload(worker, stage, destination, previous, result, path, approved).await?;
-    report_upload_atime(source, &committed, result);
-    Ok(committed)
+    Ok(evidence)
 }
 
-async fn stage_regular_upload<'session>(
-    worker: &mut Worker<'session>,
+fn require_regular_upload(worker: &impl JobContext, kind: EntryKind) -> safety::Result<()> {
+    match kind {
+        EntryKind::File => Ok(()),
+        EntryKind::Link => {
+            require_link_checksum_supported(worker)?;
+            Err(unsupported(
+                "SFTP symlink upload is unavailable without verified server operand order",
+            ))
+        }
+        _ => Err(unsupported("Unsupported native upload entry")),
+    }
+}
+
+async fn stage_regular_upload<T: Transport>(
+    worker: &mut impl JobContext,
+    transport: &mut T,
     source: &Entry,
     destination: &SftpPath,
     result: &mut EntryResult,
-) -> safety::Result<SftpStage<'session>> {
+) -> safety::Result<T::Stage> {
     let file = open_upload(source)?;
     let size = file.metadata()?.len();
-    let options = upload_options(source, worker.options.checksum, result);
-    let reading = reading_progress(worker.notify, result);
+    let options = upload_options(source, worker.checksum(), result);
+    let (cancel, notify) = worker.stream_context();
+    let reading = reading_progress(notify, result);
     let reader = NativeReader {
         file,
-        cancel: worker.cancel,
+        cancel,
         bytes: 0,
         progress: reading,
     };
-    let session = worker.session;
-    let stage = cancellable(worker.cancel, |cancelled| {
-        session.stage_sftp_destination(destination.as_bytes(), reader, size, options, cancelled)
-    })
-    .await
-    .map_err(|failure| record_stage_failure(worker, destination, failure, result))?;
+    let stage = transport
+        .stage(destination, reader, size, options, cancel)
+        .await
+        .map_err(|failure| record_stage_failure(worker, destination, failure, result))?;
     result.bytes = size;
     result.checksum_verified = stage.verification().checksum_verified;
     if !stage.verification().metadata_supported {
@@ -73,7 +114,7 @@ async fn stage_regular_upload<'session>(
 }
 
 fn record_stage_failure(
-    worker: &mut Worker<'_>,
+    worker: &mut impl JobContext,
     destination: &SftpPath,
     failure: SftpStageFailure,
     result: &mut EntryResult,
@@ -116,12 +157,12 @@ fn record_stage_failure(
     error
 }
 
-fn reserve_stage(worker: &mut Worker<'_>, path: OperationPath) -> safety::Result<()> {
+fn reserve_stage(worker: &mut impl JobContext, path: OperationPath) -> safety::Result<()> {
     if !matches!(
-        (worker.notify)(Event::ReserveDestination(path)),
+        worker.notify()(Event::ReserveDestination(path)),
         Decision::Replace
     ) {
-        fs::check_cancelled(worker.cancel)?;
+        fs::check_cancelled(worker.cancel())?;
         return Err(safety::changed("Private SFTP staging claim refused"));
     }
     Ok(())
@@ -193,39 +234,39 @@ fn publication_evidence(path: OperationPath, bytes: u64) -> SftpRecovery {
 }
 
 async fn publish_upload(
-    worker: &mut Worker<'_>,
-    stage: SftpStage<'_>,
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
+    stage: impl UploadStage,
     destination: &SftpPath,
-    previous: Option<&FileAttributes>,
+    mode: SftpCommit,
     result: &mut EntryResult,
-    path: OperationPath,
-    approved: safety::Result<()>,
+    mut evidence: SftpRecovery,
 ) -> safety::Result<FileAttributes> {
-    let mut evidence = publication_evidence(path, result.bytes);
-    if let Err(error) = approved {
-        discard_upload(stage, evidence, result).await?;
-        return Err(error);
-    }
     let expected = stage.attributes().clone();
-    let mode = previous.map_or(SftpCommit::Publish, |_| SftpCommit::Replace);
-    let publication = cancellable(worker.cancel, |cancelled| {
-        stage.publish_with_stage(destination.as_bytes(), mode, cancelled)
-    })
-    .await;
+    let publication = stage.publish(destination, mode, worker.cancel()).await;
     let publication = match publication {
         Ok(publication) => publication,
         Err(rejection) => {
-            let (failure, stage) = *rejection;
-            return publication_failure(worker, stage, failure.error, mode, evidence, result).await;
+            let (error, stage) = *rejection;
+            return publication_failure(
+                worker,
+                transport,
+                stage,
+                error,
+                evidence,
+                result,
+                matches!(mode, SftpCommit::Publish),
+            )
+            .await;
         }
     };
     evidence.last_acknowledged = Some(SftpRecoveryPhase::Publication);
     progress(worker, result, Stage::Committed);
-    if let Some(stage) = publication.remaining_stage {
+    if let Some(stage) = publication {
         discard_upload(stage, evidence.clone(), result).await?;
     }
     evidence.stage = None;
-    let actual = observe_committed(worker, destination, &expected).await;
+    let actual = observe_committed(transport, destination, &expected).await;
     if actual
         .as_ref()
         .is_err_and(|error| error.outcome == Outcome::OutcomeUnknown)
@@ -236,14 +277,15 @@ async fn publish_upload(
 }
 
 async fn publication_failure(
-    worker: &mut Worker<'_>,
-    stage: Option<SftpStage<'_>>,
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
+    stage: Option<impl UploadStage>,
     cause: SftpMutation,
-    mode: SftpCommit,
     evidence: SftpRecovery,
     result: &mut EntryResult,
+    new_name: bool,
 ) -> safety::Result<FileAttributes> {
-    let check_collision = matches!(mode, SftpCommit::Publish)
+    let check_collision = new_name
         && matches!(&cause, SftpMutation::Failed(error) if error.kind() == io::ErrorKind::Other);
     let mut error = classify_remote_mutation(worker, cause);
     if let Some(stage) = stage {
@@ -254,8 +296,8 @@ async fn publication_failure(
                 cleanup
             })?;
         if check_collision
-            && let Some(path) = &result.destination
-            && worker.inspect(path).await.is_ok_and(|item| item.is_some())
+            && let Some(OperationPath::Sftp(path)) = &result.destination
+            && destination_appeared(worker, transport, path).await
         {
             return Err(safety::changed(
                 "SFTP destination appeared before publication",
@@ -265,6 +307,21 @@ async fn publication_failure(
         retain_stage(&mut error, result, evidence);
     }
     Err(error)
+}
+
+async fn destination_appeared(
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
+    path: &SftpPath,
+) -> bool {
+    match transport.stat(path).await {
+        Ok(_) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => {
+            worker.remote_error(error);
+            false
+        }
+    }
 }
 
 fn retain_stage(error: &mut Failure, result: &mut EntryResult, evidence: SftpRecovery) {
@@ -282,11 +339,11 @@ fn retain_stage(error: &mut Failure, result: &mut EntryResult, evidence: SftpRec
 }
 
 async fn discard_upload(
-    stage: SftpStage<'_>,
+    stage: impl UploadStage,
     mut evidence: SftpRecovery,
     result: &mut EntryResult,
 ) -> safety::Result<()> {
-    stage.discard(None).await.map_err(|error| {
+    stage.discard().await.map_err(|error| {
         evidence.phase = SftpRecoveryPhase::StageCleanup;
         let mut error = unknown(format!(
             "SFTP private stage cleanup unverified. {}",
@@ -298,11 +355,11 @@ async fn discard_upload(
 }
 
 async fn observe_committed(
-    worker: &Worker<'_>,
+    transport: &mut impl Transport,
     destination: &SftpPath,
     expected: &FileAttributes,
 ) -> safety::Result<FileAttributes> {
-    match worker.session.lstat_sftp(destination.as_bytes()).await {
+    match transport.stat(destination).await {
         Ok(actual) if same_remote(expected, &actual) => Ok(actual),
         Ok(_) => Err(committed_changed()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Err(committed_changed()),
@@ -335,3 +392,6 @@ impl<F: FnMut(u64) + Unpin> AsyncRead for NativeReader<'_, F> {
         Poll::Ready(Ok(()))
     }
 }
+
+#[cfg(test)]
+mod tests;

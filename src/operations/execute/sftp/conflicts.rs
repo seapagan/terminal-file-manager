@@ -1,7 +1,7 @@
 use super::*;
 use std::{cmp::Ordering as Age, time::SystemTime};
 
-impl Worker<'_> {
+impl<T: TransferTransport> Worker<'_, T> {
     pub(super) async fn resolve(
         &mut self,
         source: &Item,

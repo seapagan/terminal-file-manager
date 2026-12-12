@@ -313,9 +313,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn partial_download_retry_keeps_root_but_excludes_committed_children() {
-        let mut plan = Plan::mkdir("/local".into());
+    fn download_plan(path: &[u8], name: &[u8], permissions: u32) -> Plan {
+        let mut plan = Plan::mkdir("local".into());
         plan.operation = Operation::Move;
         plan.sftp = Some(operations::backend::SftpPlan {
             source: Some(remote(b"/source")),
@@ -324,14 +323,45 @@ mod tests {
             options: Default::default(),
         });
         plan.operands = vec![Entry::from_sftp_metadata(
-            b"/source/tree".as_slice().into(),
-            b"tree".as_slice().into(),
+            path.into(),
+            name.into(),
             FileAttributes {
-                permissions: Some(0o40755),
+                permissions: Some(permissions),
                 ..Default::default()
             },
             0,
         )];
+        plan
+    }
+
+    #[test]
+    fn download_rejects_an_operand_outside_the_approved_remote_directory() {
+        let mut plan = download_plan(b"/other/file", b"file", 0o100644);
+        plan.incoming_name = Some("safe-name".into());
+        let error = plan.operation_paths(&plan.operands[0]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("outside the approved directory"));
+    }
+
+    #[test]
+    fn explicit_download_name_keeps_the_original_protocol_source() {
+        let name = b"file%\xff";
+        let path = b"/source/file%\xff";
+        let mut plan = download_plan(path, name, 0o100644);
+        plan.incoming_name = Some("renamed".into());
+        let (source, target) = plan.operation_paths(&plan.operands[0]).unwrap();
+        assert_eq!(source, OperationPath::Sftp(remote(path)));
+        assert_eq!(
+            target,
+            Some(OperationPath::Local(
+                std::path::Path::new("local").join("renamed")
+            ))
+        );
+    }
+
+    #[test]
+    fn partial_download_retry_keeps_root_but_excludes_committed_children() {
+        let plan = download_plan(b"/source/tree", b"tree", 0o40755);
         let record = Record {
             entries: vec![
                 result(b"/source/tree", EntryKind::Directory, Outcome::Changed),

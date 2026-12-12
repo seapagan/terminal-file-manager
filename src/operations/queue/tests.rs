@@ -319,6 +319,41 @@ fn unavailable_sftp_reconciliation_keeps_same_claims_without_touching_source() {
     );
 }
 
+#[test]
+fn sftp_plans_cannot_enter_native_submission_or_reconciliation_paths() {
+    let (_root, plan, record) = unavailable_sftp_fixture();
+    let mut driver = Driver::new();
+    let errors = [
+        driver
+            .queue
+            .submit(plan.clone(), Options::default())
+            .unwrap_err(),
+        driver.queue.preview(plan.clone()).unwrap_err(),
+        driver.queue.reconcile(7, plan, record).unwrap_err(),
+    ];
+    for error in errors {
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+    assert!(driver.queue.tokens.is_empty());
+    assert!(driver.submissions.try_recv().is_err());
+}
+
+#[test]
+fn remote_reconciliation_rejects_a_record_without_unresolved_remote_evidence() {
+    let (_root, plan, mut record) = unavailable_sftp_fixture();
+    record.entries[0].outcome = Outcome::Failed;
+    let mut driver = Driver::new();
+    let pool = crate::workers::Pool::new(Default::default()).unwrap();
+    let error = driver
+        .queue
+        .reconcile_sftp(7, plan, record, &pool)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("No unresolved SFTP evidence"));
+    assert!(driver.queue.tokens.is_empty());
+    assert!(driver.submissions.try_recv().is_err());
+}
+
 fn unavailable_sftp_fixture() -> (tempfile::TempDir, Plan, Record) {
     use super::super::{OperationPath, Recovery, SftpRecovery, SftpRecoveryPhase};
     use crate::ssh::SftpWriterState;

@@ -8,15 +8,49 @@ pub(in crate::operations::execute::sftp) async fn download(
     previous: Option<&Entry>,
     result: &mut EntryResult,
 ) -> safety::Result<Entry> {
-    fs::check_cancelled(worker.cancel)?;
+    let mut session = worker.session;
+    download_leaf(
+        worker,
+        &mut session,
+        source,
+        expected,
+        destination,
+        previous,
+        result,
+    )
+    .await
+}
+
+pub(in crate::operations::execute::sftp) async fn download_leaf(
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
+    source: &SftpPath,
+    expected: &FileAttributes,
+    destination: &Path,
+    previous: Option<&Entry>,
+    result: &mut EntryResult,
+) -> safety::Result<Entry> {
+    fs::check_cancelled(worker.cancel())?;
     if expected.file_type() == FileType::Symlink {
         require_link_checksum_supported(worker)?;
-        return download_link(worker, source, expected, destination, previous, result).await;
+        return download_link(
+            worker,
+            transport,
+            source,
+            expected,
+            destination,
+            previous,
+            result,
+        )
+        .await;
     }
     let size = regular_size(expected)?;
     safety::destination_matches(destination, previous)?;
     let mut stage = OwnedStage::create(destination, None)?;
-    let transfer = download_stage(worker, source, expected, &mut stage, size, result).await;
+    let transfer = download_stage(
+        worker, transport, source, expected, &mut stage, size, result,
+    )
+    .await;
     let committed =
         transfer.and_then(|()| commit_download(worker, &mut stage, destination, previous, result));
     finish_download(stage, committed, result)
@@ -24,7 +58,8 @@ pub(in crate::operations::execute::sftp) async fn download(
 
 #[cfg(unix)]
 async fn download_link(
-    worker: &mut Worker<'_>,
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
     source: &SftpPath,
     expected: &FileAttributes,
     destination: &Path,
@@ -35,10 +70,9 @@ async fn download_link(
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
     safety::destination_matches(destination, previous)?;
-    check_remote_source(worker, source, expected).await?;
-    let target = worker
-        .session
-        .read_link_sftp(source.as_bytes())
+    check_remote_source(worker, transport, source, expected).await?;
+    let target = transport
+        .read_link(source)
         .await
         .map_err(|error| worker.remote_error(error))?;
     let mut entry = Entry::from_sftp_metadata(
@@ -53,10 +87,9 @@ async fn download_link(
         claim_download(worker, &stage)?;
         verify_link_stage(&mut stage, target.as_bytes())?;
         progress(worker, result, Stage::Verified);
-        check_remote_source(worker, source, expected).await?;
-        let current = worker
-            .session
-            .read_link_sftp(source.as_bytes())
+        check_remote_source(worker, transport, source, expected).await?;
+        let current = transport
+            .read_link(source)
             .await
             .map_err(|error| worker.remote_error(error))?;
         if current != target {
@@ -83,7 +116,8 @@ fn verify_link_stage(stage: &mut OwnedStage, target: &[u8]) -> safety::Result<()
 
 #[cfg(not(unix))]
 async fn download_link(
-    _: &mut Worker<'_>,
+    _: &mut impl JobContext,
+    _: &mut impl Transport,
     _: &SftpPath,
     _: &FileAttributes,
     _: &Path,
@@ -135,7 +169,8 @@ fn finish_download(
 }
 
 async fn download_stage(
-    worker: &mut Worker<'_>,
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
     source: &SftpPath,
     expected: &FileAttributes,
     stage: &mut OwnedStage,
@@ -143,31 +178,31 @@ async fn download_stage(
     result: &mut EntryResult,
 ) -> safety::Result<()> {
     claim_download(worker, stage)?;
-    check_remote_source(worker, source, expected).await?;
+    check_remote_source(worker, transport, source, expected).await?;
     let file = stage.file.as_mut().expect("regular owned stage");
-    let digest = stream_download(worker, source, size, file, result).await?;
-    verify_download(file, expected, size, digest, worker.cancel, result)?;
+    let digest = stream_download(worker, transport, source, size, file, result).await?;
+    verify_download(file, expected, size, digest, worker.cancel(), result)?;
     stage.seal()?;
     progress(worker, result, Stage::Verified);
-    check_remote_source(worker, source, expected).await
+    check_remote_source(worker, transport, source, expected).await
 }
 
-fn claim_download(worker: &mut Worker<'_>, stage: &OwnedStage) -> safety::Result<()> {
-    if matches!((worker.notify)(stage.claim_event()), Decision::Cancel) {
-        fs::check_cancelled(worker.cancel)?;
+fn claim_download(worker: &mut impl JobContext, stage: &OwnedStage) -> safety::Result<()> {
+    if matches!(worker.notify()(stage.claim_event()), Decision::Cancel) {
+        fs::check_cancelled(worker.cancel())?;
         return Err(safety::changed("Private staging claim refused"));
     }
     Ok(())
 }
 
 fn commit_download(
-    worker: &mut Worker<'_>,
+    worker: &mut impl JobContext,
     stage: &mut OwnedStage,
     destination: &Path,
     previous: Option<&Entry>,
     result: &EntryResult,
 ) -> safety::Result<Entry> {
-    fs::check_cancelled(worker.cancel)?;
+    fs::check_cancelled(worker.cancel())?;
     safety::destination_matches(destination, previous)?;
     if let Err(error) = stage.commit(destination, previous.is_some()) {
         if error.outcome == Outcome::Failed {
@@ -182,14 +217,13 @@ fn commit_download(
 }
 
 async fn check_remote_source(
-    worker: &mut Worker<'_>,
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
     source: &SftpPath,
     expected: &FileAttributes,
 ) -> safety::Result<()> {
-    worker
-        .check_parents(&OperationPath::Sftp(source.clone()))
-        .await?;
-    match worker.session.lstat_sftp(source.as_bytes()).await {
+    worker.check_source_parents(source).await?;
+    match transport.stat(source).await {
         Ok(actual) if same_remote(expected, &actual) => Ok(()),
         Ok(_) => Err(safety::changed("SFTP source changed since approval")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -200,26 +234,24 @@ async fn check_remote_source(
 }
 
 async fn stream_download(
-    worker: &mut Worker<'_>,
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
     source: &SftpPath,
     size: u64,
     file: &mut File,
     result: &mut EntryResult,
 ) -> safety::Result<Option<Sha256>> {
-    let progress = reading_progress(worker.notify, result);
+    let digest = worker.checksum().then(Sha256::new);
+    let (cancel, notify) = worker.stream_context();
+    let progress = reading_progress(notify, result);
     let mut sink = NativeWriter {
         file,
-        digest: worker.options.checksum.then(Sha256::new),
+        digest,
         bytes: &mut result.bytes,
-        cancel: worker.cancel,
+        cancel,
         progress,
     };
-    let transfer = cancellable(worker.cancel, |cancelled| {
-        worker
-            .session
-            .read_sftp_into(source.as_bytes(), size, &mut sink, cancelled)
-    })
-    .await;
+    let transfer = transport.read(source, size, &mut sink, cancel).await;
     if let Err(error) = transfer {
         drop(sink);
         return Err(worker.remote_error(error));
@@ -398,3 +430,6 @@ impl<F: FnMut(u64) + Unpin> AsyncWrite for NativeWriter<'_, F> {
         self.poll_flush(context)
     }
 }
+
+#[cfg(test)]
+mod tests;

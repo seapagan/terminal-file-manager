@@ -140,3 +140,32 @@ fn unresolved_remote_outcome_waits_for_active_local_job_before_exit() {
         b"previous destination"
     );
 }
+
+#[test]
+fn changed_transfer_destination_is_rejected_before_queueing() {
+    use crate::{app::transfer::TransferRequest, workers::Pool};
+
+    let (root, mut controller, mut queue, _) = fixture();
+    controller.app.transfer.request = Some(TransferRequest {
+        source: 1,
+        destination: root.path().join("old-destination").into(),
+        destination_pane: Some(0),
+        operation: Operation::Move,
+        options: Options { checksum: true },
+        incoming_name: None,
+    });
+
+    let pool = Pool::new(Default::default()).unwrap();
+    super::super::submit_with_pool(&mut controller, &mut queue, &pool);
+    assert!(controller.app.transfer.request.is_none());
+    assert!(controller.app.operations.history.is_empty());
+    assert!(queue.next(Duration::ZERO).is_none());
+    assert_eq!(
+        controller.app.operations.last_error.as_deref(),
+        Some("Destination changed. Reopen the transfer.")
+    );
+    assert_eq!(
+        fs::read(root.path().join("source")).unwrap(),
+        b"approved bytes"
+    );
+}

@@ -204,3 +204,57 @@ fn known_self_target_and_access_errors_remain_concise() {
         "Permission denied."
     );
 }
+
+#[test]
+fn remote_download_success_escapes_the_exact_source_name() {
+    let (_root, mut job) = completed(Operation::Copy, 1);
+    job.plan.operands[0] = crate::fs::Entry::from_sftp_metadata(
+        b"/remote/item-\xff".as_slice().into(),
+        b"item-\xff".as_slice().into(),
+        Default::default(),
+        0,
+    );
+    assert_eq!(
+        Presentation::job(&job).message,
+        r"“item-\xff” to “destination”"
+    );
+}
+
+#[test]
+fn remote_failure_identifies_the_failed_operand_by_endpoint_and_protocol_path() {
+    use crate::{
+        operations::{EntryResult, Record, SftpPath},
+        ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint},
+    };
+    let (_root, mut job) = completed(Operation::Move, 2);
+    let source = SftpPath::new(
+        Endpoint::parse("user@fixture").unwrap(),
+        FilesystemIdentity {
+            host_key: russh::keys::ssh_key::Fingerprint::Sha256([7; 32]),
+            authentication: Authentication::Password,
+        },
+        b"/remote/item-\xff",
+    )
+    .unwrap();
+    job.state = JobState::Failed;
+    job.record = Some(Record {
+        entries: vec![EntryResult {
+            source: crate::operations::OperationPath::Sftp(source),
+            destination: None,
+            kind: crate::fs::EntryKind::File,
+            outcome: Outcome::Failed,
+            bytes: 0,
+            checksum_verified: false,
+            created_directory: false,
+            detail: "Permission denied".into(),
+            trash: None,
+            recovery: None,
+        }],
+    });
+    let presentation = Presentation::job(&job);
+    assert_eq!(presentation.title, "Move failed");
+    assert_eq!(
+        presentation.message,
+        "Permission denied for sftp://user@fixture:22/remote/item-%FF."
+    );
+}
