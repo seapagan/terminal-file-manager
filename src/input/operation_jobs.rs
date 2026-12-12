@@ -273,15 +273,19 @@ pub(super) fn handle(controller: &mut Controller, event: &Event, geometry: &Geom
 
 fn history_key(controller: &mut Controller, key: KeyCode) {
     let state = &mut controller.app.operations;
-    if state.suspended_dialog.is_some() && matches!(key, KeyCode::Char('r' | 'R') | KeyCode::Enter)
-    {
-        return;
-    }
-    if state.waiting_exit.is_some() && matches!(key, KeyCode::Char('r' | 'R' | 'x' | 'X')) {
+    if navigate_history(state, key) {
         return;
     }
     match key {
         KeyCode::Esc | KeyCode::F(9) => state.show_history = false,
+        KeyCode::Enter if state.suspended_dialog.is_none() => open_conflict(state),
+        KeyCode::Char(key) => request_history_action(state, key),
+        _ => {}
+    }
+}
+
+fn navigate_history(state: &mut crate::operations::State, key: KeyCode) -> bool {
+    match key {
         KeyCode::Up | KeyCode::Char('k') => {
             state.cursor = state.cursor.saturating_sub(1);
             state.scroll = 0;
@@ -296,32 +300,26 @@ fn history_key(controller: &mut Controller, key: KeyCode) {
         }
         KeyCode::PageUp => state.scroll = state.scroll.saturating_sub(8),
         KeyCode::PageDown => state.scroll = state.scroll.saturating_add(8),
-        KeyCode::Char('r' | 'R' | 'c' | 'C') => {
-            if let Some(job) = state.history.get(state.cursor) {
-                let intent = if matches!(key, KeyCode::Char('r' | 'R')) {
-                    if !job.can_retry() {
-                        return;
-                    }
-                    Intent::Retry(job.id)
-                } else {
-                    if !job.active() {
-                        return;
-                    }
-                    Intent::Cancel(job.id)
-                };
-                state.outbox.push(intent);
-            }
-        }
-        KeyCode::Char('x' | 'X') => {
-            if let Some(job) = state.history.get(state.cursor)
-                && job.can_reconcile()
-            {
-                state.outbox.push(Intent::Reconcile(job.id));
-            }
-        }
-        KeyCode::Enter => open_conflict(state),
-        _ => {}
+        _ => return false,
     }
+    true
+}
+
+fn request_history_action(state: &mut crate::operations::State, key: char) {
+    let Some(job) = state.history.get(state.cursor) else {
+        return;
+    };
+    let intent = match key.to_ascii_lowercase() {
+        'r' => {
+            (state.suspended_dialog.is_none() && state.waiting_exit.is_none() && job.can_retry())
+                .then_some(Intent::Retry(job.id))
+        }
+        'c' => job.active().then_some(Intent::Cancel(job.id)),
+        'x' => (state.waiting_exit.is_none() && job.can_reconcile())
+            .then_some(Intent::Reconcile(job.id)),
+        _ => None,
+    };
+    state.outbox.extend(intent);
 }
 
 fn open_conflict(state: &mut crate::operations::State) {

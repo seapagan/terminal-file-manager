@@ -1,7 +1,7 @@
 use crate::color::Role;
 use crate::{
     app::App,
-    operations::{Dialog, Event, Operation},
+    operations::{Dialog, Event, Job, Operation, State},
 };
 use crossterm::event::KeyCode;
 
@@ -48,50 +48,60 @@ pub(super) fn focused(app: &App) -> Option<KeyCode> {
 type Button = (&'static str, KeyCode);
 
 pub(super) fn buttons(app: &App, narrow: bool) -> Vec<Button> {
-    match &app.operations.dialog {
-        Some(Dialog::IncidentExit { typed, .. }) => {
-            let mut buttons = vec![("Esc Stay", KeyCode::Esc)];
-            if typed == "ACKNOWLEDGE"
-                && !app.operations.active()
-                && !app.operations.unknown_native()
-            {
-                buttons.push((
-                    if narrow {
-                        "F10 Exit"
-                    } else {
-                        "F10 Acknowledge and exit"
-                    },
-                    KeyCode::F(10),
-                ));
-            }
-            buttons
-        }
-        Some(Dialog::SftpExit { .. }) => {
-            let mut buttons = vec![("Esc Stay", KeyCode::Esc)];
-            if !app.operations.active() {
-                buttons.push(("F10 Save report and exit", KeyCode::F(10)));
-            }
-            buttons
-        }
-        Some(Dialog::Exit { .. }) => vec![
-            ("r Return", KeyCode::Char('r')),
-            (
-                if narrow { "w Wait" } else { "w Wait then exit" },
-                KeyCode::Char('w'),
-            ),
-            (
-                if narrow {
-                    "c Stop + exit"
-                } else {
-                    "c Cancel safely then exit"
-                },
-                KeyCode::Char('c'),
-            ),
-        ],
+    let state = &app.operations;
+    match &state.dialog {
+        Some(Dialog::IncidentExit { typed, .. }) => incident_exit(state, typed, narrow),
+        Some(Dialog::SftpExit { .. }) => sftp_exit(state),
+        Some(Dialog::Exit { .. }) => active_exit(narrow),
         Some(Dialog::Operation(dialog)) => operation(app, dialog, narrow),
-        None if app.operations.show_history => history(app, narrow),
-        None if !app.operations.conflicts.is_empty() => conflict(app, narrow),
-        _ => vec![("Esc Return", KeyCode::Esc)],
+        None => overview(app, narrow),
+    }
+}
+
+fn incident_exit(state: &State, typed: &str, narrow: bool) -> Vec<Button> {
+    let mut buttons = vec![("Esc Stay", KeyCode::Esc)];
+    if typed == "ACKNOWLEDGE" && !state.active() && !state.unknown_native() {
+        buttons.push((
+            if narrow {
+                "F10 Exit"
+            } else {
+                "F10 Acknowledge and exit"
+            },
+            KeyCode::F(10),
+        ));
+    }
+    buttons
+}
+
+fn sftp_exit(state: &State) -> Vec<Button> {
+    let mut buttons = vec![("Esc Stay", KeyCode::Esc)];
+    if !state.active() {
+        buttons.push(("F10 Save report and exit", KeyCode::F(10)));
+    }
+    buttons
+}
+
+fn active_exit(narrow: bool) -> Vec<Button> {
+    let wait = if narrow { "w Wait" } else { "w Wait then exit" };
+    let cancel = if narrow {
+        "c Stop + exit"
+    } else {
+        "c Cancel safely then exit"
+    };
+    vec![
+        ("r Return", KeyCode::Char('r')),
+        (wait, KeyCode::Char('w')),
+        (cancel, KeyCode::Char('c')),
+    ]
+}
+
+fn overview(app: &App, narrow: bool) -> Vec<Button> {
+    if app.operations.show_history {
+        history(&app.operations, narrow)
+    } else if !app.operations.conflicts.is_empty() {
+        conflict(app, narrow)
+    } else {
+        vec![("Esc Return", KeyCode::Esc)]
     }
 }
 
@@ -163,10 +173,10 @@ fn destructive(operation: Operation, narrow: bool) -> Vec<Button> {
     buttons
 }
 
-fn history(app: &App, narrow: bool) -> Vec<Button> {
+fn history(state: &State, narrow: bool) -> Vec<Button> {
     let mut buttons = vec![
         (
-            if app.operations.jobs_evidence {
+            if state.jobs_evidence {
                 "e Summary"
             } else {
                 "e Evidence"
@@ -175,40 +185,44 @@ fn history(app: &App, narrow: bool) -> Vec<Button> {
         ),
         ("Esc Close", KeyCode::Esc),
     ];
-    if let Some(job) = app.operations.history.get(app.operations.cursor) {
-        if app.operations.waiting_exit.is_none() && job.can_reconcile() {
-            buttons.push(("x Reconcile", KeyCode::Char('x')));
-        }
-        if app.operations.waiting_exit.is_none()
-            && app.operations.suspended_dialog.is_none()
-            && job.can_retry()
-        {
-            buttons.push((
-                if narrow {
-                    "r Retry"
-                } else {
-                    "r Retry incomplete"
-                },
-                KeyCode::Char('r'),
-            ));
-        }
-        if job.active() {
-            buttons.push((
-                if narrow { "c Cancel" } else { "c Cancel job" },
-                KeyCode::Char('c'),
-            ));
-        }
-        if app
-            .operations
-            .conflicts
-            .iter()
-            .any(|conflict| conflict.id == job.id)
-            && app.operations.suspended_dialog.is_none()
-        {
-            buttons.push(("Enter Conflict", KeyCode::Enter));
-        }
+    if let Some(job) = state.history.get(state.cursor) {
+        history_recovery_controls(state, job, narrow, &mut buttons);
+        history_activity_controls(state, job, narrow, &mut buttons);
     }
     buttons
+}
+
+fn history_recovery_controls(state: &State, job: &Job, narrow: bool, buttons: &mut Vec<Button>) {
+    if state.waiting_exit.is_some() {
+        return;
+    }
+    if job.can_reconcile() {
+        buttons.push(("x Reconcile", KeyCode::Char('x')));
+    }
+    if state.suspended_dialog.is_none() && job.can_retry() {
+        buttons.push((
+            if narrow {
+                "r Retry"
+            } else {
+                "r Retry incomplete"
+            },
+            KeyCode::Char('r'),
+        ));
+    }
+}
+
+fn history_activity_controls(state: &State, job: &Job, narrow: bool, buttons: &mut Vec<Button>) {
+    if job.active() {
+        buttons.push((
+            if narrow { "c Cancel" } else { "c Cancel job" },
+            KeyCode::Char('c'),
+        ));
+    }
+    if state.conflicts.iter().any(|conflict| conflict.id == job.id)
+        && state.suspended_dialog.is_none()
+    {
+        buttons.push(("Enter Conflict", KeyCode::Enter));
+    }
 }
 
 fn conflict(app: &App, narrow: bool) -> Vec<Button> {

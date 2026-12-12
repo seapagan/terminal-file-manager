@@ -53,6 +53,15 @@ fn operation_key(
     if matches!(dialog.plan.operation, Operation::Delete | Operation::Trash) {
         return destructive(controller, dialog, key.code, geometry);
     }
+    form_key(controller, dialog, key, geometry)
+}
+
+fn form_key(
+    controller: &mut Controller,
+    dialog: &mut OperationDialog,
+    key: KeyEvent,
+    geometry: &crate::ui::Geometry,
+) -> bool {
     match key.code {
         KeyCode::Enter => submit(controller, dialog, geometry),
         KeyCode::F(3) if controller.app.transfer.form.is_some() => {
@@ -62,30 +71,26 @@ fn operation_key(
         KeyCode::F(4) if geometry.operation_enabled(KeyCode::F(4)) => {
             super::operation_transfer::toggle_route(&mut controller.app, dialog)
         }
-        KeyCode::F(2) if matches!(dialog.plan.operation, Operation::Copy | Operation::Move) => {
-            dialog.options.checksum = !dialog.options.checksum;
-            true
-        }
-        KeyCode::Tab
-            if dialog.plan.operands.len() == 1
-                && matches!(dialog.plan.operation, Operation::Copy | Operation::Move) =>
-        {
-            dialog.field = 1 - dialog.field;
-            true
-        }
-        KeyCode::Char('a') if key.modifiers == KeyModifiers::CONTROL => {
-            field(dialog).clear();
-            let overwrite = dialog.editors[dialog.field].overwrite;
-            dialog.editors[dialog.field] = Default::default();
-            dialog.editors[dialog.field].overwrite = overwrite;
-            dialog.error = None;
-            dialog.edited |= dialog.field == 0;
+        KeyCode::F(2) | KeyCode::Tab => {
+            copy_move_key(controller, dialog, key);
             true
         }
         _ => {
-            edit_field(controller, dialog, key);
+            edit_key(controller, dialog, key);
             true
         }
+    }
+}
+
+fn copy_move_key(controller: &mut Controller, dialog: &mut OperationDialog, key: KeyEvent) {
+    if !matches!(dialog.plan.operation, Operation::Copy | Operation::Move) {
+        edit_field(controller, dialog, key);
+    } else if key.code == KeyCode::F(2) {
+        dialog.options.checksum = !dialog.options.checksum;
+    } else if dialog.plan.operands.len() == 1 {
+        dialog.field = 1 - dialog.field;
+    } else {
+        edit_field(controller, dialog, key);
     }
 }
 
@@ -107,14 +112,10 @@ fn destructive(
         cancel_preview(controller, dialog);
         return false;
     }
-    let confirm = match dialog.plan.operation {
-        Operation::Delete => key == KeyCode::Char('D'),
-        _ => key == KeyCode::Char('T'),
-    };
-    if !confirm {
+    if destructive_key(dialog.plan.operation) != Some(key) {
         return true;
     }
-    if !dialog.ready || dialog.plan.preview.is_none() || dialog.error.is_some() {
+    if !destructive_ready(dialog) {
         controller.app.status = if dialog.error.is_some() {
             "Cannot confirm; folder count failed. Cancel and reopen to retry"
         } else {
@@ -150,16 +151,7 @@ fn submit(
         controller.app.status = message.into();
         return true;
     }
-    let approval = match dialog.plan.operation {
-        Operation::Delete => Some(KeyCode::Char('D')),
-        Operation::Trash => Some(KeyCode::Char('T')),
-        Operation::Mkdir | Operation::CreateFile => Some(KeyCode::Enter),
-        _ => None,
-    };
-    if (matches!(dialog.plan.operation, Operation::Delete | Operation::Trash)
-        && (!dialog.ready || dialog.plan.preview.is_none() || dialog.error.is_some()))
-        || approval.is_some_and(|key| !geometry.operation_enabled(key))
-    {
+    if !approval_enabled(dialog, geometry) {
         controller.app.status = "Cannot confirm; check the form or enlarge the terminal".into();
         return true;
     }
@@ -186,6 +178,18 @@ fn submit(
             true
         }
     }
+}
+
+fn approval_enabled(dialog: &OperationDialog, geometry: &crate::ui::Geometry) -> bool {
+    let operation = dialog.plan.operation;
+    if let Some(key) = destructive_key(operation) {
+        return destructive_ready(dialog) && geometry.operation_enabled(key);
+    }
+    !operation.creates_entry() || geometry.operation_enabled(KeyCode::Enter)
+}
+
+fn destructive_ready(dialog: &OperationDialog) -> bool {
+    dialog.ready && dialog.plan.preview.is_some() && dialog.error.is_none()
 }
 
 fn submit_transfer(controller: &mut Controller, dialog: &mut OperationDialog) -> bool {
@@ -254,41 +258,45 @@ pub(super) fn same_scope(a: &Plan, b: &Plan) -> bool {
 
 pub(super) fn apply_fields(dialog: &mut OperationDialog) -> io::Result<()> {
     match dialog.plan.operation {
-        Operation::Copy | Operation::Move => {
-            dialog.plan.set_destination(target(dialog)?);
-            if !dialog.incoming.is_empty() {
-                validate_name(&dialog.incoming)?;
-                dialog.plan.incoming_name = Some(dialog.incoming.clone().into());
-            }
-        }
+        Operation::Copy | Operation::Move => apply_transfer_fields(dialog),
         Operation::Mkdir | Operation::CreateFile => {
             dialog.plan.originating_pane = Some(dialog.pane);
             dialog.plan.set_destination(dialog.base.join(&dialog.text));
+            Ok(())
         }
         Operation::Rename => {
-            dialog.plan.set_destination(rename_target(dialog)?);
+            rename_target(dialog).map(|target| dialog.plan.set_destination(target))
         }
-        Operation::Permissions(_) => {
-            let mode = u32::from_str_radix(dialog.text.trim().trim_start_matches("0o"), 8)
-                .map_err(|_| {
-                    io::Error::other("Enter permissions as octal digits from 0000 to 7777")
-                })?;
-            if mode > 0o7777 {
-                return Err(io::Error::other(
-                    "Enter permissions as octal digits from 0000 to 7777",
-                ));
-            }
+        Operation::Permissions(_) => permissions_mode(&dialog.text).map(|mode| {
             dialog.plan.operation = Operation::Permissions(mode);
-        }
-        Operation::ReadOnly(_) => {
-            dialog.plan.operation =
-                Operation::ReadOnly(dialog.text.trim().parse::<bool>().map_err(|_| {
-                    io::Error::other("Enter true for read-only or false for writable")
-                })?);
-        }
-        _ => {}
+        }),
+        Operation::ReadOnly(_) => dialog
+            .text
+            .trim()
+            .parse::<bool>()
+            .map(|read_only| dialog.plan.operation = Operation::ReadOnly(read_only))
+            .map_err(|_| io::Error::other("Enter true for read-only or false for writable")),
+        _ => Ok(()),
+    }
+}
+
+fn apply_transfer_fields(dialog: &mut OperationDialog) -> io::Result<()> {
+    dialog.plan.set_destination(target(dialog)?);
+    if !dialog.incoming.is_empty() {
+        validate_name(&dialog.incoming)?;
+        dialog.plan.incoming_name = Some(dialog.incoming.clone().into());
     }
     Ok(())
+}
+
+fn permissions_mode(text: &str) -> io::Result<u32> {
+    let invalid = || io::Error::other("Enter permissions as octal digits from 0000 to 7777");
+    let mode =
+        u32::from_str_radix(text.trim().trim_start_matches("0o"), 8).map_err(|_| invalid())?;
+    if mode > 0o7777 {
+        return Err(invalid());
+    }
+    Ok(mode)
 }
 
 fn rename_target(dialog: &OperationDialog) -> io::Result<PathBuf> {
@@ -366,5 +374,26 @@ fn changed(controller: &mut Controller, dialog: &mut OperationDialog, change: cr
             dialog.edited |= dialog.field == 0;
         }
         _ => {}
+    }
+}
+
+fn edit_key(controller: &mut Controller, dialog: &mut OperationDialog, key: KeyEvent) {
+    if key.code == KeyCode::Char('a') && key.modifiers == KeyModifiers::CONTROL {
+        field(dialog).clear();
+        let overwrite = dialog.editors[dialog.field].overwrite;
+        dialog.editors[dialog.field] = Default::default();
+        dialog.editors[dialog.field].overwrite = overwrite;
+        dialog.error = None;
+        dialog.edited |= dialog.field == 0;
+    } else {
+        edit_field(controller, dialog, key);
+    }
+}
+
+fn destructive_key(operation: Operation) -> Option<KeyCode> {
+    match operation {
+        Operation::Delete => Some(KeyCode::Char('D')),
+        Operation::Trash => Some(KeyCode::Char('T')),
+        _ => None,
     }
 }
