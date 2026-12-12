@@ -10,7 +10,10 @@ pub(super) fn canonical_name(keyword: String) -> String {
 
 pub(super) fn passive(key: &str, values: &[String]) -> Option<bool> {
     Some(match key {
-        "sendenv"
+        // OpenSSH can ignore TFM-only options in shared configuration files.
+        // TFM continues to reject unrecognized active options.
+        "ignoreunknown"
+        | "sendenv"
         | "setenv"
         | "visualhostkey"
         | "loglevel"
@@ -46,6 +49,10 @@ pub(super) fn normalize(key: &str, value: &mut String) -> bool {
         "hostkeyalias" => {
             value.make_ascii_lowercase();
             true
+        }
+        "sftpsymlinkorder" => {
+            value.make_ascii_lowercase();
+            crate::ssh::SymlinkOrder::from_config(value).is_some()
         }
         "stricthostkeychecking" => matches!(flag(value), "yes" | "ask"),
         "identitiesonly"

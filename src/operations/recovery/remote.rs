@@ -41,20 +41,18 @@ impl SftpRecovery {
         failure: &crate::ssh::SftpStageFailure,
     ) -> io::Result<Option<Self>> {
         use SftpRecoveryPhase::{StageClose, StageCreation, StageWrite};
-        if failure.writer == SftpWriterState::Absent {
-            return Ok(None);
-        }
+        let last_write_or_create = if failure.acknowledged_bytes == 0 {
+            StageCreation
+        } else {
+            StageWrite
+        };
         let (phase, last_acknowledged) = match failure.writer {
-            SftpWriterState::Absent | SftpWriterState::CreateUnconfirmed => (StageCreation, None),
-            SftpWriterState::Open if failure.acknowledged_bytes == 0 => {
-                (StageWrite, Some(StageCreation))
-            }
-            SftpWriterState::Open => (StageWrite, Some(StageWrite)),
-            SftpWriterState::CloseUnconfirmed if failure.acknowledged_bytes == 0 => {
-                (StageClose, Some(StageCreation))
-            }
-            SftpWriterState::CloseUnconfirmed => (StageClose, Some(StageWrite)),
+            SftpWriterState::Absent => return Ok(None),
+            SftpWriterState::CreateUnconfirmed => (StageCreation, None),
+            SftpWriterState::Open => (StageWrite, Some(last_write_or_create)),
+            SftpWriterState::CloseUnconfirmed => (StageClose, Some(last_write_or_create)),
             SftpWriterState::Closed => (StageClose, Some(StageClose)),
+            SftpWriterState::LinkCreated => (StageCreation, Some(StageCreation)),
         };
         Ok(Some(Self {
             stage: Some(OperationPath::Sftp(

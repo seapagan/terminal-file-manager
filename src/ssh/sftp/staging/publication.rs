@@ -100,7 +100,11 @@ impl<'a> SftpStage<'a> {
                 let failure = SftpPublicationFailure {
                     stage: self.path.clone(),
                     destination: path,
-                    verified_bytes: self.attributes.size.unwrap_or_default(),
+                    verified_bytes: if self.link_target.is_some() {
+                        0
+                    } else {
+                        self.attributes.size.unwrap_or_default()
+                    },
                     error,
                 };
                 return Err(Box::new((failure, known.then_some(self))));
@@ -166,10 +170,12 @@ impl<'a> SftpStage<'a> {
         pending: &mut Pending<'_>,
     ) -> Result<bool, SftpMutation> {
         let extension = match mode {
-            SftpCommit::Publish => extensions::HARDLINK,
-            SftpCommit::Replace => extensions::POSIX_RENAME,
+            // Some hardlink implementations follow the source symlink.
+            SftpCommit::Publish if self.link_target.is_some() => None,
+            SftpCommit::Publish => Some(extensions::HARDLINK),
+            SftpCommit::Replace => Some(extensions::POSIX_RENAME),
         };
-        if advertised(version, extension) {
+        if extension.is_some_and(|extension| advertised(version, extension)) {
             self.validate_publication(sftp, destination, mode).await?;
             match self
                 .publish_extended(sftp, destination, mode, pending)
@@ -233,8 +239,11 @@ impl<'a> SftpStage<'a> {
         let attrs = stage_attributes(sftp, &self.path).await?;
         if !same_stage(&self.attributes, &attrs) {
             return Err(invalid(
-                "SFTP staging file changed before publication or cleanup",
+                "SFTP staging entry changed before publication or cleanup",
             ));
+        }
+        if let Some(target) = &self.link_target {
+            link::verify_target(sftp, &self.path, &attrs, target).await?;
         }
         Ok(())
     }

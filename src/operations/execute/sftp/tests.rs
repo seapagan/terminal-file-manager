@@ -386,3 +386,53 @@ async fn changed_source_after_upload_retains_both_the_new_source_and_committed_c
         Some(7)
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn move_revalidates_committed_symlink_bytes_before_removing_native_source() {
+    for change in [false, true] {
+        let local = tempfile::tempdir().unwrap();
+        let source = local.path().join("link");
+        std::os::unix::fs::symlink("./missing", &source).unwrap();
+        let remote = Remote::default();
+        remote.directory(b"/");
+        remote.directory(b"/target");
+        let plan = upload(&source, Operation::Move);
+        let destination = b"/target/link".as_slice();
+
+        let record = run(&plan, &remote, &AtomicBool::new(false), |event| {
+            assert!(matches!(
+                event,
+                Event::SftpProgress {
+                    stage: Stage::Removing,
+                    ..
+                }
+            ));
+            if change {
+                // The substitute fits the same size and all reported attributes.
+                remote
+                    .links
+                    .borrow_mut()
+                    .insert(destination.into(), b"./foreign".as_slice().into());
+            }
+            Decision::Skip
+        })
+        .await;
+
+        assert!(remote.contains(destination));
+        if change {
+            assert_eq!(outcomes(&record), [Outcome::CopiedSourceRetained]);
+            assert!(record.entries[0].detail.contains("symlink target changed"));
+            assert_eq!(
+                fs::read_link(&source).unwrap(),
+                std::path::Path::new("./missing")
+            );
+        } else {
+            assert_eq!(outcomes(&record), [Outcome::Completed]);
+            assert_eq!(
+                fs::symlink_metadata(&source).unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+        }
+    }
+}

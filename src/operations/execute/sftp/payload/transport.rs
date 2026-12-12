@@ -1,6 +1,5 @@
 use super::*;
 use crate::ssh::{Session, SftpVerification};
-#[cfg(unix)]
 use russh_sftp::protocol::SftpString;
 
 // The leaf owns verification, publication policy and recovery. The transport
@@ -9,8 +8,15 @@ pub(in crate::operations::execute::sftp) trait Transport {
     type Stage: UploadStage;
 
     async fn stat(&mut self, path: &SftpPath) -> io::Result<FileAttributes>;
-    #[cfg(unix)]
     async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString>;
+    fn link_stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation>;
+    async fn stage_link(
+        &mut self,
+        destination: &SftpPath,
+        stage: &[u8],
+        target: &[u8],
+        cancel: &AtomicBool,
+    ) -> Result<Self::Stage, SftpStageFailure>;
     async fn read(
         &mut self,
         path: &SftpPath,
@@ -92,9 +98,26 @@ impl<'session> Transport for &'session Session {
         self.lstat_sftp(path.as_bytes()).await
     }
 
-    #[cfg(unix)]
     async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString> {
         self.read_link_sftp(path.as_bytes()).await
+    }
+
+    fn link_stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation> {
+        crate::ssh::private_sibling(destination.as_bytes())
+    }
+
+    async fn stage_link(
+        &mut self,
+        destination: &SftpPath,
+        stage: &[u8],
+        target: &[u8],
+        cancel: &AtomicBool,
+    ) -> Result<Self::Stage, SftpStageFailure> {
+        let session = *self;
+        cancellable(cancel, |cancelled| {
+            session.stage_sftp_link(destination.as_bytes(), stage, target, cancelled)
+        })
+        .await
     }
 
     async fn read(

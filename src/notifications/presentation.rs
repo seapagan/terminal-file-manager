@@ -36,12 +36,25 @@ impl Presentation {
             JobState::Critical => {
                 "OS reported permanent deletion during Trash. Stop and report.".into()
             }
-            JobState::Unknown => {
-                "Inspect Jobs evidence. Safe exit and retry remain blocked.".into()
-            }
+            JobState::Unknown => unknown(job).into(),
             _ => failure(job, &name),
         };
         Self { title, message }
+    }
+}
+
+fn unknown(job: &Job) -> &'static str {
+    let sftp_only = job.record.as_ref().is_some_and(|record| {
+        record.reconcilable()
+            && record.entries.iter().all(|entry| {
+                entry.outcome != Outcome::OutcomeUnknown
+                    || matches!(entry.recovery, Some(crate::operations::Recovery::Sftp(_)))
+            })
+    });
+    if sftp_only {
+        "Retry blocked. Inspect Jobs evidence. If only SFTP outcomes remain unknown after checks, confirm exit with a recovery report."
+    } else {
+        "Inspect Jobs evidence. Safe exit and retry remain blocked."
     }
 }
 

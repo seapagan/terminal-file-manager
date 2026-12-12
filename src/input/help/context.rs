@@ -26,6 +26,7 @@ pub enum HelpTopic {
     Jobs,
     Metadata,
     Exit,
+    SftpExit,
     Incident,
 }
 
@@ -127,7 +128,8 @@ impl HelpTopic {
     fn dialog(app: &App) -> Option<Self> {
         match &app.operations.dialog {
             Some(Dialog::Operation(dialog)) => Some(Self::Operation(dialog.plan.operation)),
-            Some(Dialog::Exit { .. } | Dialog::SftpExit { .. }) => Some(Self::Exit),
+            Some(Dialog::Exit { .. }) => Some(Self::Exit),
+            Some(Dialog::SftpExit { .. }) => Some(Self::SftpExit),
             Some(Dialog::IncidentExit { .. }) => Some(Self::Incident),
             None => None,
         }
@@ -170,6 +172,7 @@ impl HelpTopic {
             Self::Ssh(topic) => Some(topic.title()),
             Self::Operation(operation) => Some(operation_title(operation)),
             Self::Exit => Some("Safe Exit Help"),
+            Self::SftpExit => Some("SFTP Recovery Exit Help"),
             Self::Incident => Some("Incident Help"),
             _ => None,
         }

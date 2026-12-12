@@ -304,7 +304,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         let local = native_parents(&source.path, destination)?;
         let committed = match (&source.path, destination) {
             (OperationPath::Local(_), OperationPath::Sftp(path)) => {
-                let attrs = T::upload(
+                let uploaded = T::upload(
                     self,
                     &source.entry,
                     path,
@@ -312,7 +312,9 @@ impl<T: TransferTransport> Worker<'_, T> {
                     result,
                 )
                 .await?;
-                Item::remote(path, attrs)
+                let mut item = Item::remote(path, uploaded.attributes);
+                item.link_target = uploaded.link_target;
+                item
             }
             (OperationPath::Sftp(path), OperationPath::Local(target)) => {
                 let entry = T::download(

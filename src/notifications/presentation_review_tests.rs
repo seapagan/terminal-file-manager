@@ -258,3 +258,40 @@ fn remote_failure_identifies_the_failed_operand_by_endpoint_and_protocol_path() 
         "Permission denied for sftp://user@fixture:22/remote/item-%FF."
     );
 }
+
+#[test]
+fn unknown_sftp_exit_guidance_preserves_native_exit_block() {
+    use crate::operations::{Decision, Recovery, SftpRecovery, SftpRecoveryPhase};
+
+    let (_root, mut job) = completed(Operation::Copy, 2);
+    let mut record =
+        crate::operations::execute(&job.plan, Options::default(), &true.into(), |_| {
+            Decision::Skip
+        });
+    record.entries[0].outcome = Outcome::OutcomeUnknown;
+    record.entries[0].recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+        stage: None,
+        phase: SftpRecoveryPhase::SourceRemoval,
+        last_acknowledged: Some(SftpRecoveryPhase::Publication),
+        writer: crate::ssh::SftpWriterState::Closed,
+        acknowledged_bytes: 4,
+    })));
+    job.finish(record.clone(), job.started);
+    let notice = Presentation::job(&job);
+    assert_eq!(notice.title, "Outcome unknown");
+    assert!(notice.message.contains("Retry blocked"));
+    assert!(notice.message.contains(
+        "If only SFTP outcomes remain unknown after checks, confirm exit with a recovery report"
+    ));
+
+    let mut native = record.entries[0].clone();
+    native.source = job.plan.operands[1].local_path().clone().into();
+    native.recovery = None;
+    record.entries.push(native);
+    job.finish(record, job.started);
+    assert!(
+        Presentation::job(&job)
+            .message
+            .contains("Safe exit and retry remain blocked")
+    );
+}

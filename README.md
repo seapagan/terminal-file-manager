@@ -92,7 +92,18 @@ Browsing and transfers need only SFTP on the server. Use **F5** to copy
 between a local pane and an SSH pane, or **F6** to move. A move removes each
 source only after TFM verifies the destination. Remote ownership appears as
 numeric IDs when available. TFM can download readable symbolic links to Unix
-filesystems. TFM refuses symlink uploads and keeps the source.
+filesystems. TFM uploads the link itself and preserves its target as read
+from the source, including relative, absolute, and dangling targets. Unix keeps
+the raw target bytes. Windows requires a target that TFM can encode as UTF-8
+without loss. TFM uses the order advertised by the SFTP server, then an explicit SSH host
+override, then the order for a recognised server. OpenSSH (including Windows),
+Paramiko and ProFTPD's mod_sftp use target-first. AsyncSSH uses link-first.
+TFM refuses the upload and keeps the source when the order is unknown.
+
+If you know the server's order, set `SFTPSymlinkOrder link-first` or
+`SFTPSymlinkOrder target-first` in the selected `Host` stanza of your SSH
+config. If you share the file with system OpenSSH, put
+`IgnoreUnknown SFTPSymlinkOrder` before the first `SFTPSymlinkOrder` directive.
 
 ## Work with files
 

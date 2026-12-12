@@ -1,7 +1,6 @@
 use super::{transport::Publication, *};
 use crate::ssh::{Authentication, FilesystemIdentity, SftpVerification, endpoint::Endpoint};
 use russh::keys::ssh_key::Fingerprint;
-#[cfg(unix)]
 use russh_sftp::protocol::SftpString;
 use std::{collections::VecDeque, rc::Rc, sync::atomic::Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -137,11 +136,11 @@ impl<F: FnMut(Event) -> Decision> JobContext for Job<F> {
 #[derive(Default)]
 pub(in crate::operations::execute::sftp) struct Wire {
     pub stats: VecDeque<io::Result<FileAttributes>>,
-    #[cfg(unix)]
     pub links: VecDeque<io::Result<SftpString>>,
     pub download: Option<(Vec<u8>, io::Result<()>)>,
     pub upload: Option<Result<StageHandle, SftpStageFailure>>,
     pub uploaded: Vec<u8>,
+    pub link_uploaded: Option<Vec<u8>>,
     pub options: Option<SftpStageOptions>,
 }
 
@@ -153,10 +152,30 @@ impl Transport for Wire {
         self.stats.pop_front().expect("unexpected stat")
     }
 
-    #[cfg(unix)]
     async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString> {
         assert_eq!(path.as_bytes(), REMOTE);
         self.links.pop_front().expect("unexpected readlink")
+    }
+
+    fn link_stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation> {
+        assert_eq!(destination.as_bytes(), REMOTE);
+        Ok(STAGE.into())
+    }
+
+    async fn stage_link(
+        &mut self,
+        path: &SftpPath,
+        stage: &[u8],
+        target: &[u8],
+        cancel: &AtomicBool,
+    ) -> Result<Self::Stage, SftpStageFailure> {
+        assert_eq!(path.as_bytes(), REMOTE);
+        assert_eq!(stage, STAGE);
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert!(self.link_uploaded.replace(target.to_vec()).is_none());
+        let handle = self.upload.take().expect("unexpected link stage")?;
+        handle.operations.borrow_mut().push("create");
+        Ok(handle)
     }
 
     async fn read(

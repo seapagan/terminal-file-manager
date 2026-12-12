@@ -42,7 +42,7 @@ async fn create_directory(
     let parents = guards::Parents::capture(sftp, path).await?;
     let path = SftpString::from(path);
     parents.validate(sftp).await?;
-    require_absent(sftp, &path).await?;
+    guards::require_absent(sftp, &path).await?;
     pending
         .request("SFTP MKDIR", sftp.mkdir(path, FileAttributes::default()))
         .await?;
@@ -83,16 +83,6 @@ fn matches_removal(expected: &FileAttributes, actual: &FileAttributes, directory
         matches!(expected.file_type(), FileType::File | FileType::Symlink)
             && same_stage(expected, actual)
     }
-}
-
-async fn require_absent(sftp: &RawSftpSession, path: &SftpString) -> Result<(), SftpMutation> {
-    if guards::existing(sftp, path).await?.is_some() {
-        return Err(SftpMutation::Failed(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "SFTP creation path already exists",
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

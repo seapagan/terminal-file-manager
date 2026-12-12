@@ -83,6 +83,11 @@ run_contract() {
         interoperability::{authentication,browsing,host_identity,listings,recovery} \
         interoperability::primitives::{read_primitives,staging_primitives} \
         interoperability::transfers::local_ssh_moves_round_trip
+    case "$1" in
+        ubuntu|debian|fedora|almalinux|arch|alpine|opensuse)
+            run_counted_contract 1 45s --ignored --exact interoperability::transfers::openssh_uploads_symlinks
+            ;;
+    esac
     if [[ "$1" == debian ]]; then
         wait_for_ssh 2023
         wait_for_ssh 2024
@@ -92,6 +97,8 @@ run_contract() {
         run_counted_contract 1 45s --ignored --exact openssh_proxyjump
         TFM_SSH_INTEROP_PORT=2025 \
             run_counted_contract 1 45s --ignored --exact interoperability::primitives::extension_free_staging
+        TFM_SSH_INTEROP_PORT=2025 \
+            run_counted_contract 1 45s --ignored --exact interoperability::transfers::openssh_uploads_symlinks
     fi
 }
 

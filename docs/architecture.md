@@ -556,6 +556,35 @@ committed destination and its source before removal. Incomplete branches
 retain the source directory. Retry skips committed entries and requires the
 original verified endpoint and authentication identity.
 
+TFM resolves the SFTP SYMLINK operand order before it sends a mutation. A
+recognised value from the `symlink-order@rjk.greenend.org.uk` extension takes
+precedence. Next comes `SFTPSymlinkOrder link-first` or
+`SFTPSymlinkOrder target-first` from the selected OpenSSH `Host` stanza.
+For a config shared with system OpenSSH, put `IgnoreUnknown SFTPSymlinkOrder`
+before the first use of that directive. Otherwise TFM uses the authenticated
+destination's SSH identification. OpenSSH, OpenSSH for Windows, Paramiko and
+ProFTPD's mod_sftp select target-first. AsyncSSH selects link-first. TFM refuses
+the entry if it cannot resolve the order. An SSH banner can identify the SSH
+transport even when a different implementation handles its SFTP subsystem.
+
+TFM reads the source link target without resolving it. Unix sends the raw
+target bytes. Windows sends a lossless UTF-8 encoding of the native target
+or refuses the entry. Relative, absolute, and dangling targets keep their spelling.
+An incorrect override can create a link at the target path. TFM sends no
+reversed request after rejection or an uncertain reply.
+
+Reuse the upload ancestry, destination and staging guards. Reserve a private
+sibling, check that it is absent, then create the link there. Verify its type
+and exact target with LSTAT and READLINK. Publish the link itself by rename.
+A new name requires a fresh destination LSTAT, and an explicitly approved
+replacement uses the supported rename semantics. Clean up only with current
+ownership evidence. An uncertain mutation retains exact paths, recovery
+evidence and claims. Recheck the published link and source before a move
+removes the source. File SHA-256 verification and file metadata preservation
+are unavailable for link uploads. SFTP checks and publication remain separate
+operations, so the existing check-to-mutation race limits apply. Native
+publication keeps its no-clobber guarantees.
+
 Safe exit waits for local writers and drains outstanding remote mutations
 within a bounded interval. TFM attempts read-only reconciliation under the
 original claims. If uncertainty remains, explicitly confirmed exit saves a

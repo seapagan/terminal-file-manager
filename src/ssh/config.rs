@@ -32,6 +32,7 @@ pub(crate) struct Direct {
     pub auth_policy: AuthPolicy,
     pub key_policy: KeyPolicy,
     pub preferred: russh::Preferred,
+    pub symlink_order: Option<String>,
 }
 
 impl Direct {
@@ -73,6 +74,7 @@ impl Direct {
             &other.auth_policy,
             &other.key_policy,
         ) && transport(&self.preferred) == transport(&other.preferred)
+            && self.symlink_order == other.symlink_order
     }
 }
 
@@ -271,6 +273,7 @@ impl Config {
             auth_policy: opts.auth_policy(),
             key_policy: KeyPolicy::read(&opts)?,
             preferred: algorithms::preferences(&opts)?,
+            symlink_order: opts.value("sftpsymlinkorder").map(str::to_owned),
             files,
             require_known: opts.value("stricthostkeychecking") == Some("yes"),
         })

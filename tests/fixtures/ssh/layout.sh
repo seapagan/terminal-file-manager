@@ -15,6 +15,13 @@ if [ "${3:-container}" = container ]; then
     chmod 644 "$suite/staging/transfers/transfer-ready" "$suite/staging/transfers/copy-source" \
         "$suite/staging/transfers/partial-tree/conflict"
     chmod 000 "$suite/denied"
+    if [ "$1" = /home/tfm ]; then
+        relative_sentinel="$suite/staging/$(printf 'symlink-order-\377')"
+        absolute_sentinel="$suite/staging/symlink-order-absolute"
+        printf 'relative sentinel\n' > "$relative_sentinel"
+        printf 'absolute sentinel\n' > "$absolute_sentinel"
+        chmod 644 "$relative_sentinel" "$absolute_sentinel"
+    fi
 fi
 touch "$suite/child/child-marker"
 printf 'fixture\n' > "$suite/plain-file"

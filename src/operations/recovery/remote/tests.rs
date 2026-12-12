@@ -34,7 +34,7 @@ fn stage_failure(writer: SftpWriterState, bytes: u64, path: &[u8]) -> SftpStageF
 #[test]
 fn stage_failure_retains_only_the_acknowledged_progress_of_its_sibling() {
     use SftpRecoveryPhase::{StageClose, StageCreation, StageWrite};
-    use SftpWriterState::{Absent, CloseUnconfirmed, Closed, CreateUnconfirmed, Open};
+    use SftpWriterState::{Absent, CloseUnconfirmed, Closed, CreateUnconfirmed, LinkCreated, Open};
 
     let target = remote(b"/target/file");
     for (writer, bytes, expected) in [
@@ -45,6 +45,7 @@ fn stage_failure_retains_only_the_acknowledged_progress_of_its_sibling() {
         (CloseUnconfirmed, 0, Some((StageClose, Some(StageCreation)))),
         (CloseUnconfirmed, 29, Some((StageClose, Some(StageWrite)))),
         (Closed, 29, Some((StageClose, Some(StageClose)))),
+        (LinkCreated, 0, Some((StageCreation, Some(StageCreation)))),
     ] {
         let stage = b"/target/.tfm-stage-\xff";
         let recovered =

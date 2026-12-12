@@ -29,7 +29,7 @@ pub(super) trait TransferTransport: Sized {
         destination: &SftpPath,
         previous: Option<&FileAttributes>,
         result: &mut EntryResult,
-    ) -> Result<FileAttributes>;
+    ) -> Result<payload::upload::Uploaded>;
     async fn download(
         worker: &mut Worker<'_, Self>,
         source: &SftpPath,
@@ -87,7 +87,7 @@ impl TransferTransport for Session {
         destination: &SftpPath,
         previous: Option<&FileAttributes>,
         result: &mut EntryResult,
-    ) -> Result<FileAttributes> {
+    ) -> Result<payload::upload::Uploaded> {
         payload::upload(worker, source, destination, previous, result).await
     }
 

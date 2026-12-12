@@ -7,6 +7,7 @@ mod null_trust;
 mod paths;
 mod route_compatibility;
 mod security;
+mod symlink;
 #[cfg(windows)]
 mod windows;
 

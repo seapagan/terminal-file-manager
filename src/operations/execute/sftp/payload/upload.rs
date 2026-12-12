@@ -1,4 +1,11 @@
 use super::*;
+use russh_sftp::protocol::SftpString;
+
+#[derive(Debug)]
+pub(in crate::operations::execute::sftp) struct Uploaded {
+    pub attributes: FileAttributes,
+    pub link_target: Option<SftpString>,
+}
 
 pub(in crate::operations::execute::sftp) async fn upload(
     worker: &mut Worker<'_>,
@@ -6,7 +13,7 @@ pub(in crate::operations::execute::sftp) async fn upload(
     destination: &SftpPath,
     previous: Option<&FileAttributes>,
     result: &mut EntryResult,
-) -> safety::Result<FileAttributes> {
+) -> safety::Result<Uploaded> {
     let mut session = worker.session;
     upload_leaf(worker, &mut session, source, destination, previous, result).await
 }
@@ -18,20 +25,20 @@ pub(in crate::operations::execute::sftp) async fn upload_leaf(
     destination: &SftpPath,
     previous: Option<&FileAttributes>,
     result: &mut EntryResult,
-) -> safety::Result<FileAttributes> {
+) -> safety::Result<Uploaded> {
     fs::check_cancelled(worker.cancel())?;
     let parents = safety::Parents::capture(source.local_path())?;
-    require_regular_upload(worker, source.kind)?;
-    let stage = stage_regular_upload(worker, transport, source, destination, result).await?;
-    let evidence = claim_verified_upload(worker, destination, stage.path(), result)?;
-    let approved = stage
-        .approves(previous)
-        .then_some(())
-        .ok_or_else(|| safety::changed("SFTP destination changed since approval"))
-        .and_then(|()| fs::check_cancelled(worker.cancel()).map_err(Into::into))
-        .and_then(|()| parents.validate())
-        .and_then(|()| safety::revalidate(source, true));
-    if let Err(error) = approved {
+    let link_target = upload_link_target(worker, source)?;
+    let (stage, evidence) = stage_upload(
+        worker,
+        transport,
+        source,
+        destination,
+        link_target.as_ref(),
+        result,
+    )
+    .await?;
+    if let Err(error) = approve_publication(worker, source, &parents, &stage, previous) {
         discard_upload(stage, evidence, result).await?;
         return Err(error);
     }
@@ -43,11 +50,47 @@ pub(in crate::operations::execute::sftp) async fn upload_leaf(
         destination,
         mode,
         result,
-        evidence,
+        (evidence, link_target.as_ref()),
     )
     .await?;
-    report_upload_atime(source, &committed, result);
-    Ok(committed)
+    if link_target.is_none() {
+        report_upload_atime(source, &committed, result);
+    }
+    Ok(Uploaded {
+        attributes: committed,
+        link_target,
+    })
+}
+
+async fn stage_upload<T: Transport>(
+    worker: &mut impl JobContext,
+    transport: &mut T,
+    source: &Entry,
+    destination: &SftpPath,
+    link_target: Option<&SftpString>,
+    result: &mut EntryResult,
+) -> safety::Result<(T::Stage, SftpRecovery)> {
+    if let Some(target) = link_target {
+        return stage_link_upload(worker, transport, source, destination, target, result).await;
+    }
+    let stage = stage_regular_upload(worker, transport, source, destination, result).await?;
+    let evidence = claim_verified_upload(worker, destination, stage.path(), result)?;
+    Ok((stage, evidence))
+}
+
+fn approve_publication(
+    worker: &impl JobContext,
+    source: &Entry,
+    parents: &safety::Parents,
+    stage: &impl UploadStage,
+    previous: Option<&FileAttributes>,
+) -> safety::Result<()> {
+    if !stage.approves(previous) {
+        return Err(safety::changed("SFTP destination changed since approval"));
+    }
+    fs::check_cancelled(worker.cancel())?;
+    parents.validate()?;
+    safety::revalidate(source, true)
 }
 
 fn claim_verified_upload(
@@ -67,17 +110,65 @@ fn claim_verified_upload(
     Ok(evidence)
 }
 
-fn require_regular_upload(worker: &impl JobContext, kind: EntryKind) -> safety::Result<()> {
-    match kind {
-        EntryKind::File => Ok(()),
-        EntryKind::Link => {
-            require_link_checksum_supported(worker)?;
-            Err(unsupported(
-                "SFTP symlink upload is unavailable without verified server operand order",
-            ))
-        }
-        _ => Err(unsupported("Unsupported native upload entry")),
+fn upload_link_target(
+    worker: &impl JobContext,
+    source: &Entry,
+) -> safety::Result<Option<SftpString>> {
+    match source.kind {
+        EntryKind::File => return Ok(None),
+        EntryKind::Link => require_link_checksum_supported(worker)?,
+        _ => return Err(unsupported("Unsupported native upload entry")),
     }
+    let target = source
+        .link_target
+        .as_deref()
+        .ok_or_else(|| unsupported("Native symlink target could not be read"))?;
+    let bytes = link_bytes(target)?;
+    Ok(Some(bytes.into()))
+}
+
+#[cfg(unix)]
+fn link_bytes(path: &Path) -> safety::Result<&[u8]> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.is_empty() {
+        return Err(unsupported("Empty native symlink target"));
+    }
+    Ok(bytes)
+}
+
+#[cfg(not(unix))]
+fn link_bytes(path: &Path) -> safety::Result<&[u8]> {
+    path.to_str()
+        .filter(|text| !text.is_empty())
+        .map(str::as_bytes)
+        .ok_or_else(|| unsupported("Native symlink target has no lossless SFTP representation"))
+}
+
+async fn stage_link_upload<T: Transport>(
+    worker: &mut impl JobContext,
+    transport: &mut T,
+    source: &Entry,
+    destination: &SftpPath,
+    target: &SftpString,
+    result: &mut EntryResult,
+) -> safety::Result<(T::Stage, SftpRecovery)> {
+    safety::revalidate(source, true)?;
+    let stage_path = transport
+        .link_stage_path(destination)
+        .map_err(mutation_failure)?;
+    let path = OperationPath::Sftp(destination.raw_sibling(&stage_path)?);
+    reserve_stage(worker, path.clone())?;
+    fs::check_cancelled(worker.cancel())?;
+    let stage = transport
+        .stage_link(destination, &stage_path, target.as_bytes(), worker.cancel())
+        .await
+        .map_err(|failure| record_stage_failure(worker, destination, failure, result))?;
+    let mut evidence = publication_evidence(path, 0);
+    evidence.writer = SftpWriterState::LinkCreated;
+    progress(worker, result, Stage::Verified);
+    Ok((stage, evidence))
 }
 
 async fn stage_regular_upload<T: Transport>(
@@ -139,7 +230,8 @@ fn record_stage_failure(
     }
     match evidence {
         Ok(Some(mut evidence)) => {
-            if let Some(path) = evidence.stage.clone()
+            if result.kind != EntryKind::Link
+                && let Some(path) = evidence.stage.clone()
                 && let Err(refusal) = reserve_stage(worker, path)
             {
                 error.detail.push_str(&format!(" {}.", refusal.detail));
@@ -240,7 +332,7 @@ async fn publish_upload(
     destination: &SftpPath,
     mode: SftpCommit,
     result: &mut EntryResult,
-    mut evidence: SftpRecovery,
+    (mut evidence, link_target): (SftpRecovery, Option<&SftpString>),
 ) -> safety::Result<FileAttributes> {
     let expected = stage.attributes().clone();
     let publication = stage.publish(destination, mode, worker.cancel()).await;
@@ -266,7 +358,7 @@ async fn publish_upload(
         discard_upload(stage, evidence.clone(), result).await?;
     }
     evidence.stage = None;
-    let actual = observe_committed(transport, destination, &expected).await;
+    let actual = observe_committed(transport, destination, &expected, link_target).await;
     if actual
         .as_ref()
         .is_err_and(|error| error.outcome == Outcome::OutcomeUnknown)
@@ -358,15 +450,34 @@ async fn observe_committed(
     transport: &mut impl Transport,
     destination: &SftpPath,
     expected: &FileAttributes,
+    link_target: Option<&SftpString>,
 ) -> safety::Result<FileAttributes> {
-    match transport.stat(destination).await {
-        Ok(actual) if same_remote(expected, &actual) => Ok(actual),
-        Ok(_) => Err(committed_changed()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(committed_changed()),
-        Err(error) => Err(unknown(format!(
-            "SFTP publication acknowledged but the destination could not be verified. {error}"
-        ))),
+    let actual = transport
+        .stat(destination)
+        .await
+        .map_err(observation_failure)?;
+    if !same_remote(expected, &actual) {
+        return Err(committed_changed());
     }
+    if let Some(expected) = link_target
+        && &transport
+            .read_link(destination)
+            .await
+            .map_err(observation_failure)?
+            != expected
+    {
+        return Err(committed_changed());
+    }
+    Ok(actual)
+}
+
+fn observation_failure(error: io::Error) -> Failure {
+    if error.kind() == io::ErrorKind::NotFound {
+        return committed_changed();
+    }
+    unknown(format!(
+        "SFTP publication acknowledged but the destination could not be verified. {error}"
+    ))
 }
 
 struct NativeReader<'a, F> {

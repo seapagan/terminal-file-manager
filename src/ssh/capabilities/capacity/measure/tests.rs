@@ -319,7 +319,8 @@ async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {
         ..Default::default()
     });
     let peer = tokio::spawn(server::run_stream(config, server_stream, handler));
-    let pin = PinnedHost::Pinned(host_key.clone());
+    let pin = PinnedHost::pinned(host_key.clone());
+    let server_software = Arc::clone(&pin.server_software);
     let mut handle = client::connect_stream(
         pin.config(russh::Preferred::DEFAULT).unwrap().into(),
         client_stream,
@@ -343,6 +344,8 @@ async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {
         direct_endpoint: None,
         host_key,
         authentication: Some(crate::ssh::Authentication::Password),
+        server_software,
+        symlink_order: None,
         key_policy: Default::default(),
         ignore: Default::default(),
     };

@@ -1,5 +1,6 @@
 //! Exclusive SFTP staging and acknowledgement tracking.
 mod guards;
+mod link;
 #[path = "mutation.rs"]
 mod mutation;
 mod publication;
@@ -28,13 +29,14 @@ const CHUNK: usize = 16 * 1024;
 // Packet length and type, request ID, handle and data lengths, and file offset.
 const WRITE_OVERHEAD: u64 = 25;
 
-/// A validated staging file on the authenticated transport that created it.
+/// A validated staging entry on the authenticated transport that created it.
 pub struct SftpStage<'a> {
     session: &'a Session,
     path: SftpString,
     attributes: FileAttributes,
     verification: SftpVerification,
     guards: Option<guards::Destination>,
+    link_target: Option<SftpString>,
 }
 
 /// Optional metadata and content verification for an upload.
@@ -45,7 +47,7 @@ pub struct SftpStageOptions {
     pub times: Option<(u32, u32)>,
 }
 
-/// Observed verification facts after closing the staging file.
+/// Observed payload, metadata, and durability verification for a file stage.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SftpVerification {
     pub checksum_verified: bool,
@@ -76,7 +78,7 @@ pub enum SftpMutation {
     },
 }
 
-/// The last observed state of an exclusive staging file and its writer.
+/// The last observed creation or writer state of an exclusive stage.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SftpWriterState {
     #[default]
@@ -85,6 +87,8 @@ pub enum SftpWriterState {
     Open,
     CloseUnconfirmed,
     Closed,
+    /// The server acknowledged SYMLINK. No file handle was opened.
+    LinkCreated,
 }
 
 /// Failure information retained even when an exclusive upload did not finish.
@@ -215,6 +219,7 @@ impl Session {
             attributes,
             verification,
             guards,
+            link_target: None,
         })
     }
 
@@ -543,7 +548,7 @@ fn parent(path: &[u8]) -> Result<&[u8], SftpMutation> {
     }
 }
 
-fn private_sibling(destination: &[u8]) -> Result<Vec<u8>, SftpMutation> {
+pub(crate) fn private_sibling(destination: &[u8]) -> Result<Vec<u8>, SftpMutation> {
     use ring::rand::{SecureRandom, SystemRandom};
     use std::fmt::Write;
 

@@ -34,7 +34,7 @@ impl Fixture {
         &mut self,
         job: &mut Job<impl FnMut(Event) -> Decision>,
         previous: Option<&FileAttributes>,
-    ) -> safety::Result<FileAttributes> {
+    ) -> safety::Result<Uploaded> {
         upload_leaf(
             job,
             &mut self.wire,
@@ -68,7 +68,7 @@ async fn upload_streams_verifies_and_publishes_bounded_chunks() {
     });
     let actual = fixture.run(&mut job, None).await.unwrap();
     let size = fixture.bytes.len() as u64;
-    assert_eq!(actual.size, Some(size));
+    assert_eq!(actual.attributes.size, Some(size));
     assert_eq!(fixture.wire.uploaded, fixture.bytes);
     assert_eq!(*ops.borrow(), ["publish", "discard"]);
     assert_upload_options(&fixture);
@@ -375,7 +375,7 @@ async fn upload_special_and_link_entries_refuse_before_transport() {
             false,
             "Unsupported native upload entry",
         ),
-        (EntryKind::Link, false, "symlink upload is unavailable"),
+        (EntryKind::Link, false, "symlink target could not be read"),
         (EntryKind::Link, true, "SHA-256 verification is unavailable"),
     ] {
         fixture.source.kind = kind;
@@ -390,4 +390,19 @@ async fn upload_special_and_link_entries_refuse_before_transport() {
         assert!(error.detail.contains(detail));
         assert!(fixture.wire.options.is_none());
     }
+}
+
+#[cfg(unix)]
+mod links;
+
+#[cfg(windows)]
+#[test]
+fn windows_link_targets_require_lossless_utf8() {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt as _};
+
+    let relative = Path::new(r".\..\café");
+    assert_eq!(link_bytes(relative).unwrap(), r".\..\café".as_bytes());
+    let unpaired_surrogate = OsString::from_wide(&[0xd800]);
+    let error = link_bytes(Path::new(&unpaired_surrogate)).unwrap_err();
+    assert!(error.detail.contains("no lossless SFTP representation"));
 }

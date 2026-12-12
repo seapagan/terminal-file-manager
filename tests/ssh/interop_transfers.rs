@@ -56,6 +56,73 @@ async fn local_ssh_moves_round_trip() {
     observer.disconnect().await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the stock OpenSSH Docker fixture; use tests/fixtures/ssh/run.sh"]
+async fn openssh_uploads_symlinks() {
+    use std::os::unix::{ffi::OsStrExt as _, fs::symlink};
+
+    const RELATIVE: &[u8] = b"./suite/staging/symlink-order-\xff";
+    const ABSOLUTE: &[u8] = b"/home/tfm/suite/staging/symlink-order-absolute";
+    let fixture = Fixture::from_env();
+    let browser_home = browsing_home(&fixture);
+    let outbox = browser_home.path().join("outbox");
+    fs::create_dir(&outbox).unwrap();
+    // Both Debian ports share the same server filesystem.
+    let copy_name = format!("link-copy-{}", fixture.port);
+    let move_name = format!("link-move-{}", fixture.port);
+    let copy = outbox.join(&copy_name);
+    let moved = outbox.join(&move_name);
+    symlink(std::ffi::OsStr::from_bytes(RELATIVE), &copy).unwrap();
+    symlink(std::ffi::OsStr::from_bytes(ABSOLUTE), &moved).unwrap();
+
+    let observer = fixture.key_login().await;
+    let mut browser = transfer_browser(&fixture, browser_home.path(), &outbox);
+    open_transfer_pane(&mut browser, &fixture, &copy_name);
+    let copy_keys = format!("\t/{copy_name}\r\x01\x1b[15~");
+    browser.until(&[("transfer-ready", &copy_keys), ("Job 1: 1 file copied", "")]);
+    assert_uploaded_link(&observer, &copy_name, RELATIVE, b"relative sentinel\n").await;
+    assert_eq!(
+        fs::read_link(copy).unwrap().as_os_str().as_bytes(),
+        RELATIVE
+    );
+
+    let clear = "\x7f".repeat(copy_name.len());
+    let move_keys = format!("/{clear}{move_name}\r\x01\x1b[17~");
+    browser.send(move_keys.as_bytes());
+    browser.finish(&[("Job 2: 1 file moved", "q")]);
+    assert_uploaded_link(&observer, &move_name, ABSOLUTE, b"absolute sentinel\n").await;
+    assert_eq!(
+        fs::symlink_metadata(moved).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+
+    observer.disconnect().await.unwrap();
+}
+
+#[cfg(unix)]
+async fn assert_uploaded_link(observer: &Session, name: &str, target: &[u8], sentinel: &[u8]) {
+    use russh_sftp::protocol::FileType;
+
+    let path = format!("suite/staging/transfers/{name}");
+    let path = path.as_bytes();
+    let attrs = observer.lstat_sftp(path).await.unwrap();
+    assert_eq!(attrs.file_type(), FileType::Symlink);
+    assert_eq!(
+        observer.read_link_sftp(path).await.unwrap().as_bytes(),
+        target
+    );
+    if !target.starts_with(b"/") {
+        let error = observer.stat_sftp(path).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    }
+
+    // A reversed request would use the target as the new path from the SFTP cwd.
+    let attrs = observer.lstat_sftp(target).await.unwrap();
+    assert_eq!(attrs.file_type(), FileType::File);
+    assert_remote_bytes(observer, target, sentinel).await;
+}
+
 fn partial_source(outbox: &Path) -> std::path::PathBuf {
     let tree = outbox.join("partial-tree");
     fs::create_dir(&tree).unwrap();
@@ -128,20 +195,26 @@ fn transfer_browser(fixture: &Fixture, home: &Path, outbox: &Path) -> Browser {
 }
 
 fn upload(browser: &mut Browser, fixture: &Fixture) {
+    open_transfer_pane(browser, fixture, NAME);
+    browser.until(&[
+        ("transfer-ready", "\t\x1bm/roundtrip-file\r\x01\x1b[17~"),
+        ("F3 Destination", "\x1bOR"),
+        ("Destination: SSH", "\r"),
+        ("Job 1: 1 file moved", ""),
+    ]);
+}
+
+fn open_transfer_pane(browser: &mut Browser, fixture: &Fixture, local_marker: &str) {
     let auth = format!(
         "{}@{}:{}\t\x1b[C\t~/.ssh/fixture-identity\r",
         fixture.user, fixture.host, fixture.port,
     );
     browser.until(&[
-        (NAME, "\t\x1bs"),
+        (local_marker, "\t\x1bs"),
         ("Authentication", &auth),
         ("suite/", "/suite\r\x1b[B\r"),
         ("staging/", "/staging\r\x1b[B\r"),
         ("transfers/", "/transfers\r\x1b[B\r"),
-        ("transfer-ready", "\t\x1bm/roundtrip-file\r\x01\x1b[17~"),
-        ("F3 Destination", "\x1bOR"),
-        ("Destination: SSH", "\r"),
-        ("Job 1: 1 file moved", ""),
     ]);
 }
 

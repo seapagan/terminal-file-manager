@@ -372,6 +372,7 @@ fn resolve(request: Connect) -> io::Result<(config::Route, PathBuf, Auth)> {
                 auth_policy: config::AuthPolicy::default(),
                 key_policy: config::KeyPolicy::default(),
                 preferred: russh::Preferred::DEFAULT,
+                symlink_order: None,
             },
         },
     };

@@ -8,6 +8,9 @@ pub(super) fn text(topic: HelpTopic, app: &App) -> Vec<HelpParagraph> {
     match topic {
         HelpTopic::Metadata => metadata(app),
         HelpTopic::Policy(action) => policy(app, action),
+        HelpTopic::Exit => action_paragraphs(app, Action::Quit, EXIT),
+        HelpTopic::SftpExit => action_paragraphs(app, Action::Quit, SFTP_EXIT),
+        HelpTopic::Incident => action_paragraphs(app, Action::Quit, INCIDENT),
         _ => {
             let (action, lines) = action_text(topic);
             action_paragraphs(app, action, lines)
@@ -23,10 +26,12 @@ fn action_text(topic: HelpTopic) -> (Action, &'static [&'static str]) {
         HelpTopic::Pattern => (Action::PatternSelection, PATTERN),
         HelpTopic::Conflict => (Action::Jobs, CONFLICT),
         HelpTopic::Jobs => (Action::Jobs, JOBS),
-        HelpTopic::Exit => (Action::Quit, EXIT),
-        HelpTopic::Incident => (Action::Quit, INCIDENT),
         HelpTopic::Operation(operation) => operation_text(operation),
-        HelpTopic::Metadata | HelpTopic::Policy(_) => unreachable!("dynamic help text"),
+        HelpTopic::Metadata
+        | HelpTopic::Policy(_)
+        | HelpTopic::Exit
+        | HelpTopic::SftpExit
+        | HelpTopic::Incident => unreachable!("help topic already handled"),
     }
 }
 
@@ -173,8 +178,12 @@ const EXIT: &[&str] = &[
     "Wait for jobs to finish or stop safely before you quit. `r` ‘Return’ (also `Enter` or `Esc`), `w` ‘Wait then exit’, `c` ‘Cancel safely then exit’. These letters work in either case.",
     "Close Help to return to the exit choices. Choose an action there to quit or stop jobs.",
 ];
+const SFTP_EXIT: &[&str] = &[
+    "Sent SFTP requests may still complete. After checks finish, press `F10` when enabled to save a private recovery report and exit. TFM preserves unverified stages.",
+    "Press `Enter` or `Esc` to stay. Close Help before choosing an exit action.",
+];
 const INCIDENT: &[&str] = &[
-    "Your system reported a critical problem during a Trash operation. Check the job details and recovery information. You cannot quit while jobs are active or their results are unknown.",
+    "Your system reported a critical problem during a Trash operation. Check the job details and recovery information. Wait for active jobs and reconcile unknown native outcomes before acknowledging. Unresolved SFTP outcomes require separate exit confirmation.",
     "Type ACKNOWLEDGE exactly, then press `F10` when enabled. `Enter` and `Esc` keep tfm open. Close Help before entering the acknowledgement.",
 ];
 

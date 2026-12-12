@@ -9,6 +9,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct Remote {
     pub(super) entries: RefCell<BTreeMap<Vec<u8>, FileAttributes>>,
+    pub(super) links: RefCell<BTreeMap<Vec<u8>, SftpString>>,
     pub(super) publications: RefCell<Vec<OperationPath>>,
     pub(super) removals: RefCell<Vec<Vec<u8>>>,
     pub(super) collide_once: Cell<bool>,
@@ -43,8 +44,13 @@ impl TransferTransport for Remote {
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }
 
-    async fn read_link(&self, _: &[u8]) -> io::Result<SftpString> {
-        panic!("unexpected READLINK");
+    async fn read_link(&self, path: &[u8]) -> io::Result<SftpString> {
+        Ok(self
+            .links
+            .borrow()
+            .get(path)
+            .expect("unexpected READLINK")
+            .clone())
     }
 
     async fn list(
@@ -120,18 +126,32 @@ impl TransferTransport for Remote {
         destination: &SftpPath,
         previous: Option<&FileAttributes>,
         result: &mut EntryResult,
-    ) -> Result<FileAttributes> {
+    ) -> Result<payload::upload::Uploaded> {
         let remote = worker.session;
         remote
             .publications
             .borrow_mut()
             .push(OperationPath::Sftp(destination.clone()));
         assert_eq!(remote.contains(destination.as_bytes()), previous.is_some());
-        let size = source.size.unwrap();
-        let attrs = attributes(0o100644, size);
+        let link_target = source.link_target.as_ref().map(|target| {
+            let target = SftpString::from(target.as_os_str().as_encoded_bytes());
+            remote
+                .links
+                .borrow_mut()
+                .insert(destination.as_bytes().into(), target.clone());
+            target
+        });
+        let (mode, size) = link_target.as_ref().map_or_else(
+            || (0o100644, source.size.unwrap()),
+            |target| (0o120777, target.as_bytes().len() as u64),
+        );
+        let attrs = attributes(mode, size);
         remote.put(destination.as_bytes(), attrs.clone());
-        result.bytes = size;
-        Ok(attrs)
+        result.bytes = if link_target.is_none() { size } else { 0 };
+        Ok(payload::upload::Uploaded {
+            attributes: attrs,
+            link_target,
+        })
     }
 
     async fn download(

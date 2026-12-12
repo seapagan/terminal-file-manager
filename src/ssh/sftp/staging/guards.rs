@@ -76,6 +76,19 @@ pub(super) async fn existing(
     }
 }
 
+pub(super) async fn require_absent(
+    sftp: &RawSftpSession,
+    path: &SftpString,
+) -> Result<(), SftpMutation> {
+    if existing(sftp, path).await?.is_some() {
+        return Err(SftpMutation::Failed(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "SFTP creation path already exists",
+        )));
+    }
+    Ok(())
+}
+
 pub(super) struct Parents(Vec<(SftpString, FileAttributes)>);
 
 impl Parents {
