@@ -21,7 +21,9 @@ fn directory(entry: &Entry) -> io::Result<HashSet<(u64, u64)>> {
     let guard = safety::Parents::capture(entry.local_path())
         .map_err(|error| io::Error::other(error.detail))?;
     #[cfg(target_os = "linux")]
-    let namespace = std::fs::read("/proc/self/mountinfo")?;
+    let root = super::namespace(entry.local_path())?;
+    #[cfg(target_os = "linux")]
+    let namespace = inventory_mounts(&root)?;
     let mounts = Mounts::capture(Operation::Delete)?;
     let mut objects = HashSet::new();
     scan(
@@ -34,10 +36,15 @@ fn directory(entry: &Entry) -> io::Result<HashSet<(u64, u64)>> {
         .validate()
         .map_err(|error| io::Error::other(error.detail))?;
     #[cfg(target_os = "linux")]
-    if std::fs::read("/proc/self/mountinfo")? != namespace {
+    if inventory_mounts(&root)? != namespace {
         return Err(invalid("Mount namespace changed during alias inventory"));
     }
     Ok(objects)
+}
+
+#[cfg(target_os = "linux")]
+fn inventory_mounts(root: &Path) -> io::Result<std::collections::BTreeSet<Vec<u8>>> {
+    super::super::mounts::inventory_mounts(&std::fs::read("/proc/self/mountinfo")?, root)
 }
 
 fn scan(

@@ -66,18 +66,17 @@ fn two_running_jobs_leave_a_third_queued_and_cancel_it_without_mutation() {
 fn independent_directory_copies_both_reach_conflict_before_either_is_released() {
     let root = tempfile::tempdir().unwrap();
     let mut queue = Queue::new().unwrap();
-    let mut ids = Vec::new();
-    for name in ["a", "b"] {
+    let plans = ["a", "b"].map(|name| {
         let source = root.path().join(name);
         let target = root.path().join(format!("target-{name}"));
         fs::create_dir(&source).unwrap();
         fs::write(source.join("file"), "incoming").unwrap();
         fs::create_dir_all(target.join(name)).unwrap();
         fs::write(target.join(name).join("file"), "previous").unwrap();
-        let plan = Plan::paths(Operation::Copy, vec![source], Some(target)).unwrap();
-        ids.push(queue.submit(plan, Options::default()).unwrap());
-    }
-    let replies = waiting_conflicts(&mut queue, [ids[0], ids[1]]);
+        Plan::paths(Operation::Copy, vec![source], Some(target)).unwrap()
+    });
+    let ids = plans.map(|plan| queue.submit(plan, Options::default()).unwrap());
+    let replies = waiting_conflicts(&mut queue, ids);
     for reply in replies {
         reply.send(Decision::Skip).unwrap();
     }
@@ -180,12 +179,21 @@ fn waiting_conflicts(
     let ids = ids.as_ref();
     let mut replies = Vec::new();
     while replies.len() < ids.len() {
-        match queue.next(Duration::from_secs(5)).expect("worker event") {
+        match queue.next(Duration::from_secs(5)).unwrap_or_else(|| {
+            panic!(
+                "only {} of {} jobs reached conflict",
+                replies.len(),
+                ids.len()
+            )
+        }) {
             Update::Conflict { id, reply, .. } => {
                 assert!(ids.contains(&id));
                 replies.push(reply);
             }
             Update::Started { id } => assert!(ids.contains(&id)),
+            Update::Finished { id, record } => {
+                panic!("job {id} finished before conflict: {record:?}")
+            }
             _ => {}
         }
     }

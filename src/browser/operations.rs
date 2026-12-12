@@ -127,3 +127,14 @@ fn retry(controller: &mut Controller, queue: &mut Queue, id: u64) -> std::io::Re
     controller.register_operation(next, plan, options, Some(id));
     Ok(())
 }
+
+pub(super) fn save_state(controller: Controller) -> Result<(), String> {
+    if controller.save_session {
+        if let Some(snapshot) = &controller.app.operations.exit_snapshot {
+            crate::startup::session_store()?.save_snapshot(snapshot)?;
+        } else {
+            crate::startup::session_store()?.save(&controller.app)?;
+        }
+    }
+    Ok(())
+}

@@ -436,14 +436,11 @@ fn affirmative_delete_retry_counts_then_removes_only_unfinished_operands() {
         (record.completed_files(), record.completed_directories()),
         (1, 1)
     );
-    assert!(record.entries.iter().all(|entry| {
-        entry
-            .source
-            .as_local()
-            .unwrap()
-            .starts_with(root.path().join("pending"))
-    }));
-    assert!(!root.path().join("pending").exists());
+    let pending = root.path().join("pending");
+    for entry in &record.entries {
+        assert!(entry.source.as_local().unwrap().starts_with(&pending));
+    }
+    assert!(!pending.exists());
     assert_eq!(
         fs::read(root.path().join("source")).unwrap(),
         b"new occupant of completed path"

@@ -250,20 +250,21 @@ fn result(
     if entry.checksum_verified {
         rows.push(Row::plain("  SHA-256 verified"));
     }
-    if let Some(path) = entry
-        .recovery
-        .as_ref()
-        .and_then(|evidence| evidence.staging_path())
-    {
-        rows.push(Row::styled(
-            format!("  Owned staging checkpoint: {}", native_path(path)),
-            Role::Warning,
-        ));
+    if let Some(checkpoint) = staging_evidence(entry) {
+        rows.push(checkpoint);
     }
     if let Some(trash) = &entry.trash {
         rows.extend(trash_evidence(trash));
     }
     rows
+}
+
+fn staging_evidence(entry: &crate::operations::EntryResult) -> Option<Row> {
+    let path = entry.recovery.as_ref()?.staging_path()?;
+    Some(Row::styled(
+        format!("  Owned staging checkpoint: {}", native_path(path)),
+        Role::Warning,
+    ))
 }
 
 fn result_heading(

@@ -151,32 +151,29 @@ impl SftpPath {
     }
 
     pub(super) fn overlaps(&self, other: &Self) -> bool {
-        if self.identity.host_key != other.identity.host_key
-            && (self.endpoint.host != other.endpoint.host
-                || self.endpoint.port != other.endpoint.port)
-        {
-            return false;
-        }
-        components(&self.raw)
-            .zip(components(&other.raw))
-            .all(|(a, b)| same_component(a, b))
+        // Compare paths only when the verified service address agrees. Credentials
+        // can differ while the server exposes the same storage.
+        self.endpoint.port == other.endpoint.port
+            && self.identity.host_key == other.identity.host_key
+            && same_host(&self.endpoint.host, &other.endpoint.host)
+            && components(&self.raw)
+                .zip(components(&other.raw))
+                .all(|(a, b)| a == b)
     }
+}
+
+fn same_host(a: &str, b: &str) -> bool {
+    use std::net::Ipv6Addr;
+
+    a.eq_ignore_ascii_case(b)
+        || a.parse::<Ipv6Addr>()
+            .is_ok_and(|a| b.parse::<Ipv6Addr>().is_ok_and(|b| a == b))
 }
 
 fn components(raw: &[u8]) -> impl Iterator<Item = &[u8]> {
     raw[1..]
         .split(|byte| *byte == b'/')
         .filter(|part| !part.is_empty())
-}
-
-fn same_component(a: &[u8], b: &[u8]) -> bool {
-    if a.eq_ignore_ascii_case(b) {
-        return true;
-    }
-    match (std::str::from_utf8(a), std::str::from_utf8(b)) {
-        (Ok(a), Ok(b)) if !a.is_ascii() || !b.is_ascii() => a.to_lowercase() == b.to_lowercase(),
-        _ => false,
-    }
 }
 
 fn valid_component(part: &[u8]) -> bool {
