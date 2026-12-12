@@ -129,6 +129,14 @@ async fn download_link(session: &Session, entry: Entry) {
     let source = remote_path(session, ROOT);
     let mut plan = Plan::mkdir(root.path().into());
     plan.operation = Operation::Copy;
+    // Darwin filesystems can reject non-Unicode filenames. Keep the remote
+    // operand and link target byte-exact and give the native copy a valid name.
+    let name = if cfg!(target_os = "macos") {
+        plan.incoming_name = Some("downloaded-link".into());
+        OsStr::new("downloaded-link")
+    } else {
+        OsStr::from_bytes(LEAF)
+    };
     plan.sftp = Some(SftpPlan {
         source: Some(source),
         destination: None,
@@ -151,7 +159,7 @@ async fn download_link(session: &Session, entry: Entry) {
     )
     .await;
     assert_eq!(record.entries[0].outcome, Outcome::Completed, "{record:?}");
-    let link = std::fs::read_link(root.path().join(OsStr::from_bytes(LEAF))).unwrap();
+    let link = std::fs::read_link(root.path().join(name)).unwrap();
     assert_eq!(link.as_os_str().as_bytes(), TARGET);
     assert!(phases.contains(&Stage::Verified));
     assert!(phases.contains(&Stage::Committed));

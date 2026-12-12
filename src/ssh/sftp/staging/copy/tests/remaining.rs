@@ -27,12 +27,14 @@ async fn copy_request_exceeding_packet_limit_is_unsent() {
 
 #[tokio::test]
 async fn missing_source_close_reply_preserves_closed_stage_and_payload_count() {
+    use crate::ssh::test_sftp;
+
     let (release, held) = oneshot::channel();
-    let (session, state, peer) = start(State {
+    let (wire, state) = adapter_peer(State {
         hold_source_close: Some(held),
         ..Default::default()
-    })
-    .await;
+    });
+    let (session, peer) = test_sftp::connect(wire).await;
     let failure = failure(&session, false, false).await;
     rejected(
         &failure,
@@ -57,7 +59,7 @@ async fn missing_source_close_reply_preserves_closed_stage_and_payload_count() {
         assert_eq!(failure.path, *state.stage.as_ref().unwrap());
     }
     release.send(()).unwrap();
-    finish(session, peer).await;
+    test_sftp::finish(session, peer).await;
 }
 
 #[tokio::test]
