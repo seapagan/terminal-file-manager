@@ -200,7 +200,7 @@ async fn oracle(fixture: &Fixture, action: &'static str, case: &'static str) -> 
     let destination = format!("{}@{}", fixture.user, fixture.host);
     let identity = fixture.root.join("client");
     let port = fixture.port.to_string();
-    let command = format!("python3 /usr/local/lib/tfm-ssh/trash-oracle.py {action} {case}");
+    let command = format!("sh /usr/local/lib/tfm-ssh/trash-oracle.sh {action} {case}");
     let output = tokio::task::spawn_blocking(move || {
         Command::new("timeout")
             .args([

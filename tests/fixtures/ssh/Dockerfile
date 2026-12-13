@@ -20,4 +20,4 @@ RUN case "$SERVER" in \
     asyncssh) pip install --no-cache-dir asyncssh==2.24.2 ;; \
     *) exit 1 ;; \
     esac
-COPY openssh.sh openssh-trash.sh asyncssh_server.py trash-oracle.py /usr/local/lib/tfm-ssh/
+COPY openssh.sh openssh-trash.sh asyncssh_server.py trash-oracle.py trash-oracle.sh /usr/local/lib/tfm-ssh/

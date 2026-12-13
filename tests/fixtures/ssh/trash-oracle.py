@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime as dt
 import os
 import stat
-import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
@@ -67,36 +66,23 @@ def _receipt(store: Path, original: bytes) -> Path:
     return payload
 
 
-def _restore(source: Path, store: Path, original: bytes) -> str:
+def _before_restore(source: Path, store: Path, original: bytes) -> str:
     _require(
         f"Original name still occupied: {source}", condition=not os.path.lexists(source)
     )
-    identity = _link_identity(_receipt(store, original))
-    result = subprocess.run(
-        ["/usr/bin/trash-restore", "--trash-dir", ".", "/"],
-        input="0\n",
-        cwd=store,
-        env={
-            "HOME": str(HOME),
-            "XDG_DATA_HOME": str(DATA),
-            "PATH": "/usr/bin:/bin",
-            "TZ": "UTC",
-        },
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    _require((result.stdout, result.stderr), condition=result.returncode == 0)
-    _require(result.stdout, condition=str(source) in result.stdout)
-    _require(source, condition=_link_identity(source) == identity)
+    return _link_identity(_receipt(store, original))
+
+
+def _after_restore(source: Path, store: Path) -> str:
+    output = sys.stdin.read()
+    _require(output, condition=str(source) in output)
     _require(
         f"Payload retained in {store}", condition=not any((store / "files").iterdir())
     )
     _require(
         f"Receipt retained in {store}", condition=not any((store / "info").iterdir())
     )
-    return identity
+    return _link_identity(source)
 
 
 def _main() -> None:
@@ -111,8 +97,10 @@ def _main() -> None:
     source, store, original = _location(case)
     if action == "identity":
         identity = _link_identity(source)
-    elif action == "restore":
-        identity = _restore(source, store, original)
+    elif action == "before-restore":
+        identity = _before_restore(source, store, original)
+    elif action == "after-restore":
+        identity = _after_restore(source, store)
     else:
         raise ValueError(action)
     sys.stdout.write(identity + "\n")
