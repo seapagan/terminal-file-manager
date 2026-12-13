@@ -11,7 +11,7 @@ AsyncSSH omits optional metadata on one entry to test its absence.
 The suite checks link targets, canonical paths and ranged reads. Docker rows
 also exercise exclusive staging, acknowledged writes and file close, and
 publication when the server advertises the required extension. The native
-launcher uses a read-only OpenSSH endpoint.
+launcher uses a read-only OpenSSH endpoint by default.
 
 The Debian row adds independent OpenSSH listeners for a password gateway
 and a public-key-plus-PAM gateway. The Linux client tests direct MFA using
@@ -26,10 +26,10 @@ reuses BuildKit Cargo caches and builds with `Cargo.lock`.
 The Docker runner creates credentials, the agent and remote files inside
 containers. It publishes no ports and cleans up its private network, containers
 and fixture volume. The log records server versions, image IDs and timings.
-The full matrix runs seven contract scenarios on each of nine servers, plus
-Debian MFA and ProxyJump, for 65 total. The launcher fails if a test filter
-matches fewer scenarios than expected and reports fixture-specific assertion
-availability.
+The full matrix covers ten server fixtures. Its checks include transfers,
+publication, standalone mutations, Remote Trash, relays, MFA and ProxyJump.
+The launcher fails if a test filter matches fewer scenarios than expected
+and reports fixture-specific assertion availability.
 
 ## Native OpenSSH fixture
 
@@ -46,6 +46,12 @@ the private daemon rejects password authentication while it is disabled.
 Linux checks a non-UTF-8 filename.
 macOS and Windows check the exact bytes of a Unicode filename. The Windows
 pane test uses the console API to verify restoration.
+
+Use `-Writable` with the key-only native launcher to add publication and
+replacement checks and a timed 16 MiB stream in the disposable staging
+directory. The stream records verified upload, download and concurrent
+listing times. The restricted listener stays read-only. The hosted
+`tier=full`, `target=native` dispatch enables these checks on the native matrix.
 
 On Linux, use `-IsolatedPassword` to run the same six scenarios, including a
 successful password login and rejection of a wrong password by the same daemon.

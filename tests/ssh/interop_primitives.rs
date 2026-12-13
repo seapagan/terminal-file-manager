@@ -1,5 +1,6 @@
 use super::*;
 use terminal_file_manager::ssh::{SftpCommit, SftpMutation};
+use tokio::io::AsyncReadExt as _;
 
 #[tokio::test]
 #[ignore = "requires an independently provisioned server; use a tests/fixtures/ssh launcher"]
@@ -10,9 +11,12 @@ async fn read_primitives() {
 }
 
 #[tokio::test]
-#[ignore = "requires an independently provisioned writable Docker fixture; use a tests/fixtures/ssh launcher"]
+#[ignore = "requires an independently provisioned writable SSH fixture; use a tests/fixtures/ssh launcher"]
 async fn staging_primitives() {
     let ssh = Fixture::from_env().key_login().await;
+    if let Ok(marker) = env::var("TFM_SSH_INTEROP_WRITABLE_MARKER") {
+        assert_writable_root(&ssh, &marker).await;
+    }
     let (home, _) = ssh.list_sftp(None).await.unwrap();
     let root = [
         home.as_bytes()
@@ -50,6 +54,73 @@ async fn staging_primitives() {
         check_collision(&ssh, &root).await;
     }
     ssh.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable writable native SSH fixture"]
+async fn native_stream_measurement() {
+    const SIZE: u64 = 16 * 1024 * 1024;
+    let ssh = Fixture::from_env().key_login().await;
+    let marker =
+        env::var("TFM_SSH_INTEROP_WRITABLE_MARKER").expect("use the writable native launcher");
+    assert_writable_root(&ssh, &marker).await;
+    let (home, _) = ssh.list_sftp(None).await.unwrap();
+    let path = [
+        home.as_bytes()
+            .strip_suffix(b"/")
+            .unwrap_or(home.as_bytes()),
+        b"/suite/staging/measured-stream",
+    ]
+    .concat();
+    let started = std::time::Instant::now();
+    let stage = ssh.stage_sftp_destination(
+        &path,
+        tokio::io::repeat(0x5a).take(SIZE),
+        SIZE,
+        terminal_file_manager::ssh::SftpStageOptions {
+            checksum: true,
+            ..Default::default()
+        },
+        None,
+    );
+    let browse = measure_fixture_listing(&ssh);
+    let (stage, browse) = tokio::join!(stage, browse);
+    let stage = stage.unwrap();
+    assert!(stage.verification().checksum_verified);
+    stage
+        .commit(&path, SftpCommit::Publish, None)
+        .await
+        .unwrap();
+    let upload = started.elapsed();
+    let started = std::time::Instant::now();
+    ssh.read_sftp_into(&path, SIZE, &mut tokio::io::sink(), None)
+        .await
+        .unwrap();
+    println!(
+        "Native SSH stream: {SIZE} bytes, upload and verify {upload:?}, download {:?}, concurrent listing {browse:?}",
+        started.elapsed()
+    );
+    ssh.disconnect().await.unwrap();
+}
+
+async fn measure_fixture_listing(ssh: &Session) -> std::time::Duration {
+    let started = std::time::Instant::now();
+    let (_, rows) = ssh.list_sftp(Some(b"suite/child")).await.unwrap();
+    assert!(
+        rows.into_iter()
+            .any(|row| row.file_name().as_bytes() == b"child-marker")
+    );
+    started.elapsed()
+}
+
+async fn assert_writable_root(ssh: &Session, marker: &str) {
+    assert_eq!(
+        ssh.read_sftp_range(b"suite/staging/writable-marker", 0, marker.len(), None)
+            .await
+            .unwrap(),
+        marker.as_bytes(),
+        "SFTP working directory does not match the disposable writable fixture"
+    );
 }
 
 #[tokio::test]
