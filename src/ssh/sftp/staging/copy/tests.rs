@@ -137,6 +137,21 @@ async fn explicit_streaming_on_an_extension_free_channel_reports_metadata_limits
 }
 
 #[tokio::test]
+async fn stage_uses_path_mode_for_requested_metadata() {
+    let (session, state, peer) = start(State {
+        fault: Fault::StageHandleMode,
+        ..Default::default()
+    })
+    .await;
+    let stage = stage(&session, true, false).await.unwrap();
+    assert!(stage.verification().metadata_supported);
+    assert_eq!(stage.attributes().permissions, Some(0o100640));
+    assert_eq!(stage.attributes().size, Some(CONTENT.len() as u64));
+    assert_eq!(state.lock().unwrap().bytes, CONTENT);
+    finish(session, peer).await;
+}
+
+#[tokio::test]
 async fn truncation_short_copy_checksum_mismatch_and_changed_source_prevent_staging() {
     for (fault, streamed, checksum, bytes, kind) in [
         (

@@ -7,6 +7,8 @@ mod link;
 #[path = "mutation.rs"]
 mod mutation;
 mod publication;
+#[cfg(test)]
+mod stamp_tests;
 pub(crate) use mutation::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
 pub use publication::{SftpPublication, SftpPublicationFailure};
 mod receipt;
@@ -414,7 +416,8 @@ async fn verify_stage(
     if seal
         .attributes
         .as_ref()
-        .is_some_and(|opened| !same_stage(opened, &attrs))
+        // FSTAT and LSTAT can project permission bits differently.
+        .is_some_and(|opened| !same_stage_stamp(opened, &attrs))
     {
         return Err(invalid(
             "SFTP staging path differs from the file that was closed",
@@ -464,11 +467,14 @@ async fn stage_attributes(
 }
 
 fn same_stage(expected: &FileAttributes, actual: &FileAttributes) -> bool {
+    same_stage_stamp(expected, actual) && expected.permissions == actual.permissions
+}
+
+fn same_stage_stamp(expected: &FileAttributes, actual: &FileAttributes) -> bool {
     // Atime can change when the stage is read back for checksum verification.
     expected.file_type() == actual.file_type()
         && expected.size == actual.size
         && expected.mtime == actual.mtime
-        && expected.permissions == actual.permissions
         && expected.uid == actual.uid
         && expected.gid == actual.gid
 }

@@ -556,6 +556,12 @@ committed destination and its source before removal. Incomplete branches
 retain the source directory. Retry skips committed entries and requires the
 original verified endpoint and authentication identity.
 
+At SFTP writer close, match the open handle and the staged path on file
+type, exact size, modification time and UID/GID. Win32 OpenSSH reports
+permission bits through different APIs for the handle and path. Check
+requested metadata against the closed path and retain that snapshot for
+strict revalidation, including mode, before publication or cleanup.
+
 Same-endpoint operations bind the source and destination to one authenticated
 SSH connection. Eligible moves use a validated server-side rename on the same
 filesystem. Regular-file copies use the SFTP `copy-data` extension when the

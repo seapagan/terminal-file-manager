@@ -53,6 +53,7 @@ pub(crate) enum Fault {
     StageRereadDenied,
     InitDenied,
     LimitsDenied,
+    StageHandleMode,
 }
 
 pub(crate) struct State {
@@ -303,7 +304,11 @@ impl wire::Handler for Wire {
         } else if matches!(state.fault, Fault::StageFstatDenied) {
             return Err(StatusCode::PermissionDenied.into());
         }
-        Ok(state.attributes(id, source))
+        let mut response = state.attributes(id, source);
+        if !source && matches!(state.fault, Fault::StageHandleMode) {
+            response.attrs.permissions = Some(0o100666);
+        }
+        Ok(response)
     }
 
     async fn fsetstat(
