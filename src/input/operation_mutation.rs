@@ -53,15 +53,13 @@ fn scope_is_current(controller: &mut Controller, dialog: &mut OperationDialog) -
             return Err(error);
         }
     };
-    if operation_dialog::same_scope(&dialog.plan, &fresh)
-        && remote_metadata_matches(&dialog.plan, &fresh)
-    {
+    if same_remote_scope(&dialog.plan, &fresh) {
         return Ok(true);
     }
     invalidate_preview(controller, dialog);
     dialog.plan = fresh;
     dialog.error = None;
-    if dialog.plan.operation == Operation::Delete {
+    if matches!(dialog.plan.operation, Operation::Delete | Operation::Trash) {
         controller
             .app
             .operations
@@ -73,6 +71,33 @@ fn scope_is_current(controller: &mut Controller, dialog: &mut OperationDialog) -
         "SSH selection or metadata changed. Review the scope and approve again.",
     );
     Ok(false)
+}
+
+pub(super) fn same_remote_scope(previous: &Plan, fresh: &Plan) -> bool {
+    previous.sftp_mutation_root() == fresh.sftp_mutation_root()
+        && operation_dialog::same_scope(previous, fresh)
+        && remote_metadata_matches(previous, fresh)
+}
+
+pub(super) fn review_trash_as_delete(
+    controller: &mut Controller,
+    dialog: &mut OperationDialog,
+) -> io::Result<()> {
+    let fresh = Plan::capture_sftp_mutation(&controller.app.panes[dialog.pane], Operation::Delete)?;
+    if controller.app.active != dialog.pane || !same_remote_scope(&dialog.plan, &fresh) {
+        return Err(io::Error::other(
+            "SSH selection or directory changed. Reopen the operation.",
+        ));
+    }
+    invalidate_preview(controller, dialog);
+    dialog.plan = fresh;
+    dialog.error = None;
+    controller
+        .app
+        .operations
+        .outbox
+        .push(Intent::Preview(dialog.plan.clone()));
+    Ok(())
 }
 
 fn remote_metadata_matches(previous: &Plan, fresh: &Plan) -> bool {
@@ -91,9 +116,10 @@ fn remote_metadata_matches(previous: &Plan, fresh: &Plan) -> bool {
 }
 
 fn invalidate_preview(controller: &mut Controller, dialog: &mut OperationDialog) {
-    if dialog.plan.operation == Operation::Delete {
+    if matches!(dialog.plan.operation, Operation::Delete | Operation::Trash) {
         operation_dialog::cancel_preview(controller, dialog);
         dialog.plan.preview = None;
+        dialog.trash_unavailable = None;
         dialog.preview_id = None;
         dialog.ready = false;
     }

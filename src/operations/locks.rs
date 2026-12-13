@@ -21,6 +21,7 @@ enum Claim {
 }
 
 mod aliases;
+mod trash;
 
 /// One process-wide coordinator for operation claims and active worker slots.
 pub struct Coordinator {
@@ -199,8 +200,15 @@ fn sftp_footprint(plan: &Plan) -> io::Result<Vec<Claim>> {
 fn sftp_mutation_footprint(plan: &Plan) -> io::Result<Vec<Claim>> {
     plan.validate_sftp_mutation()?;
     let mut claims = Vec::new();
+    let trash_preview = plan
+        .preview
+        .as_ref()
+        .filter(|_| plan.operation == Operation::Trash);
     for entry in &plan.operands {
         let source = plan.operation_source(entry)?;
+        if let Some(preview) = trash_preview {
+            trash::add_trash_claims(preview, &source, &mut claims)?;
+        }
         claims.push(sftp_source_claim(plan, entry, source)?);
     }
     if let Some(target) = plan.sftp_mutation_target()? {

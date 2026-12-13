@@ -32,6 +32,7 @@ fn scroll_cues_are_interior_and_all_geometry_stays_centred_after_resize() {
         preview_id: None,
         track_scope: false,
         retry_of: None,
+        trash_unavailable: None,
         error: None,
     })));
     for width in [20, 40, 80, 120] {
@@ -259,6 +260,7 @@ fn pending_preview(operation: Operation) -> (tempfile::TempDir, App) {
         preview_id: None,
         track_scope: false,
         retry_of: None,
+        trash_unavailable: None,
         error: None,
     })));
     (root, app)

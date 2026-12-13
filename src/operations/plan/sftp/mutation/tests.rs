@@ -94,12 +94,7 @@ fn creates_use_the_frozen_root_even_with_no_current_row() {
 fn blocks_unready_scope_and_unsupported_operations() {
     let mut app = app();
     assert!(Plan::capture_sftp_mutation(&app.panes[1], Operation::CreateFile).is_err());
-    for operation in [
-        Operation::Copy,
-        Operation::Move,
-        Operation::Trash,
-        Operation::ReadOnly(true),
-    ] {
+    for operation in [Operation::Copy, Operation::Move, Operation::ReadOnly(true)] {
         assert!(Plan::capture_sftp_mutation(&app.panes[0], operation).is_err());
     }
     app.panes[0].listing = true;

@@ -180,3 +180,53 @@ fn permission_plan(session: &Session) -> (Plan, SftpPath) {
     ));
     (plan, source)
 }
+
+#[tokio::test]
+async fn approved_trash_lease_does_not_authorize_execution_without_preview() {
+    let (session, peer) = test_sftp::connect(NoSftp).await;
+    let (mut plan, _) = permission_plan(&session);
+    plan.operation = Operation::Trash;
+    let session = Arc::new(session);
+    let shared = Arc::clone(&session);
+    tokio::task::spawn_blocking(move || {
+        let mut pool = crate::workers::Pool::new(Default::default()).unwrap();
+        pool.attach_sftp(shared);
+        let unpreviewed = plan.clone().approve_sftp_mutation(&pool).unwrap();
+        let mut driver = Driver::new();
+        let error = driver.queue.submit_sftp(unpreviewed).unwrap_err();
+        assert!(error.to_string().contains("confirm an SSH Trash preview"));
+        assert!(driver.submissions.try_recv().is_err());
+        let preview = plan.approve_sftp_mutation(&pool).unwrap();
+        let id = driver.queue.preview_sftp(preview).unwrap();
+        let submission = driver.submissions.try_recv().unwrap();
+        assert_eq!(submission.id, id);
+        assert!(submission.preview);
+        assert!(submission.plan.preview.is_none());
+        assert!(driver.coordinator.acquire(id, &submission.plan).unwrap());
+        acknowledge_unavailable_trash(&mut driver, id, &submission.plan);
+    })
+    .await
+    .unwrap();
+    test_sftp::finish(Arc::try_unwrap(session).ok().unwrap(), peer).await;
+}
+
+fn acknowledge_unavailable_trash(driver: &mut Driver, id: u64, plan: &Plan) {
+    let reason = "Remote Trash qualification unavailable".to_owned();
+    receive(
+        Message::Update(Update::TrashUnavailable {
+            id,
+            reason: reason.clone(),
+        }),
+        &mut driver.active,
+        &mut driver.coordinator,
+        &driver.updates,
+    );
+    assert!(
+        matches!(driver.queue.next(Duration::ZERO), Some(Update::TrashUnavailable {
+        id: finished, reason: reported,
+    }) if finished == id && reported == reason)
+    );
+    assert!(!driver.queue.tokens.contains_key(&id));
+    assert_eq!(driver.coordinator.active(), 0);
+    assert!(driver.coordinator.acquire(id, plan).unwrap());
+}

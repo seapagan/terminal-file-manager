@@ -2,6 +2,7 @@
 mod capacity;
 mod exec;
 mod protocol;
+pub(crate) mod trash;
 
 use std::time::Duration;
 

@@ -178,6 +178,7 @@ pub(super) fn open_dialog(
         preview_id: None,
         track_scope: true,
         retry_of: None,
+        trash_unavailable: None,
         error: None,
     })));
 }

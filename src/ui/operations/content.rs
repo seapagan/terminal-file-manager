@@ -85,7 +85,7 @@ fn sftp_exit(app: &App) -> Vec<Row> {
                 rows.push(Row::plain(format!("Destination: {destination}")));
             }
             if let Some(stage) = &evidence.stage {
-                rows.push(Row::plain(format!("Stage: {stage}")));
+                rows.push(Row::plain(format!("{}: {stage}", evidence.path_label())));
             }
         }
     }
@@ -344,6 +344,9 @@ pub(super) const PREVIEW_ERROR: &str =
     "Preview unavailable — confirmation disabled. Cancel and review the selected paths.";
 
 fn dialog_error(dialog: &OperationDialog) -> Vec<Row> {
+    if let Some(reason) = &dialog.trash_unavailable {
+        return vec![Row::styled(reason, Role::Warning)];
+    }
     let Some(error) = &dialog.error else {
         return Vec::new();
     };
@@ -439,6 +442,12 @@ fn describe_transfer(
 }
 
 fn destructive(dialog: &OperationDialog, frame: u8) -> Vec<Row> {
+    if dialog.trash_unavailable.is_some() {
+        return vec![Row::styled(
+            "Trash unavailable for this selection",
+            Role::Warning,
+        )];
+    }
     if dialog.error.is_some() {
         return vec![
             Row::styled("Preview failed — confirmation disabled", Role::Error).single_line(),
@@ -448,10 +457,14 @@ fn destructive(dialog: &OperationDialog, frame: u8) -> Vec<Row> {
         Row::styled(
             dialog.plan.preview.as_ref().map_or_else(
                 || {
-                    format!(
-                        "{} Counting recursively… confirmation disabled",
-                        ['|', '/', '-', '\\'][usize::from(frame % 4)]
-                    )
+                    let spinner = ['|', '/', '-', '\\'][usize::from(frame % 4)];
+                    if dialog.plan.operation == Operation::Trash
+                        && dialog.plan.sftp_mutation_root().is_some()
+                    {
+                        format!("{spinner} Checking Trash for the selected paths…")
+                    } else {
+                        format!("{spinner} Counting recursively… confirmation disabled")
+                    }
                 },
                 |preview| {
                     format!(

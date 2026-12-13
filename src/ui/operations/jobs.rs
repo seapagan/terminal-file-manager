@@ -446,6 +446,10 @@ fn trash_evidence(trash: &crate::operations::TrashResult) -> Vec<Row> {
                 native_path(&receipt.info)
             )));
         }
+        Receipt::Sftp { path, info } => {
+            rows.push(Row::plain(format!("  SSH Trash target: {path}")));
+            rows.push(Row::plain(format!("  Recovery metadata: {info}")));
+        }
         Receipt::Mac { path: Some(path) } => {
             rows.push(Row::plain(format!(
                 "  Native Trash target: {}",
@@ -462,6 +466,9 @@ fn trash_evidence(trash: &crate::operations::TrashResult) -> Vec<Row> {
     }
     rows
 }
+
+#[cfg(test)]
+mod tests;
 
 fn windows_receipt(
     parsing_name: Option<&[u16]>,

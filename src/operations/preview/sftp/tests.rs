@@ -357,9 +357,15 @@ async fn preview_depth_limit_refuses_a_nonempty_directory_at_the_boundary() {
         .walk(&tree, attrs, MAX_DEPTH, &mut entries)
         .await
         .unwrap_err();
-    assert!(error.detail.contains("Incomplete recursive SFTP preview"));
+    assert!(
+        error
+            .detail
+            .contains("SFTP inventory exceeds the recursive preview depth limit")
+    );
     assert!(entries.is_empty());
     test_sftp::finish(session, peer).await;
 }
 
 mod boundaries;
+
+mod trash;

@@ -5,11 +5,12 @@ mod staging;
 pub use primitives::SftpMetadata;
 #[cfg(test)]
 pub(crate) use staging::copy_peer;
-pub(crate) use staging::private_sibling;
 pub use staging::{
     SftpCommit, SftpMutation, SftpPublication, SftpPublicationFailure, SftpStage, SftpStageFailure,
     SftpStageOptions, SftpVerification, SftpWriterState,
 };
+pub(crate) use staging::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
+pub(crate) use staging::{private_sibling, private_sibling_name};
 #[cfg(test)]
 mod tests;
 

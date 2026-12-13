@@ -65,6 +65,16 @@ run_counted_contract() {
     rm -- "$result"
 }
 
+run_trash_contract() {
+    export TFM_SSH_INTEROP_HOST=server TFM_SSH_INTEROP_ROOT="$root"
+    export TFM_SSH_INTEROP_PORT=2026 TFM_SSH_INTEROP_TRASH_RESTRICTED_PORT=2025
+    export TFM_SSH_INTEROP_CLIENT=/opt/tfm-ssh/tfm
+    wait_for_ssh 2025
+    wait_for_ssh 2026
+    run_counted_contract 4 160s --ignored --test-threads=1 --exact \
+        interoperability::trash::{writable_home_trash_initializes_and_restores_broken_link,volume_trash_restores_broken_link,restricted_trash_preserves_source,unavailable_volume_preserves_source}
+}
+
 run_contract() {
     local missing=0
     if [[ "$1" == asyncssh ]]; then
@@ -111,6 +121,7 @@ run_contract() {
             run_counted_contract 1 45s --ignored --exact interoperability::transfers::openssh_uploads_symlinks
         TFM_SSH_INTEROP_PORT=2025 \
             run_counted_contract 1 45s --ignored --exact interoperability::transfers::same_host_one_slot_stream
+        run_trash_contract
     fi
 }
 
@@ -247,6 +258,7 @@ case "$1" in
     totp) totp ;;
     totp-qr) totp_qr ;;
     run) run_contract "$2" ;;
+    run-trash) run_trash_contract ;;
     redact)
         TFM_FIXTURE_PASSWORD=$(cat "$seed/password") TFM_FIXTURE_PASSPHRASE=$(cat "$root/passphrase") \
             awk '

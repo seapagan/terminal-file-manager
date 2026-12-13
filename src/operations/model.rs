@@ -34,6 +34,8 @@ pub struct OperationDialog {
     pub track_scope: bool,
     pub retry_of: Option<u64>,
     pub error: Option<String>,
+    /// Reason returned by read-only qualification for this SSH Trash review.
+    pub trash_unavailable: Option<String>,
 }
 
 impl OperationDialog {

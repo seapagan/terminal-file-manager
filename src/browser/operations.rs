@@ -70,17 +70,26 @@ fn submit_plan(
     retry_of: Option<u64>,
 ) -> std::io::Result<()> {
     if plan.sftp_mutation_root().is_some() {
-        if plan.operation == crate::operations::Operation::Delete && plan.preview.is_none() {
-            return Err(std::io::Error::other(
-                "Review and confirm an SSH deletion preview first",
-            ));
-        }
+        require_destructive_preview(&plan)?;
         let approval = plan.approve_sftp_mutation(require_pool(pool)?)?;
         return register_sftp(controller, queue, approval, retry_of);
     }
     queue
         .submit(plan.clone(), options)
         .map(|id| controller.register_operation(id, plan, options, retry_of))
+}
+
+fn require_destructive_preview(plan: &Plan) -> std::io::Result<()> {
+    use crate::operations::Operation;
+    if plan.preview.is_some() {
+        return Ok(());
+    }
+    let message = match plan.operation {
+        Operation::Delete => "Review and confirm an SSH deletion preview first",
+        Operation::Trash => "Review and confirm an SSH Trash preview first",
+        _ => return Ok(()),
+    };
+    Err(std::io::Error::other(message))
 }
 
 fn enqueue_preview(queue: &mut Queue, pool: Option<&Pool>, plan: Plan) -> std::io::Result<u64> {
@@ -251,6 +260,7 @@ fn preview_retry(
             preview_id: Some(preview_id),
             track_scope: false,
             retry_of: Some(id),
+            trash_unavailable: None,
             error: None,
         },
     )));

@@ -75,9 +75,19 @@ impl<T: TransferTransport> Worker<'_, T> {
         path: &OperationPath,
         result: &mut EntryResult,
     ) -> Result<()> {
-        if self.plan.operation == Operation::Delete {
-            return self.delete_root(path, result).await;
+        match self.plan.operation {
+            Operation::Delete => self.delete_root(path, result).await,
+            Operation::Trash => self.trash_root(path, result).await,
+            _ => self.mutate_entry(approved, path, result).await,
         }
+    }
+
+    async fn mutate_entry(
+        &mut self,
+        approved: &Entry,
+        path: &OperationPath,
+        result: &mut EntryResult,
+    ) -> Result<()> {
         self.check_parents(path).await?;
         let source = self.inspect_source(path).await?;
         if !same_listing(approved, &source.entry, false) {

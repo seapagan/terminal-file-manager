@@ -50,6 +50,7 @@ if [ "${1:-}" = debian ]; then
         -o 'AuthenticationMethods password' -o 'PasswordAuthentication yes' \
         -o 'AllowUsers tfm' -o 'AllowAgentForwarding no' -o 'AllowTcpForwarding local' \
         -o 'PermitOpen 127.0.0.1:2023' -o 'ForceCommand internal-sftp -R' &
+    sh /usr/local/lib/tfm-ssh/openssh-trash.sh
     /usr/sbin/sshd -D -e -f /dev/null -p 2025 -h /tmp/tfm-host \
         -o 'AllowUsers tfm' -o 'DisableForwarding yes' -o 'MaxSessions 1' \
         -o 'ForceCommand internal-sftp -p open,close,read,write,lstat,fstat,setstat,fsetstat,opendir,readdir,remove,mkdir,rmdir,realpath,stat,rename,readlink,symlink' \

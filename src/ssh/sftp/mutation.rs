@@ -5,6 +5,9 @@ use super::*;
 mod permissions;
 #[path = "mutation/rename.rs"]
 mod rename;
+#[path = "mutation/trash.rs"]
+mod trash;
+pub(crate) use trash::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
 
 impl Session {
     /// Create a new directory at an exact path under verified parents.
@@ -13,8 +16,29 @@ impl Session {
         path: &[u8],
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<(), SftpMutation> {
+        self.mkdir_with_mode(path, None, cancelled).await
+    }
+
+    pub(crate) async fn mkdir_private_sftp_operation(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> Result<(), SftpMutation> {
+        self.mkdir_with_mode(path, Some(0o700), cancelled).await
+    }
+
+    async fn mkdir_with_mode(
+        &self,
+        path: &[u8],
+        permissions: Option<u32>,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> Result<(), SftpMutation> {
+        let attrs = FileAttributes {
+            permissions,
+            ..FileAttributes::default()
+        };
         self.sftp_mutation(cancelled, async |sftp, _, _, pending| {
-            create_directory(sftp, path, pending).await
+            create_directory(sftp, path, attrs, pending).await
         })
         .await
         .0
@@ -43,6 +67,7 @@ impl Session {
 async fn create_directory(
     sftp: &RawSftpSession,
     path: &[u8],
+    attrs: FileAttributes,
     pending: &mut Pending<'_>,
 ) -> Result<(), SftpMutation> {
     let parents = guards::Parents::capture(sftp, path).await?;
@@ -50,7 +75,7 @@ async fn create_directory(
     parents.validate(sftp).await?;
     guards::require_absent(sftp, &path).await?;
     pending
-        .request("SFTP MKDIR", sftp.mkdir(path, FileAttributes::default()))
+        .request("SFTP MKDIR", sftp.mkdir(path, attrs))
         .await?;
     Ok(())
 }
@@ -121,6 +146,7 @@ mod tests {
     const SOURCE: &[u8] = b"/parent/source-\xff";
     const TARGET: &[u8] = b"../dangling-\xfe";
 
+    #[derive(Clone)]
     struct MutationPeer {
         actual: Result<FileAttributes, StatusCode>,
         requests: Arc<Mutex<Vec<(&'static str, SftpString)>>>,
@@ -164,8 +190,12 @@ mod tests {
             path: SftpString,
             attrs: FileAttributes,
         ) -> Result<Status, Self::Error> {
-            assert!(attrs.permissions.is_none());
-            self.requests.lock().unwrap().push(("MKDIR", path));
+            let request = match attrs.permissions {
+                None => "MKDIR",
+                Some(0o700) => "private MKDIR",
+                mode => panic!("unexpected MKDIR mode: {mode:?}"),
+            };
+            self.requests.lock().unwrap().push((request, path));
             Ok(success(id))
         }
 
@@ -178,6 +208,22 @@ mod tests {
             self.requests.lock().unwrap().push(("RMDIR", path));
             Err(StatusCode::Failure.into())
         }
+    }
+
+    #[tokio::test]
+    async fn trash_setup_requests_private_directory_mode_on_the_exact_path() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let (session, peer) = crate::ssh::test_sftp::connect(MutationPeer {
+            actual: Err(StatusCode::NoSuchFile),
+            requests: requests.clone(),
+        })
+        .await;
+        session
+            .mkdir_private_sftp_operation(SOURCE, None)
+            .await
+            .unwrap();
+        assert_requests(Some("private MKDIR"), &requests.lock().unwrap());
+        crate::ssh::test_sftp::finish(session, peer).await;
     }
 
     fn success(id: u32) -> Status {
@@ -220,7 +266,8 @@ mod tests {
             let sftp = mutation_session(stat, requests.clone()).await;
             let stopping = AtomicBool::new(false);
             let mut pending = pending_request(&stopping);
-            let result = create_directory(&sftp, SOURCE, &mut pending).await;
+            let result =
+                create_directory(&sftp, SOURCE, FileAttributes::default(), &mut pending).await;
             match expected_error {
                 None => result.unwrap(),
                 Some(kind) => assert!(matches!(result, Err(SftpMutation::Failed(error))

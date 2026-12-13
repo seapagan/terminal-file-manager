@@ -6,7 +6,10 @@ use russh::{
     server as ssh,
 };
 use russh_sftp::server as sftp;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use tokio::{io::duplex, time::timeout};
 
 pub(crate) use super::sftp::copy_peer;
@@ -14,6 +17,35 @@ pub(crate) use super::sftp::copy_peer;
 pub(crate) struct Peer<H> {
     wire: H,
     pending: Option<Channel<ssh::Msg>>,
+    exec: ExecReply,
+}
+
+pub(crate) enum ExecReply {
+    Denied,
+    Output {
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        status: u32,
+        count: Option<Arc<AtomicUsize>>,
+    },
+}
+
+impl ExecReply {
+    pub(crate) fn success(stdout: impl Into<Vec<u8>>) -> Self {
+        Self::Output {
+            stdout: stdout.into(),
+            stderr: Vec::new(),
+            status: 0,
+            count: None,
+        }
+    }
+
+    pub(crate) fn counted(mut self, count: Arc<AtomicUsize>) -> Self {
+        if let Self::Output { count: counter, .. } = &mut self {
+            *counter = Some(count);
+        }
+        self
+    }
 }
 
 impl<H: sftp::Handler + Clone + Send + 'static> ssh::Handler for Peer<H> {
@@ -51,13 +83,56 @@ impl<H: sftp::Handler + Clone + Send + 'static> ssh::Handler for Peer<H> {
         sftp::run(stream, self.wire.clone()).await;
         Ok(())
     }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        _: &[u8],
+        session: &mut ssh::Session,
+    ) -> Result<(), Self::Error> {
+        let pending = self.pending.take().expect("opened fixture exec channel");
+        assert_eq!(pending.id(), channel);
+        match &self.exec {
+            ExecReply::Denied => session.channel_failure(channel)?,
+            ExecReply::Output {
+                stdout,
+                stderr,
+                status,
+                count,
+            } => {
+                if let Some(count) = count {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+                session.channel_success(channel)?;
+                session.data(channel, stdout.clone())?;
+                if !stderr.is_empty() {
+                    session.extended_data(channel, 1, stderr.clone())?;
+                }
+                session.exit_status_request(channel, *status)?;
+                session.eof(channel)?;
+            }
+        }
+        session.close(channel)
+    }
 }
 
 pub(crate) async fn connect<H>(wire: H) -> (Session, ssh::RunningSession<Peer<H>>)
 where
     H: sftp::Handler + Clone + Send + 'static,
 {
-    timeout(CONNECT_TIMEOUT, handshake(wire)).await.unwrap()
+    connect_with_exec(wire, ExecReply::Denied).await
+}
+
+pub(crate) async fn connect_with_exec<H>(
+    wire: H,
+    exec: ExecReply,
+) -> (Session, ssh::RunningSession<Peer<H>>)
+where
+    H: sftp::Handler + Clone + Send + 'static,
+{
+    timeout(CONNECT_TIMEOUT, handshake(wire, exec))
+        .await
+        .unwrap()
 }
 
 pub(crate) async fn connect_at<H>(
@@ -72,7 +147,7 @@ where
     (session, peer)
 }
 
-async fn handshake<H>(wire: H) -> (Session, ssh::RunningSession<Peer<H>>)
+async fn handshake<H>(wire: H, exec: ExecReply) -> (Session, ssh::RunningSession<Peer<H>>)
 where
     H: sftp::Handler + Clone + Send + 'static,
 {
@@ -86,6 +161,7 @@ where
     let handler = Peer {
         wire,
         pending: None,
+        exec,
     };
     let peer = tokio::spawn(ssh::run_stream(config, server_stream, handler));
     let pin = PinnedHost::pinned(host_key.clone());

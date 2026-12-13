@@ -107,7 +107,7 @@ fn overview(app: &App, narrow: bool) -> Vec<Button> {
 
 fn operation(app: &App, dialog: &crate::operations::OperationDialog, narrow: bool) -> Vec<Button> {
     match dialog.plan.operation {
-        Operation::Delete | Operation::Trash => destructive(dialog.plan.operation, narrow),
+        Operation::Delete | Operation::Trash => destructive(dialog, narrow),
         operation => {
             let mut buttons = vec![
                 ("Esc Cancel", KeyCode::Esc),
@@ -156,9 +156,17 @@ fn operation(app: &App, dialog: &crate::operations::OperationDialog, narrow: boo
     }
 }
 
-fn destructive(operation: Operation, narrow: bool) -> Vec<Button> {
+fn destructive(dialog: &crate::operations::OperationDialog, narrow: bool) -> Vec<Button> {
+    if dialog.trash_unavailable.is_some() {
+        let review = if narrow {
+            "F6 Review delete"
+        } else {
+            "F6 Review permanent delete"
+        };
+        return vec![("Enter Cancel", KeyCode::Enter), (review, KeyCode::F(6))];
+    }
     let mut buttons = vec![("Enter Cancel", KeyCode::Enter)];
-    buttons.push(if operation == Operation::Delete {
+    buttons.push(if dialog.plan.operation == Operation::Delete {
         (
             if narrow {
                 "D DELETE"

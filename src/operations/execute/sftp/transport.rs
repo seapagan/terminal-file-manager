@@ -35,6 +35,13 @@ pub(super) trait TransferTransport: Sized {
         mode: u32,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation>;
+    async fn trash(
+        worker: &mut Worker<'_, Self>,
+        source: &crate::operations::preview::SftpPreviewEntry,
+        approved: &crate::operations::trash::ApprovedTrash,
+        result: &mut EntryResult,
+    ) -> Result<()>;
+
     async fn create_empty(
         worker: &mut Worker<'_, Self>,
         destination: &SftpPath,
@@ -126,6 +133,15 @@ impl TransferTransport for Session {
     ) -> std::result::Result<(), SftpMutation> {
         self.chmod_sftp_operation(path.as_bytes(), expected, link_target, mode, cancelled)
             .await
+    }
+
+    async fn trash(
+        worker: &mut Worker<'_, Self>,
+        source: &crate::operations::preview::SftpPreviewEntry,
+        approved: &crate::operations::trash::ApprovedTrash,
+        result: &mut EntryResult,
+    ) -> Result<()> {
+        super::trash::send_trash(worker, source, approved, result).await
     }
 
     async fn create_empty(

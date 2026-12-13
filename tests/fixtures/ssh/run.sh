@@ -26,12 +26,12 @@ if [ "$selection" = manual ] && [ "$#" -eq 1 ]; then
         exit 2
     fi
 elif [ "$#" -gt 0 ]; then
-    echo "Usage: $0 [smoke|full|SERVER|manual [info|totp-qr|[--regenerate-totp] [TFM]]]" >&2
+    echo "Usage: $0 [smoke|full|debian-trash|SERVER|manual [info|totp-qr|[--regenerate-totp] [TFM]]]" >&2
     exit 2
 fi
 cd "$fixtures/../../.."
 if [ "$selection" != manual ]; then
-    rows=$(awk -F, -v selection="$selection" 'NR > 1 && (selection == $1 || selection == "full" ||
+    rows=$(awk -F, -v selection="$selection" 'NR > 1 && (selection == $1 || selection == "full" || (selection == "debian-trash" && $1 == "debian") ||
         (selection == "smoke" && $1 ~ /^(debian|asyncssh|sftpgo-2.8)$/)) { print }' "$fixtures/images.csv")
     if [ -z "$rows" ]; then
         echo "Unknown SSH fixture: $selection (see images.csv)" >&2
@@ -159,13 +159,23 @@ start_server() {
         --network "$network" --network-alias server \
         --mount "type=volume,src=$volume,dst=/fixture,readonly" \
         --entrypoint "$entrypoint" "$image" "$@" >/dev/null || return 1
-    if [ "$name" = debian ]; then
+    if [ "$name" = debian ] && [ "$selection" != debian-trash ]; then
         docker run -d --init --name "$relay" --network "$network" --network-alias relay \
             --mount "type=volume,src=$volume,dst=/fixture,readonly" \
             --entrypoint "$entrypoint" "$image" /usr/local/lib/tfm-ssh/openssh.sh relay >/dev/null || return 1
     fi
     docker inspect --format 'Container image {{.Image}}' "$server"
 }
+
+if [ "$selection" = debian-trash ]; then
+    name=debian
+    IFS=, read -r name base platform <<EOF_ROW
+$rows
+EOF_ROW
+    start_server "$name" "$base"
+    docker exec "$client" bash /opt/tfm-ssh/client.sh run-trash
+    exit
+fi
 
 failed=
 while IFS=, read -r name base platform; do

@@ -18,7 +18,10 @@ async fn preview_rejects_unapproved_and_differently_authenticated_roots() {
             .await
             .unwrap_err();
         assert_eq!(error.outcome, Outcome::Changed);
-        assert!(error.detail.contains("Unapproved SFTP deletion root"));
+        assert_eq!(
+            error.detail,
+            "SFTP root is missing from the approved preview; review a fresh preview"
+        );
     }
     test_sftp::finish(session, peer).await;
 }
@@ -47,11 +50,7 @@ async fn preview_requires_current_root_metadata_and_reports_a_disappeared_operan
         .await
         .unwrap_err();
     assert_eq!(changed.outcome, Outcome::Changed);
-    assert!(
-        changed
-            .detail
-            .contains("source changed before deletion preview")
-    );
+    assert!(changed.detail.contains("source changed before preview"));
 
     wire.nodes.lock().unwrap().remove(raw.as_slice());
     let missing = Preview::capture_sftp(&plan, &session, &cancel)
@@ -75,7 +74,7 @@ async fn preview_refuses_special_descendants_instead_of_returning_partial_counts
     assert!(
         error
             .detail
-            .contains("Unsupported or unclassified SFTP deletion entry")
+            .contains("Unsupported or unclassified SFTP preview entry")
     );
     test_sftp::finish(session, peer).await;
 }

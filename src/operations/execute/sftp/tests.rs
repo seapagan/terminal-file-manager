@@ -4,6 +4,7 @@ use std::io::Write;
 mod fixture;
 use fixture::*;
 mod same_endpoint;
+mod trash;
 
 #[tokio::test]
 async fn recursive_download_removes_children_before_their_parents() {

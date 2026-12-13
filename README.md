@@ -129,9 +129,12 @@ client.
 
 In an SSH pane, you can create an empty file or directory, rename an entry
 and change permissions where the server supports it. Changing permissions on
-a symbolic link requires server support for changing the link itself. Remote
-deletion is permanent and asks for separate confirmation after the preview,
-including when you use a shortcut.
+a symbolic link requires server support for changing the link itself.
+
+Press **F8** to check whether the selected SSH entries can move to the
+server’s Freedesktop Trash. When Trash is unavailable, you can open a
+separate permanent-deletion preview. Permanent deletion requires its own
+confirmation, including when you use a shortcut.
 
 Review the Trash or permanent-deletion preview before confirming. **Enter
 cancels permanent deletion.** If Windows asks whether to delete an item it

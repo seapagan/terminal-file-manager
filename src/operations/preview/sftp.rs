@@ -14,6 +14,10 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+mod trash;
+pub(super) use trash::TrashInventory;
+pub(in crate::operations) use trash::TrashPreparation;
+
 // Match the native recursive preview depth limit.
 const MAX_DEPTH: usize = 128;
 
@@ -25,8 +29,19 @@ impl Preview {
         session: &impl SftpPreviewSource,
         cancel: &AtomicBool,
     ) -> Result<Self> {
+        if plan.operation != Operation::Delete {
+            return Err(invalid("SFTP deletion preview requires selected remote roots").into());
+        }
+        Self::capture_remote_inventory(plan, session, cancel).await
+    }
+
+    async fn capture_remote_inventory(
+        plan: &Plan,
+        session: &impl SftpPreviewSource,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
         plan.validate_sftp_mutation()?;
-        let roots = deletion_roots(plan)?;
+        let roots = destructive_roots(plan)?;
         let mut inventory = Inventory::new();
         let mut counts = Counts::default();
         let scan = Scan { session, cancel };
@@ -46,6 +61,7 @@ impl Preview {
             entries: Default::default(),
             parents: Vec::new(),
             remote: Some(Arc::new(inventory)),
+            trash: None,
         })
     }
 
@@ -58,7 +74,7 @@ impl Preview {
         (entries.last()?.path == *root).then_some(entries.as_slice())
     }
 
-    /// Compare the entire fresh subtree before the caller starts deleting it.
+    /// Compare the entire fresh subtree before the caller mutates its root.
     pub(in crate::operations) async fn validate_sftp_root(
         &self,
         root: &SftpPath,
@@ -66,7 +82,9 @@ impl Preview {
         cancel: &AtomicBool,
     ) -> Result<()> {
         let approved = self.sftp_entries(root).ok_or_else(|| {
-            safety::changed("Unapproved SFTP deletion root; review a fresh preview")
+            safety::changed(
+                "SFTP root is missing from the approved preview; review a fresh preview",
+            )
         })?;
         let fresh = Scan { session, cancel }.root(root, None).await?;
         if approved.len() != fresh.len()
@@ -77,7 +95,7 @@ impl Preview {
             })
         {
             return Err(safety::changed(
-                "SFTP deletion subtree changed after preview; review a fresh preview",
+                "SFTP subtree changed after preview; review a fresh preview",
             ));
         }
         Ok(())
@@ -91,24 +109,29 @@ fn reject_reused_retry_paths(plan: &Plan, entries: &[SftpPreviewEntry]) -> Resul
             .find(|entry| plan.completed_sftp.contains(entry.path.as_bytes()))
     {
         return Err(safety::changed(&format!(
-            "Previously deleted SFTP path is present again: {}. Start a new deletion for fresh approval",
+            "Previously {} SFTP path is present again: {}. Start a new operation for fresh approval",
+            if plan.operation == Operation::Trash {
+                "trashed"
+            } else {
+                "deleted"
+            },
             OperationPath::Sftp(entry.path.clone())
         )));
     }
     Ok(())
 }
 
-fn deletion_roots(plan: &Plan) -> Result<Vec<(SftpPath, &Entry)>> {
-    if plan.operation != Operation::Delete || plan.operands.is_empty() {
-        return Err(invalid("SFTP deletion preview requires selected remote roots").into());
+fn destructive_roots(plan: &Plan) -> Result<Vec<(SftpPath, &Entry)>> {
+    if !matches!(plan.operation, Operation::Delete | Operation::Trash) || plan.operands.is_empty() {
+        return Err(invalid("SFTP destructive preview requires selected remote roots").into());
     }
     let mut roots: Vec<(SftpPath, &Entry)> = Vec::with_capacity(plan.operands.len());
     for approved in &plan.operands {
         let OperationPath::Sftp(root) = plan.operation_source(approved)? else {
-            return Err(invalid("SFTP deletion preview requires remote roots").into());
+            return Err(invalid("SFTP destructive preview requires remote roots").into());
         };
         if roots.iter().any(|(other, _)| root.overlaps(other)) {
-            return Err(invalid("SFTP deletion preview has overlapping roots").into());
+            return Err(invalid("SFTP destructive preview has overlapping roots").into());
         }
         roots.push((root, approved));
     }
@@ -121,7 +144,7 @@ fn verify_approved(
     attributes: &FileAttributes,
     retrying: bool,
 ) -> Result<()> {
-    let remote = approved.remote.as_ref().expect("SFTP deletion operand");
+    let remote = approved.remote.as_ref().expect("SFTP preview operand");
     let observed = Entry::from_sftp_metadata(
         path.as_bytes().into(),
         path.filename().into(),
@@ -136,7 +159,7 @@ fn verify_approved(
             && (approved.size, approved.modified) != (observed.size, observed.modified))
     {
         return Err(safety::changed(
-            "Approved SFTP source changed before deletion preview",
+            "Approved SFTP source changed before preview",
         ));
     }
     Ok(())
@@ -174,7 +197,7 @@ impl<T: SftpPreviewSource> Scan<'_, T> {
         for path in ancestors.iter().rev() {
             if self.stat(path).await?.file_type() != FileType::Dir {
                 return Err(safety::changed(
-                    "SFTP deletion ancestor is no longer a directory",
+                    "SFTP preview ancestor is no longer a directory",
                 ));
             }
         }
@@ -185,7 +208,7 @@ impl<T: SftpPreviewSource> Scan<'_, T> {
         crate::fs::check_cancelled(self.cancel)?;
         let attrs = self.session.lstat(path.as_bytes()).await.map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
-                safety::changed("SFTP deletion entry disappeared")
+                safety::changed("SFTP preview entry disappeared")
             } else {
                 error.into()
             }
@@ -209,15 +232,13 @@ impl<T: SftpPreviewSource> Scan<'_, T> {
             FileType::Symlink => Some(self.session.readlink(path.as_bytes()).await?),
             FileType::File => None,
             FileType::Other => {
-                return Err(invalid("Unsupported or unclassified SFTP deletion entry").into());
+                return Err(invalid("Unsupported or unclassified SFTP preview entry").into());
             }
         };
         if attributes.file_type() != FileType::File
             && !same_attributes(&attributes, &self.stat(path).await?)
         {
-            return Err(safety::changed(
-                "SFTP deletion entry changed during preview",
-            ));
+            return Err(safety::changed("SFTP entry changed during preview"));
         }
         entries.push(SftpPreviewEntry {
             path: path.clone(),
@@ -246,7 +267,7 @@ impl<T: SftpPreviewSource> Scan<'_, T> {
         crate::fs::check_cancelled(self.cancel)?;
         let children = child_paths(path, children)?;
         if !children.is_empty() && depth >= MAX_DEPTH {
-            return Err(invalid("Incomplete recursive SFTP preview; deletion disabled").into());
+            return Err(invalid("SFTP inventory exceeds the recursive preview depth limit").into());
         }
         for child in children {
             let attributes = self.stat(&child).await?;
@@ -275,7 +296,7 @@ fn child_paths(parent: &SftpPath, children: impl Iterator<Item = Entry>) -> Resu
     }
     paths.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
     if paths.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(invalid("SFTP deletion listing contains a duplicate child").into());
+        return Err(invalid("SFTP preview listing contains a duplicate child").into());
     }
     Ok(paths)
 }
@@ -322,7 +343,7 @@ fn leaf_size(entry: &SftpPreviewEntry) -> Result<u64> {
         .link_target
         .as_ref()
         .map(|target| target.as_bytes().len() as u64)
-        .ok_or_else(|| invalid("SFTP deletion preview requires the file size").into())
+        .ok_or_else(|| invalid("SFTP preview requires the file size").into())
 }
 
 #[cfg(test)]

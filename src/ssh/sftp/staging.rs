@@ -7,6 +7,7 @@ mod link;
 #[path = "mutation.rs"]
 mod mutation;
 mod publication;
+pub(crate) use mutation::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
 pub use publication::{SftpPublication, SftpPublicationFailure};
 mod receipt;
 mod relay;
@@ -489,19 +490,24 @@ fn parent(path: &[u8]) -> Result<&[u8], SftpMutation> {
 }
 
 pub(crate) fn private_sibling(destination: &[u8]) -> Result<Vec<u8>, SftpMutation> {
+    let parent = parent(destination)?;
+    let name = private_sibling_name(".tfm-stage-")?;
+    Ok([parent, name.as_bytes()].concat())
+}
+
+pub(crate) fn private_sibling_name(prefix: &str) -> Result<String, SftpMutation> {
     use ring::rand::{SecureRandom, SystemRandom};
     use std::fmt::Write;
 
-    let parent = parent(destination)?;
     let mut nonce = [0; 16];
     SystemRandom::new()
         .fill(&mut nonce)
         .map_err(|_| SftpMutation::Failed(io::Error::other("SFTP stage randomness unavailable")))?;
-    let mut name = String::from(".tfm-stage-");
+    let mut name = String::from(prefix);
     for byte in nonce {
         write!(name, "{byte:02x}").expect("formatting a stage name into a string");
     }
-    Ok([parent, name.as_bytes()].concat())
+    Ok(name)
 }
 
 fn invalid(message: &'static str) -> SftpMutation {

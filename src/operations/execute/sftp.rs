@@ -34,6 +34,7 @@ mod recovery;
 mod same_endpoint;
 mod standalone;
 mod transport;
+mod trash;
 use transport::TransferTransport;
 
 #[cfg(test)]

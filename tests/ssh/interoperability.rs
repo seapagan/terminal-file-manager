@@ -21,6 +21,8 @@ mod mutations;
 mod primitives;
 #[path = "interop_transfers.rs"]
 mod transfers;
+#[path = "interop_trash.rs"]
+mod trash;
 
 struct Fixture {
     root: PathBuf,

@@ -22,6 +22,10 @@ pub enum SftpRecoveryPhase {
     DirectoryCreation,
     PermissionChange,
     PermanentDeletion,
+    TrashStore,
+    TrashMetadata,
+    TrashRename,
+    TrashCleanup,
 }
 
 /// Exact stage evidence for an unresolved operation. It confers no permission to delete.
@@ -35,6 +39,16 @@ pub struct SftpRecovery {
 }
 
 impl SftpRecovery {
+    pub(crate) fn path_label(&self) -> &'static str {
+        match self.phase {
+            SftpRecoveryPhase::TrashStore => "Trash directory",
+            SftpRecoveryPhase::TrashMetadata | SftpRecoveryPhase::TrashRename => {
+                "Recovery metadata"
+            }
+            _ => "Stage",
+        }
+    }
+
     /// Convert an upload failure into exact recovery evidence beside its approved target.
     ///
     /// # Errors
@@ -168,7 +182,7 @@ fn render_entry(text: &mut String, entry: &EntryResult) {
     }
     if let Some(Recovery::Sftp(evidence)) = entry.recovery.as_ref() {
         if let Some(stage) = &evidence.stage {
-            render_path(text, "Stage", stage);
+            render_path(text, evidence.path_label(), stage);
         }
         writeln!(
             text,
@@ -234,11 +248,12 @@ async fn inspect_entry(
     evidence: &SftpRecovery,
     leases: &[std::sync::Arc<crate::workers::Connection>],
 ) -> String {
+    let label = evidence.path_label();
     let stage = observe_path(evidence.stage.as_ref(), leases).await;
     let source = observe_path(Some(&entry.source), leases).await;
     let destination = observe_path(entry.destination.as_ref(), leases).await;
     format!(
-        "SFTP recovery observations. Stage {stage}. Source {source}. Destination {destination}. Outcome remains unknown."
+        "SFTP recovery observations. {label} {stage}. Source {source}. Destination {destination}. Outcome remains unknown."
     )
 }
 

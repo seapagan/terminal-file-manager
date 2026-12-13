@@ -53,6 +53,9 @@ impl Controller {
             Update::Preview { id, plan } => {
                 self.complete_preview(id, *plan);
             }
+            Update::TrashUnavailable { id, reason } => {
+                super::operation_trash::complete_unavailable(&mut self.app, id, reason);
+            }
             Update::Started { id } => {
                 self.start_operation(id);
             }
@@ -93,9 +96,7 @@ impl Controller {
         if let Some(Dialog::Operation(dialog)) = self.app.operations.dialog_mut()
             && dialog.preview_id == Some(id)
         {
-            dialog.plan = plan;
-            dialog.ready = true;
-            dialog.error = None;
+            super::operation_trash::install_preview(&self.app.panes, self.app.active, dialog, plan);
         }
     }
 

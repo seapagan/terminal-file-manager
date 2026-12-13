@@ -355,13 +355,26 @@ fn regular(attributes: &FileAttributes) -> io::Result<()> {
     }
 }
 
-pub(super) async fn stage_digest(
+pub(super) async fn exact_file_bytes(
     sftp: &RawSftpSession,
     path: &SftpString,
-    size: u64,
+    expected: &[u8],
     limits: Limits,
-) -> io::Result<sha2::digest::Output<sha2::Sha256>> {
-    use sha2::Digest;
+) -> io::Result<()> {
+    let size = expected.len() as u64;
+    let chunk = verification_chunk(limits, size)?;
+    let mut bytes = Vec::with_capacity(expected.len());
+    read_range(sftp, path.clone(), 0, size, chunk, true, &mut bytes).await?;
+    if bytes != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SFTP Trash metadata reread differs from the written bytes",
+        ));
+    }
+    Ok(())
+}
+
+fn verification_chunk(limits: Limits, size: u64) -> io::Result<usize> {
     let chunk = limits
         .read_len
         .unwrap_or(16_384)
@@ -374,11 +387,22 @@ pub(super) async fn stage_digest(
         .min(16_384);
     if chunk == 0 && size != 0 {
         return Err(io::Error::other(
-            "SFTP packet limit leaves no room for checksum read",
+            "SFTP packet limit leaves no room for verification read",
         ));
     }
+    Ok(chunk as usize)
+}
+
+pub(super) async fn stage_digest(
+    sftp: &RawSftpSession,
+    path: &SftpString,
+    size: u64,
+    limits: Limits,
+) -> io::Result<sha2::digest::Output<sha2::Sha256>> {
+    use sha2::Digest;
+    let chunk = verification_chunk(limits, size)?;
     let mut sink = DigestSink(sha2::Sha256::new());
-    let count = read_range(sftp, path.clone(), 0, size, chunk as usize, true, &mut sink).await?;
+    let count = read_range(sftp, path.clone(), 0, size, chunk, true, &mut sink).await?;
     if count != size {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,

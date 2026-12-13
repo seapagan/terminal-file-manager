@@ -1,3 +1,5 @@
+mod trash;
+
 use super::*;
 use crate::operations::{Dialog, Intent, Operation, SftpRoute};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -141,18 +143,8 @@ fn remote_attributes_use_octal_permissions_and_allow_server_qualified_links() {
 }
 
 #[test]
-fn remote_shift_delete_requests_only_preview_and_plain_trash_stays_unavailable() {
+fn remote_shift_delete_requests_only_a_permanent_delete_preview() {
     let mut c = mutation_controller();
-    key(&mut c, KeyCode::F(8), KeyModifiers::NONE);
-    assert!(c.app.operations.dialog.is_none());
-    assert!(c.app.operations.outbox.is_empty());
-    assert!(
-        c.app
-            .status
-            .to_string()
-            .contains("Trash is unavailable over SSH")
-    );
-
     key(&mut c, KeyCode::F(8), KeyModifiers::SHIFT);
     key(&mut c, KeyCode::Char('D'), KeyModifiers::NONE);
     assert!(!dialog(&c).ready);

@@ -95,7 +95,7 @@ impl Plan {
         match self.operation {
             Operation::CreateFile | Operation::Mkdir if count == 0 => return Ok(()),
             Operation::Rename if count == 1 => {}
-            Operation::Permissions(_) | Operation::Delete if count != 0 => {}
+            Operation::Permissions(_) | Operation::Delete | Operation::Trash if count != 0 => {}
             _ => {
                 return Err(invalid(
                     "Invalid operand scope for standalone SFTP operation",
@@ -112,12 +112,58 @@ impl Plan {
         Ok(())
     }
 
+    pub(super) fn standalone_operation_target(
+        &self,
+        entry: &crate::fs::Entry,
+    ) -> io::Result<Option<OperationPath>> {
+        if self.operation != Operation::Trash {
+            return self
+                .sftp_mutation_target()
+                .map(|target| target.map(OperationPath::Sftp));
+        }
+        let OperationPath::Sftp(root) = self.operation_source(entry)? else {
+            return Err(invalid("SSH Trash requires a remote source"));
+        };
+        Ok(self
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.sftp_trash(&root))
+            .map(|trash| OperationPath::Sftp(trash.payload.clone())))
+    }
+
+    pub(in crate::operations) fn validate_sftp_trash_preview(&self) -> io::Result<()> {
+        let preview = self
+            .preview
+            .as_ref()
+            .ok_or_else(|| invalid("Review and confirm an SSH Trash preview first"))?;
+        for entry in &self.operands {
+            let OperationPath::Sftp(root) = self.operation_source(entry)? else {
+                return Err(invalid("SSH Trash requires a remote source"));
+            };
+            preview
+                .sftp_trash(&root)
+                .ok_or_else(|| invalid("Missing approved SFTP Trash paths"))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn standalone_affects_directory(&self, directory: &SftpPath) -> bool {
         self.sftp_mutation_target()
-            .ok().flatten()
+            .ok()
+            .flatten()
             .is_some_and(|path| path.overlaps(directory))
             || self.operands.iter().any(|entry| {
-                matches!(self.operation_source(entry), Ok(OperationPath::Sftp(path)) if path.overlaps(directory))
+                let Ok(OperationPath::Sftp(path)) = self.operation_source(entry) else {
+                    return false;
+                };
+                path.overlaps(directory)
+                    || self
+                        .preview
+                        .as_ref()
+                        .and_then(|preview| preview.sftp_trash(&path))
+                        .is_some_and(|trash| {
+                            trash.payload.overlaps(directory) || trash.info.overlaps(directory)
+                        })
             })
     }
 }

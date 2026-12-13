@@ -32,7 +32,7 @@ impl Session {
     }
 }
 
-struct Rename<'a> {
+pub(super) struct Rename<'a> {
     source: SftpString,
     expected: &'a FileAttributes,
     expected_link_target: Option<SftpString>,
@@ -42,7 +42,7 @@ struct Rename<'a> {
 }
 
 impl<'a> Rename<'a> {
-    fn new(
+    pub(super) fn new(
         source: &[u8],
         expected: &'a FileAttributes,
         expected_link_target: Option<&[u8]>,
@@ -92,7 +92,7 @@ impl<'a> Rename<'a> {
         self.standard_rename(sftp, pending).await
     }
 
-    async fn capture_parents(
+    pub(super) async fn capture_parents(
         &self,
         sftp: &RawSftpSession,
     ) -> Result<(guards::Parents, Option<guards::Parents>), SftpMutation> {
@@ -105,7 +105,7 @@ impl<'a> Rename<'a> {
         Ok((source, destination))
     }
 
-    async fn validate(
+    pub(super) async fn validate(
         &self,
         sftp: &RawSftpSession,
         (source_parents, destination_parents): (&guards::Parents, Option<&guards::Parents>),
@@ -118,7 +118,7 @@ impl<'a> Rename<'a> {
         self.validate_destination(sftp).await
     }
 
-    async fn validate_source(&self, sftp: &RawSftpSession) -> Result<(), SftpMutation> {
+    pub(super) async fn validate_source(&self, sftp: &RawSftpSession) -> Result<(), SftpMutation> {
         let Some(actual) = guards::existing(sftp, &self.source).await? else {
             return Err(invalid("Approved SFTP rename source is no longer present"));
         };
@@ -158,7 +158,7 @@ impl<'a> Rename<'a> {
         Ok(())
     }
 
-    async fn standard_rename(
+    pub(super) async fn standard_rename(
         &self,
         sftp: &RawSftpSession,
         pending: &mut Pending<'_>,
@@ -186,7 +186,7 @@ impl<'a> Rename<'a> {
     }
 }
 
-fn validate_paths(source: &[u8], destination: &[u8]) -> Result<bool, SftpMutation> {
+pub(super) fn validate_paths(source: &[u8], destination: &[u8]) -> Result<bool, SftpMutation> {
     let source_parent = parent(source)?;
     let destination_parent = parent(destination)?;
     if source == destination || beneath(source, destination) || beneath(destination, source) {

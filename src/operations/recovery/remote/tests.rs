@@ -372,3 +372,39 @@ fn exit_report_records_exact_deletion_uncertainty_and_omits_unrelated_jobs() {
     assert!(!report.contains("Job 1") && !report.contains("Job 2"));
     assert!(!report.contains("  Stage:"));
 }
+
+#[tokio::test]
+async fn uncertain_trash_receipt_records_both_recovery_paths_and_retains_unknown() {
+    let mut entry = unresolved(
+        PathBuf::new(),
+        Some(OperationPath::Sftp(remote(b"/trash/files/tfm-12"))),
+        Some(OperationPath::Sftp(remote(b"/trash/info/tfm-12.trashinfo"))),
+    );
+    entry.source = OperationPath::Sftp(remote(b"/selected/link-\xff"));
+    let Some(Recovery::Sftp(evidence)) = entry.recovery.as_mut() else {
+        panic!("test receipt requires SFTP evidence");
+    };
+    evidence.phase = SftpRecoveryPhase::TrashRename;
+    evidence.last_acknowledged = Some(SftpRecoveryPhase::TrashMetadata);
+    let mut record = Record {
+        entries: vec![entry],
+    };
+
+    inspect_sftp(&mut record, &[], &AtomicBool::new(false)).await;
+
+    let entry = &record.entries[0];
+    let mut report = String::new();
+    render_entry(&mut report, entry);
+    assert!(record.unresolved());
+    assert!(
+        entry
+            .detail
+            .contains("Recovery metadata trusted access unavailable")
+    );
+    assert!(report.contains("Source: sftp://fixture@host:22/selected/link-%FF"));
+    assert!(report.contains("Destination: sftp://fixture@host:22/trash/files/tfm-12"));
+    assert!(
+        report.contains("Recovery metadata: sftp://fixture@host:22/trash/info/tfm-12.trashinfo")
+    );
+    assert!(report.contains("Phase: TrashRename; last acknowledged: Some(TrashMetadata)"));
+}

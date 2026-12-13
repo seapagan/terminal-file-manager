@@ -155,6 +155,7 @@ const RENAME: &[&str] = &[
 ];
 const TRASH: &[&str] = &[
     "Review the selected entries and folder totals. You cannot confirm while tfm is counting, after an error, or when required details do not fit on screen.",
+    "On SSH, TFM checks whether each selected path can use Trash. If Trash is unavailable, a separate review can prepare permanent deletion. A failed Trash job stays in Jobs for inspection.",
     "Only uppercase `T` confirms the move to Trash. Lowercase `t` does not confirm. `Enter` and `Esc` cancel. Close Help before confirming.",
 ];
 const DELETE: &[&str] = &[

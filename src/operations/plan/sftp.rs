@@ -236,7 +236,7 @@ impl Plan {
             .as_ref()
             .is_some_and(|plan| plan.route == SftpRoute::Standalone)
         {
-            return self.sftp_mutation_target().map(|target| target.map(Sftp));
+            return self.standalone_operation_target(entry);
         }
         if let Some(root) = self
             .sftp

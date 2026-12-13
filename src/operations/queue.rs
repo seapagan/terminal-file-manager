@@ -24,6 +24,11 @@ pub enum Update {
         id: u64,
         plan: Box<Plan>,
     },
+    /// The remote Trash route failed qualification before execution.
+    TrashUnavailable {
+        id: u64,
+        reason: String,
+    },
     Started {
         id: u64,
     },
@@ -155,6 +160,20 @@ impl Queue {
     /// # Errors
     /// A full queue or disconnected coordinator rejects the submission.
     pub fn submit_sftp(&mut self, approval: super::SftpApproval) -> io::Result<u64> {
+        if approval.plan.operation == super::Operation::Trash {
+            approval.plan.validate_sftp_trash_preview()?;
+        }
+        if approval.plan.operation == super::Operation::Delete
+            && approval
+                .plan
+                .preview
+                .as_ref()
+                .is_some_and(super::Preview::is_sftp_trash_preview)
+        {
+            return Err(super::plan::invalid(
+                "Review and confirm a separate SSH deletion preview",
+            ));
+        }
         let (_, options) = approval.plan.approved_sftp_route().expect("SFTP approval");
         self.submit_kind(
             approval.plan,
@@ -178,18 +197,22 @@ impl Queue {
         self.submit_kind(plan, Options::default(), true, Vec::new(), None)
     }
 
-    /// Count an approved remote deletion scope while retaining its SSH lease.
+    /// Preview an approved remote destructive scope while retaining its SSH lease.
     ///
     /// # Errors
-    /// Rejects a non-deletion plan or unavailable queue.
-    pub fn preview_sftp(&mut self, approval: super::SftpApproval) -> io::Result<u64> {
-        if approval.plan.operation != super::Operation::Delete
-            || approval.plan.sftp_mutation_root().is_none()
+    /// Rejects an unrelated operation or unavailable queue.
+    pub fn preview_sftp(&mut self, mut approval: super::SftpApproval) -> io::Result<u64> {
+        if !matches!(
+            approval.plan.operation,
+            super::Operation::Delete | super::Operation::Trash
+        ) || approval.plan.sftp_mutation_root().is_none()
         {
             return Err(super::plan::invalid(
-                "SFTP preview requires an approved remote deletion",
+                "SFTP preview requires an approved remote deletion or Trash operation",
             ));
         }
+        // Capture fresh evidence under source claims before freezing any Trash paths.
+        approval.plan.preview = None;
         self.submit_kind(
             approval.plan,
             Options::default(),
@@ -255,7 +278,10 @@ impl Queue {
         } else {
             self.receiver.recv_timeout(timeout).ok()
         }?;
-        if let Update::Finished { id, .. } | Update::Preview { id, .. } = &update {
+        if let Update::Finished { id, .. }
+        | Update::Preview { id, .. }
+        | Update::TrashUnavailable { id, .. } = &update
+        {
             self.tokens.remove(id);
         }
         Some(update)
@@ -354,7 +380,7 @@ fn acknowledge(
 ) {
     let (id, unresolved) = match update {
         Update::Finished { id, record } => (*id, record.unresolved()),
-        Update::Preview { id, .. } => (*id, false),
+        Update::Preview { id, .. } | Update::TrashUnavailable { id, .. } => (*id, false),
         _ => return,
     };
     if let Some(worker) = active.remove(&id) {

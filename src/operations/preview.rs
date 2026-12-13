@@ -1,4 +1,5 @@
 mod sftp;
+pub(super) use sftp::TrashPreparation;
 
 use super::{
     Plan, SftpPath,
@@ -11,7 +12,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-/// A deletion preview is a counted no-follow snapshot, not approval to mutate.
+/// A counted no-follow snapshot for destructive operation review.
 #[derive(Clone, Debug)]
 pub struct Preview {
     pub files: u64,
@@ -20,6 +21,7 @@ pub struct Preview {
     entries: HashMap<std::path::PathBuf, Entry>,
     parents: Vec<Parents>,
     remote: Option<Arc<sftp::Inventory>>,
+    trash: Option<Arc<sftp::TrashInventory>>,
 }
 
 /// Exact remote inventory evidence, in deletion order within each approved root.
@@ -102,6 +104,7 @@ impl Preview {
             entries: HashMap::new(),
             parents: Vec::new(),
             remote: None,
+            trash: None,
         };
         for source in &plan.operands {
             crate::fs::check_cancelled(cancel)?;

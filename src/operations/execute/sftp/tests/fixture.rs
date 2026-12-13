@@ -23,6 +23,7 @@ pub(super) struct Remote {
     pub(super) copy_routes: RefCell<Vec<bool>>,
     pub(super) copy_unsupported: Cell<bool>,
     pub(super) stat_faults: RefCell<BTreeMap<Vec<u8>, io::ErrorKind>>,
+    pub(super) trash_failure: RefCell<Option<crate::ssh::SftpTrashFailure>>,
 }
 
 #[derive(Clone, Copy)]
@@ -172,6 +173,34 @@ impl TransferTransport for Remote {
                 operation,
                 error: io::ErrorKind::ConnectionReset.into(),
             });
+        }
+        Ok(())
+    }
+
+    async fn trash(
+        worker: &mut Worker<'_, Self>,
+        source: &crate::operations::preview::SftpPreviewEntry,
+        approved: &crate::operations::trash::ApprovedTrash,
+        result: &mut EntryResult,
+    ) -> Result<()> {
+        let remote = worker.session;
+        if let Some(failure) = remote.trash_failure.take() {
+            return Err(worker.trash_failure(failure, &approved.info, result));
+        }
+        let attributes = remote
+            .entries
+            .borrow_mut()
+            .remove(source.path.as_bytes())
+            .unwrap();
+        assert!(same_remote(&attributes, &source.attributes, true));
+        remote.put(approved.payload.as_bytes(), attributes);
+        let target = remote.links.borrow_mut().remove(source.path.as_bytes());
+        assert_eq!(target, source.link_target);
+        if let Some(target) = target {
+            remote
+                .links
+                .borrow_mut()
+                .insert(approved.payload.as_bytes().into(), target);
         }
         Ok(())
     }

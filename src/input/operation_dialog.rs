@@ -112,6 +112,10 @@ fn destructive(
         cancel_preview(controller, dialog);
         return false;
     }
+    if dialog.trash_unavailable.is_some() {
+        review_trash_as_delete(controller, dialog, key, geometry);
+        return true;
+    }
     if destructive_key(dialog.plan.operation) != Some(key) {
         return true;
     }
@@ -125,6 +129,21 @@ fn destructive(
         return true;
     }
     submit(controller, dialog, geometry)
+}
+
+fn review_trash_as_delete(
+    controller: &mut Controller,
+    dialog: &mut OperationDialog,
+    key: KeyCode,
+    geometry: &crate::ui::Geometry,
+) {
+    if key != KeyCode::F(6) || !geometry.operation_enabled(key) {
+        return;
+    }
+    if let Err(error) = super::operation_mutation::review_trash_as_delete(controller, dialog) {
+        dialog.trash_unavailable = None;
+        dialog.error = Some(error.to_string());
+    }
 }
 
 pub(super) fn cancel_preview(controller: &mut Controller, dialog: &OperationDialog) {

@@ -110,6 +110,21 @@ impl Parents {
         Ok(Self(parents))
     }
 
+    pub(super) fn require_private_trash(&self, uid: u32) -> Result<(), SftpMutation> {
+        let [.., (_, root), (_, leaf)] = self.0.as_slice() else {
+            return Err(invalid("SFTP Trash directories must have a private root"));
+        };
+        for attrs in [root, leaf] {
+            if attrs.uid != Some(uid) || attrs.permissions.map(|mode| mode & 0o7777) != Some(0o700)
+            {
+                return Err(invalid(
+                    "SFTP Trash directory ownership or permissions changed",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn validate(&self, sftp: &RawSftpSession) -> Result<(), SftpMutation> {
         for (path, before) in &self.0 {
             let after = stage_attributes(sftp, path).await?;

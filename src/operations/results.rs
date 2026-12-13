@@ -96,7 +96,7 @@ pub struct EntryResult {
     pub detail: String,
 }
 
-/// Recursive inventory was validated before the single top-level native move.
+/// Recursive inventory was validated before the single top-level Trash move.
 #[derive(Clone, Debug)]
 pub struct TrashResult {
     pub receipt: super::trash::Receipt,

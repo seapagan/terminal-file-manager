@@ -1,5 +1,5 @@
 use super::*;
-use crate::operations;
+use crate::operations::{self, preview::TrashPreparation};
 
 pub(super) fn run(
     mut job: Submission,
@@ -42,20 +42,24 @@ fn prepare(mut job: Submission) -> Update {
             .refresh_retry()
             .map_err(|error| operations::safety::changed(&error.to_string()))
             .and_then(|()| operations::Preview::capture(&job.plan, &job.cancel))
+            .map(TrashPreparation::Ready)
     };
     match preview {
-        Ok(preview) => {
+        Ok(TrashPreparation::Ready(preview)) => {
             job.plan.preview = Some(preview);
             Update::Preview {
                 id: job.id,
                 plan: Box::new(job.plan),
             }
         }
+        Ok(TrashPreparation::Unavailable(reason)) => {
+            Update::TrashUnavailable { id: job.id, reason }
+        }
         Err(error) => job.fail(error.outcome, &error.detail),
     }
 }
 
-fn prepare_sftp(job: &Submission) -> operations::safety::Result<operations::Preview> {
+fn prepare_sftp(job: &Submission) -> operations::safety::Result<TrashPreparation> {
     let unavailable = || io::Error::other("Approved SSH preview connection unavailable");
     let runtime = job.runtime.as_ref().ok_or_else(unavailable)?;
     let root = job.plan.sftp_mutation_root().ok_or_else(unavailable)?;
@@ -64,11 +68,20 @@ fn prepare_sftp(job: &Submission) -> operations::safety::Result<operations::Prev
         .iter()
         .find(|lease| root.matches_connection(lease))
         .ok_or_else(unavailable)?;
-    runtime.block_on(operations::Preview::capture_sftp(
-        &job.plan,
-        &***connection,
-        &job.cancel,
-    ))
+    if job.plan.operation == operations::Operation::Trash {
+        return runtime.block_on(operations::Preview::capture_sftp_trash(
+            &job.plan,
+            connection,
+            &job.cancel,
+        ));
+    }
+    runtime
+        .block_on(operations::Preview::capture_sftp(
+            &job.plan,
+            &***connection,
+            &job.cancel,
+        ))
+        .map(TrashPreparation::Ready)
 }
 
 fn execute_job(

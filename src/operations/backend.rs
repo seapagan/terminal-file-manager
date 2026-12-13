@@ -106,11 +106,17 @@ impl std::fmt::Display for OperationPath {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Local(path) => path.display().fmt(f),
-            Self::Sftp(path) => f.write_str(&crate::path_copy::sftp_url(
-                &path.raw,
-                &path.namespace.endpoint,
-            )),
+            Self::Sftp(path) => path.fmt(f),
         }
+    }
+}
+
+impl std::fmt::Display for SftpPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::path_copy::sftp_url(
+            &self.raw,
+            &self.namespace.endpoint,
+        ))
     }
 }
 
