@@ -1,6 +1,7 @@
 use super::*;
 
 mod exec;
+mod failures;
 mod home_paths;
 mod revalidation;
 mod volume;
@@ -194,6 +195,14 @@ struct State {
     target: &'static [u8],
     setup: Option<(StatusCode, StatusCode)>,
     mutations: Vec<(&'static str, Vec<u8>)>,
+    evidence_fault: Option<EvidenceFault>,
+}
+
+#[derive(Clone)]
+enum EvidenceFault {
+    EmptyReadlink(&'static [u8]),
+    ProcRead(Result<Vec<u8>, StatusCode>),
+    SourceStatus(StatusCode),
 }
 
 pub(in crate::operations) fn fixture() -> Peer {
@@ -220,6 +229,7 @@ pub(in crate::operations) fn fixture() -> Peer {
         target: TARGET,
         setup: None,
         mutations: Vec::new(),
+        evidence_fault: None,
     })))
 }
 
@@ -254,6 +264,10 @@ fn attrs(mode: u32, uid: u32) -> FileAttributes {
 }
 
 impl Peer {
+    pub(in crate::operations) fn fail_proc_reads(&self, status: StatusCode) {
+        self.0.lock().unwrap().evidence_fault = Some(EvidenceFault::ProcRead(Err(status)));
+    }
+
     pub(in crate::operations) fn mount_reads(&self) -> usize {
         self.0.lock().unwrap().mount_reads
     }
@@ -299,10 +313,19 @@ impl Handler for Peer {
     }
 
     async fn readlink(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
+        let state = self.0.lock().unwrap();
+        if let Some(EvidenceFault::EmptyReadlink(name)) = state.evidence_fault
+            && name == path.as_bytes()
+        {
+            return Ok(Name {
+                id,
+                files: Vec::new(),
+            });
+        }
         let target = match path.as_bytes() {
             b"/proc/self/ns/mnt" => b"mnt:[42]".as_slice(),
             b"/proc/self/ns/user" => b"user:[43]",
-            VOLUME_LINK => self.0.lock().unwrap().target,
+            VOLUME_LINK => state.target,
             _ => panic!("unexpected READLINK"),
         };
         Ok(Name {
@@ -346,6 +369,12 @@ impl Handler for Peer {
         length: u32,
     ) -> Result<Data, Self::Error> {
         let state = self.0.lock().unwrap();
+        if let Some(EvidenceFault::ProcRead(result)) = &state.evidence_fault {
+            return Ok(Data {
+                id,
+                data: result.clone()?,
+            });
+        }
         let bytes = match handle.as_bytes() {
             b"/proc/self/status" => STATUS,
             b"/proc/self/mountinfo" => &state.mounts,
@@ -373,6 +402,11 @@ impl Handler for Peer {
 
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
         let state = self.0.lock().unwrap();
+        if let Some(EvidenceFault::SourceStatus(status)) = state.evidence_fault
+            && path.as_bytes() == SOURCE
+        {
+            return Err(status.into());
+        }
         let attrs = state
             .entries
             .get(path.as_bytes())

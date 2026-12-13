@@ -39,6 +39,48 @@ fn qualification_for_changed_source_metadata_cannot_offer_delete() {
 }
 
 #[test]
+fn late_trash_preview_cannot_enable_approval_in_another_pane() {
+    let mut c = mutation_controller();
+    let plan = pending_trash(&mut c);
+    c.complete_operation(Update::TrashUnavailable {
+        id: PREVIEW_ID + 1,
+        reason: "Stale qualification".into(),
+    });
+    assert_eq!(dialog(&c).preview_id, Some(PREVIEW_ID));
+    assert!(dialog(&c).trash_unavailable.is_none());
+    c.app.active = 0;
+    c.complete_operation(Update::Preview {
+        id: PREVIEW_ID,
+        plan: Box::new(plan),
+    });
+    assert!(!dialog(&c).ready);
+    assert!(dialog(&c).error.as_deref().unwrap().contains("changed"));
+    key(&mut c, KeyCode::Char('T'), KeyModifiers::NONE);
+    assert!(c.app.operations.outbox.is_empty());
+}
+
+#[test]
+fn unavailable_trash_retry_cannot_become_a_permanent_delete_review() {
+    let mut c = mutation_controller();
+    pending_trash(&mut c);
+    let Some(Dialog::Operation(pending)) = &mut c.app.operations.dialog else {
+        unreachable!();
+    };
+    pending.retry_of = Some(99);
+    c.complete_operation(Update::TrashUnavailable {
+        id: PREVIEW_ID,
+        reason: "Trash store unavailable for retry".into(),
+    });
+    assert_eq!(
+        dialog(&c).error.as_deref(),
+        Some("Trash store unavailable for retry")
+    );
+    assert!(dialog(&c).trash_unavailable.is_none());
+    key(&mut c, KeyCode::F(6), KeyModifiers::NONE);
+    assert!(c.app.operations.outbox.is_empty());
+}
+
+#[test]
 fn unavailable_trash_review_cannot_retarget_permanent_deletion() {
     let mut c = mutation_controller();
     pending_trash(&mut c);

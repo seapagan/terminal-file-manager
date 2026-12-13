@@ -1,5 +1,45 @@
 use super::*;
 
+#[tokio::test]
+async fn source_mountpoints_and_subtree_volume_mounts_are_unavailable() {
+    let peer = fixture();
+    let (session, endpoint) = test_sftp::connect(peer.clone()).await;
+    let mountpoint = remote(&session, b"/dev/shm");
+    let error = qualify_fixture(&session, &mountpoint, &environment())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("source is a mountpoint"));
+
+    let mut exec = environment();
+    exec.view.mounts = [ROOT, b"20 10 0:27 /subtree /dev/shm rw - tmpfs shm rw\n"].concat();
+    peer.0.lock().unwrap().mounts = exec.view.mounts.clone();
+    let source = remote(&session, VOLUME_LINK);
+    let error = qualify_fixture(&session, &source, &exec).await.unwrap_err();
+    assert!(error.to_string().contains("ambiguous subtree"));
+    assert!(peer.mutation_requests().is_empty());
+    test_sftp::finish(session, endpoint).await;
+}
+
+#[tokio::test]
+async fn trash_store_mounted_on_a_different_filesystem_is_unavailable() {
+    let peer = fixture();
+    let (session, endpoint) = test_sftp::connect(peer.clone()).await;
+    let mut exec = environment();
+    exec.view
+        .mounts
+        .extend_from_slice(b"30 10 0:88 / /home/u/.local/share/Trash rw - tmpfs other rw\n");
+    peer.0.lock().unwrap().mounts = exec.view.mounts.clone();
+    let source = remote(&session, SOURCE);
+    let error = qualify_fixture(&session, &source, &exec).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("store and source use different mounts")
+    );
+    assert!(peer.mutation_requests().is_empty());
+    test_sftp::finish(session, endpoint).await;
+}
+
 const SHARED_INFO: &[u8] = b"/dev/shm/.Trash/1000/info";
 
 #[tokio::test]

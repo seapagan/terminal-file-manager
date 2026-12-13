@@ -68,6 +68,34 @@ async fn qualified(plan: &Plan, session: &Session) -> Preview {
     }
 }
 
+#[tokio::test]
+async fn trash_preview_distinguishes_unavailable_discovery_from_a_failed_read() {
+    use crate::operations::trash::qualification::tests::{exec_reply, fixture};
+    use russh_sftp::protocol::StatusCode;
+
+    let wire = fixture();
+    let (session, peer) = test_sftp::connect_with_exec(wire.clone(), exec_reply()).await;
+    let (mut plan, _) = home_trash_plan(&session, &[b"source-\xff"]).await;
+    let stop = AtomicBool::new(false);
+    wire.fail_proc_reads(StatusCode::PermissionDenied);
+    assert!(matches!(
+        Preview::capture_sftp_trash(&plan, &session, &stop).await,
+        Ok(TrashPreparation::Unavailable(reason)) if reason.contains("mount view")
+    ));
+    wire.fail_proc_reads(StatusCode::Failure);
+    assert!(matches!(
+        Preview::capture_sftp_trash(&plan, &session, &stop).await,
+        Err(error) if error.outcome == Outcome::Failed
+    ));
+    plan.operation = Operation::Delete;
+    assert!(matches!(
+        Preview::capture_sftp_trash(&plan, &session, &stop).await,
+        Err(error) if error.detail.contains("requires a Trash plan")
+    ));
+    assert!(wire.mutation_requests().is_empty());
+    test_sftp::finish(session, peer).await;
+}
+
 fn assert_trash_conflicts(plan: &Plan, paths: &[(&SftpPath, bool)]) {
     use crate::operations::{Coordinator, OperationPath};
 
@@ -147,6 +175,9 @@ fn assert_established_trash_claims(
     plan.preview = Some(preview);
     let established = plan.preview.as_ref().unwrap().sftp_trash(source).unwrap();
     assert!(established.store.missing.is_empty());
+    for directory in [&established.store.files, &established.store.info] {
+        assert!(plan.affects_sftp_directory(directory));
+    }
     assert_trash_conflicts(
         &plan,
         &[

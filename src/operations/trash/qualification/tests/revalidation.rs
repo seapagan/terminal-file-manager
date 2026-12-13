@@ -53,3 +53,65 @@ async fn verify_on_channel(session: &Session, store: &Store) -> io::Result<()> {
         })
         .await
 }
+
+#[tokio::test]
+async fn mutation_channel_requires_completed_setup_and_the_approved_source() {
+    let peer = fixture();
+    let (session, endpoint) = test_sftp::connect(peer.clone()).await;
+    let source = remote(&session, SOURCE);
+    let store = qualify_fixture(&session, &source, &environment())
+        .await
+        .unwrap();
+    let different = remote(&session, VOLUME_LINK);
+    assert!(
+        store
+            .approve_pair(&different)
+            .unwrap_err()
+            .to_string()
+            .contains("source differs")
+    );
+    assert!(
+        verify_on_channel(&session, &store)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("directories are missing")
+    );
+    assert!(peer.mutation_requests().is_empty());
+    test_sftp::finish(session, endpoint).await;
+}
+
+#[tokio::test]
+async fn mutation_channel_refuses_changed_store_mount_and_directory_identity() {
+    let peer = fixture();
+    let (session, endpoint) = test_sftp::connect(peer.clone()).await;
+    let source = remote(&session, SOURCE);
+    let store = qualify_fixture(&session, &source, &environment())
+        .await
+        .unwrap();
+    peer.setup(&store);
+    let store = qualify_fixture(&session, &source, &environment())
+        .await
+        .unwrap();
+
+    peer.0
+        .lock()
+        .unwrap()
+        .mounts
+        .extend_from_slice(b"31 10 0:88 / /home/u/.local/share/Trash/files rw - tmpfs other rw\n");
+    let changed_mount = verify_on_channel(&session, &store).await.unwrap_err();
+    assert!(changed_mount.to_string().contains("path mount changed"));
+    {
+        let mut state = peer.0.lock().unwrap();
+        state.mounts.truncate(ROOT.len() + SHM.len());
+        state.entries.get_mut(store.files.as_bytes()).unwrap().gid = Some(2000);
+    }
+    let changed_directory = verify_on_channel(&session, &store).await.unwrap_err();
+    assert!(
+        changed_directory
+            .to_string()
+            .contains("directory evidence changed")
+    );
+    assert!(peer.mutation_requests().is_empty());
+    test_sftp::finish(session, endpoint).await;
+}
