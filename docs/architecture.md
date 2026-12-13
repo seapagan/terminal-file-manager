@@ -261,6 +261,11 @@ must use settings TFM can apply or safely treat as inactive. Executable
 management through `AddKeysToAgent` or `UseKeychain` are refused when enabled.
 `IPQoS` controls packet marking and does not affect TFM's connection policy.
 
+On Unix, TFM checks ownership and rejects world writability on the opened
+configuration file, including each Include target. It permits group write
+access under the OS access controls. Windows checks the opened file's ACL.
+See the [security policy](../SECURITY.md#ssh-configuration-on-unix).
+
 Explicit transport algorithm lists retain the configured order within TFM's
 approved set. An empty intersection is an error. `PubkeyAcceptedAlgorithms`
 restricts offered user keys and RSA signature algorithms. `RequiredRSASize`

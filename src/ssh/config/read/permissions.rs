@@ -9,7 +9,11 @@ pub(super) fn check(file: &File, source: Source<'_>) -> io::Result<()> {
             "Untrusted SSH configuration file owner",
         ));
     }
-    if metadata.mode() & 0o022 != 0 {
+    // Respect administrator-defined group access. Debian's user-group-modes.patch
+    // permits private groups. TFM permits group writes without enumerating accounts,
+    // which can be expensive or incomplete with LDAP, Active Directory or other directories.
+    // https://sources.debian.org/patches/openssh/1%3A10.0p1-7%2Bdeb13u4/user-group-modes.patch/
+    if metadata.mode() & 0o002 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Unsafe SSH configuration file write permissions",

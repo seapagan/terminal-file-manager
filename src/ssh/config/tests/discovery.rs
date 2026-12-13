@@ -1,5 +1,25 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn discovers_and_resolves_aliases_from_group_writable_configuration() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (root, config) = fixture("Include group.conf\n");
+    let ssh = root.path().join(".ssh");
+    let include = ssh.join("group.conf");
+    write_config(&include, "Host isolated\n HostName example.net\n").unwrap();
+    for path in [ssh.join("config"), include] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o664)).unwrap();
+    }
+
+    let discovery = config.aliases().unwrap();
+    assert_eq!(discovery.aliases, ["isolated"]);
+    assert!(discovery.skipped_includes.is_none());
+    let route = config.resolve_route("isolated", &Auth::Agent).unwrap();
+    assert_eq!(route.destination.endpoint.host, "example.net");
+}
+
 #[test]
 fn discovery_keeps_valid_aliases_after_a_malformed_token_candidate() {
     let (root, config) = fixture("Include by-name/%n.conf\n");
