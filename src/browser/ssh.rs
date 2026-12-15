@@ -42,7 +42,11 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool, input_pendin
     }
     if let Some(request) = controller.ssh_request.take() {
         pool.cancel_ssh_scans();
-        pool.connect_ssh(request, dialog.reconnect.then_some(dialog.pane));
+        pool.connect_ssh(
+            request,
+            dialog.reconnect.then_some(dialog.pane),
+            controller.preferences.ssh.allow_group_writable_config,
+        );
     }
     // Dispatch input already queued for the old frame before publishing the next offer.
     if input_pending {
@@ -78,7 +82,7 @@ fn collect_hosts(controller: &mut Controller, pool: &mut Pool) -> bool {
         return false;
     };
     if std::mem::take(&mut dialog.discover_hosts) {
-        pool.scan_ssh_hosts();
+        pool.scan_ssh_hosts(controller.preferences.ssh.allow_group_writable_config);
     }
     let Some(result) = pool.ssh_hosts() else {
         return false;
@@ -116,7 +120,10 @@ fn collect_hosts(controller: &mut Controller, pool: &mut Pool) -> bool {
 fn collect_duplicate(controller: &mut Controller, pool: &mut Pool) -> bool {
     let dialog = controller.app.ssh_dialog.as_mut().expect("SSH dialogue");
     if let Some(alias) = dialog.duplicate_alias.take() {
-        pool.duplicate_ssh_host(alias);
+        pool.duplicate_ssh_host(
+            alias,
+            controller.preferences.ssh.allow_group_writable_config,
+        );
     }
     if !dialog.duplicate_pending {
         return false;

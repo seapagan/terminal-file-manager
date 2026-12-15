@@ -122,6 +122,7 @@ fn ssh_text(topic: SshHelpTopic) -> &'static [&'static str] {
         SshHelpTopic::Hosts => &[
             "Search recently used hosts, TFM saved hosts and OpenSSH aliases. Use `Up` / `Down` to choose a result, then press `Enter` to fill the SSH host field.",
             "Use `F3` for a new host, `F4` to save a manual entry, `F5` to edit, `F6` to duplicate or `F8` to remove the selected entry. Removing a recent saved host keeps its definition.",
+            "On Unix, remove group write access if TFM rejects your OpenSSH configuration. To trust group writers for user SSH files, set `ssh.allow_group_writable_config` to true in TFM's config.toml.",
         ],
     }
 }

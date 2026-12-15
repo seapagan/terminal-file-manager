@@ -68,6 +68,21 @@ on settings it cannot apply, including executable `ProxyCommand` and
 port forwarding. TFM saves host definitions without passwords,
 passphrases or MFA answers.
 
+Debian and Ubuntu OpenSSH can accept group-writable SSH configuration files
+when the file's group contains only its owner. On Unix, TFM rejects group-writable
+SSH configuration by default. Run `chmod g-w` on the file named in the error.
+If you trust everyone who can write your user SSH configuration, set the
+following in your [TFM config.toml](#configuration-and-sessions) and restart
+TFM.
+
+```toml
+[ssh]
+allow_group_writable_config = true
+```
+
+The setting covers user configuration and its includes. For details, see
+[SSH configuration on Unix](SECURITY.md#ssh-configuration-on-unix).
+
 **SSH session capacity.** Allow at least four sessions per connection for
 full concurrency (`MaxSessions 4` or higher on OpenSSH). With fewer slots,
 TFM gives browsing priority and queues work. One slot can serve both panes

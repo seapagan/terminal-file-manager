@@ -23,6 +23,13 @@ pub enum MetadataPresentation {
     Popup,
 }
 
+/// Preferences read from TFM's configuration before opening any SSH configuration.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SshPreferences {
+    pub allow_group_writable_config: bool,
+}
+
 /// M1 preferences. Later milestones own additional theme/integration settings.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -36,6 +43,7 @@ pub struct Settings {
     pub pattern_mode: crate::app::PatternMode,
     pub pattern_case_sensitive: bool,
     pub clipboard: crate::path_copy::Preferences,
+    pub ssh: SshPreferences,
     pub path_hover: Option<String>,
     pub inactive_pane_border: Option<String>,
     pub ssh_pane_border: Option<String>,
@@ -73,6 +81,7 @@ impl Default for Settings {
             pattern_mode: crate::app::PatternMode::Wildcard,
             pattern_case_sensitive: true,
             clipboard: Default::default(),
+            ssh: Default::default(),
             path_hover: None,
             inactive_pane_border: None,
             ssh_pane_border: None,

@@ -34,6 +34,7 @@ fn fixture(body: &str) -> (tempfile::TempDir, Config) {
         system: None,
         vendor: None,
         local_user: "local".into(),
+        allow_group_writable_config: false,
     };
     (root, config)
 }
