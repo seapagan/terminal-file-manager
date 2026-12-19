@@ -117,6 +117,7 @@ async fn depth_boundary_rejects_the_next_child_without_transfer() {
         plan: &plan,
         mounts: Mounts::capture(Operation::Copy).unwrap(),
         policies: Vec::new(),
+        committed_destinations: HashSet::new(),
         record: Record::default(),
         halted: false,
     };

@@ -234,7 +234,7 @@ fn history_activity_controls(state: &State, job: &Job, narrow: bool, buttons: &m
 }
 
 fn conflict(app: &App, narrow: bool) -> Vec<Button> {
-    vec![
+    let mut buttons = vec![
         ("s Skip", KeyCode::Char('s')),
         ("r Replace", KeyCode::Char('r')),
         ("k Keep both", KeyCode::Char('k')),
@@ -248,7 +248,16 @@ fn conflict(app: &App, narrow: bool) -> Vec<Button> {
             },
             KeyCode::Esc,
         ),
-    ]
+    ];
+    if app
+        .operations
+        .conflicts
+        .front()
+        .is_some_and(|pending| pending.event.destination_is_protected())
+    {
+        buttons.retain(|(_, key)| !matches!(key, KeyCode::Char('r' | 'n' | 'a')));
+    }
+    buttons
 }
 
 /// Model readiness remains independent of layout visibility.
@@ -288,6 +297,7 @@ fn conflict_enabled(app: &App, key: KeyCode) -> bool {
             source,
             destination,
             newer_available,
+            ..
         } = &conflict.event
     {
         let rename_directory = crate::input::remote_directory_rename(&app.operations, conflict);

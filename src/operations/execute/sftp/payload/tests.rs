@@ -55,6 +55,7 @@ pub(in crate::operations::execute::sftp) fn result(
         outcome: Outcome::Completed,
         bytes: 0,
         checksum_verified: false,
+        destination_committed: false,
         created_directory: false,
         detail: String::new(),
     }

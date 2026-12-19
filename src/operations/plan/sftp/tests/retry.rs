@@ -77,6 +77,7 @@ fn partial_upload_retry(plan: &Plan, root: &std::path::Path) -> Plan {
             trash: None,
             bytes: 0,
             checksum_verified: false,
+            destination_committed: false,
             created_directory: false,
             detail: String::new(),
         }

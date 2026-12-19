@@ -34,6 +34,7 @@ fn fixture() -> (tempfile::TempDir, App) {
                 outcome: Outcome::Completed,
                 bytes: e.size.unwrap(),
                 checksum_verified: false,
+                destination_committed: false,
                 created_directory: false,
                 recovery: None,
                 detail: format!("native validation record {i}"),
@@ -232,6 +233,7 @@ fn selection_resets_detail_scroll_and_leaves_enter_conflict_routing_intact() {
         event: terminal_file_manager::operations::Event::Conflict {
             source: Box::new(entry.clone()),
             destination: Box::new(entry),
+            replace_available: true,
             newer_available: false,
         },
     });

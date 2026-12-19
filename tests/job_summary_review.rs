@@ -25,6 +25,7 @@ fn fixture() -> (tempfile::TempDir, Controller, EntryResult) {
         outcome: Outcome::Completed,
         bytes: 1024,
         checksum_verified: false,
+        destination_committed: false,
         created_directory: false,
         detail: String::new(),
         recovery: None,

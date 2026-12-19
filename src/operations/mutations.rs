@@ -67,6 +67,7 @@ fn apply(
         outcome: Outcome::Completed,
         bytes: 0,
         checksum_verified: false,
+        destination_committed: false,
         created_directory: source.may_recurse()
             && matches!(plan.operation, Operation::Delete | Operation::Trash),
         detail: String::new(),

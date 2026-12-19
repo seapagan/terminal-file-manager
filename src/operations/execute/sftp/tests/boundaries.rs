@@ -1,6 +1,65 @@
 use super::*;
 
 #[tokio::test]
+async fn replace_all_leaves_earlier_publication_and_keeps_both() {
+    let remote = file_tree();
+    remote.put(b"/source/cache", attributes(0o100644, 11));
+    remote.put(b"/source/file (copy 1)", attributes(0o100644, 42));
+    remote.put(b"/target/file", attributes(0o100644, 99));
+    remote.put(b"/target/cache", attributes(0o100644, 1));
+    let plan = plan_for(
+        &remote,
+        &[b"file", b"cache", b"file (copy 1)"],
+        Operation::Move,
+        SftpRoute::SameEndpointStream,
+    );
+    let mut reviews = Vec::new();
+    let record = run(
+        &plan,
+        &remote,
+        &AtomicBool::new(false),
+        |event| match event {
+            Event::Conflict {
+                replace_available,
+                source,
+                ..
+            } => {
+                reviews.push(replace_available);
+                if source.remote_name() == Some(b"cache") {
+                    Decision::All(Box::new(Decision::Replace))
+                } else {
+                    Decision::KeepBoth
+                }
+            }
+            Event::ReserveDestination(_) => Decision::Replace,
+            _ => Decision::Skip,
+        },
+    )
+    .await;
+    assert_eq!(reviews, [true, true, false]);
+    assert_eq!(outcomes(&record), [Outcome::Completed; 3]);
+    assert_move_destinations(&remote, &record).await;
+    assert_eq!(remote.stat(b"/target/file").await.unwrap().size, Some(99));
+    assert!(!remote.contains(b"/source/file"));
+    assert!(!remote.contains(b"/source/file (copy 1)"));
+}
+
+async fn assert_move_destinations(remote: &Remote, record: &Record) {
+    for (entry, (name, size)) in record.entries.iter().zip([
+        (b"/target/file (copy 1)".as_slice(), 7),
+        (b"/target/cache".as_slice(), 11),
+        (b"/target/file (copy 1) (copy 1)".as_slice(), 42),
+    ]) {
+        assert!(entry.destination_committed);
+        assert_eq!(
+            entry.destination.as_ref(),
+            Some(&OperationPath::Sftp(remote_path(name)))
+        );
+        assert_eq!(remote.stat(name).await.unwrap().size, Some(size));
+    }
+}
+
+#[tokio::test]
 async fn native_move_with_checksum_cannot_rename_or_switch_routes() {
     let remote = file_tree();
     let options = Options { checksum: true };
@@ -39,6 +98,7 @@ async fn native_move_refuses_to_replace_a_directory_with_a_file() {
             source,
             destination,
             newer_available,
+            ..
         } = event
         else {
             panic!("expected a type conflict");
@@ -392,6 +452,7 @@ async fn copy_refuses_file_directory_replacement_in_either_direction() {
             assert!(matches!(
                 event,
                 Event::Conflict {
+                    replace_available: true,
                     newer_available: false,
                     ..
                 }

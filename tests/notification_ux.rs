@@ -273,6 +273,7 @@ fn permission_failure_keeps_raw_native_diagnostics_only_in_history_and_jobs() {
                 outcome: Outcome::Failed,
                 bytes: 0,
                 checksum_verified: false,
+                destination_committed: false,
                 created_directory: false,
                 detail: detail.into(),
                 trash: None,

@@ -103,6 +103,7 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
             outcome: Outcome::Completed,
             bytes: 0,
             checksum_verified: false,
+            destination_committed: false,
             created_directory: false,
             detail: String::new(),
         };
@@ -391,6 +392,7 @@ fn conflict_decision(
             notify(Event::Conflict {
                 source: Box::new(source.clone()),
                 destination: Box::new(previous.clone()),
+                replace_available: true,
                 newer_available,
             })
         });

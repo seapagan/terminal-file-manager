@@ -395,6 +395,7 @@ fn conflict_outer_rectangle_tracks_real_content_and_terminal_limit() {
             event: crate::operations::Event::Conflict {
                 source: Box::new(entry.clone()),
                 destination: Box::new(entry),
+                replace_available: true,
                 newer_available: true,
             },
         });

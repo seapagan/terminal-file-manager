@@ -67,6 +67,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         })?;
         self.progress(source, destination, Stage::Committed, 0);
         self.verify_rename(source, destination, result).await?;
+        result.destination_committed = true;
         result.created_directory = source.entry.may_recurse() && previous.is_none();
         Ok(())
     }

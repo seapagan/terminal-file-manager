@@ -25,6 +25,7 @@ fn mixed_backend_conflicts_show_the_remote_path_without_native_conversion() {
         event: Event::Conflict {
             source: Box::new(crate::fs::inspect(&file)),
             destination: Box::new(remote),
+            replace_available: true,
             newer_available: false,
         },
     });

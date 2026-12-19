@@ -442,6 +442,7 @@ mod tests {
             outcome,
             bytes: 0,
             checksum_verified: false,
+            destination_committed: false,
             created_directory: false,
             detail: String::new(),
         }

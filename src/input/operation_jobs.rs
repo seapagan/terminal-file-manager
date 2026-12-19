@@ -387,7 +387,7 @@ fn choose(
             advance(conflict, 1, geometry, rename_directory);
             return None;
         }
-        KeyCode::Char('a' | 'A') => {
+        KeyCode::Char('a' | 'A') if !conflict.event.destination_is_protected() => {
             conflict.all = !conflict.all;
             return None;
         }
@@ -432,6 +432,9 @@ fn visible_decision(geometry: &Geometry, decision: &Decision) -> bool {
 }
 
 fn disabled(event: &JobEvent, decision: &Decision, rename_directory: bool) -> Option<&'static str> {
+    if event.destination_is_protected() && matches!(decision, Decision::Replace | Decision::Newer) {
+        return Some("This job already published the destination. Choose Keep both or Skip.");
+    }
     if rename_directory && matches!(decision, Decision::Replace | Decision::Newer) {
         return Some(REMOTE_DIRECTORY_RENAME_DISABLED);
     }
@@ -439,6 +442,7 @@ fn disabled(event: &JobEvent, decision: &Decision, rename_directory: bool) -> Op
         source,
         destination,
         newer_available,
+        ..
     } = event
     {
         if matches!(decision, Decision::Newer) && !newer_available {

@@ -44,13 +44,16 @@ impl<T: TransferTransport> Worker<'_, T> {
         let Some(previous) = self.inspect(target).await? else {
             return Ok(Some((target.clone(), None)));
         };
-        if self.plan.operation != Operation::Rename
+        let committed = self.committed_destinations.contains(target);
+        if !committed
+            && self.plan.operation != Operation::Rename
             && source.entry.may_recurse()
             && previous.entry.may_recurse()
         {
             return Ok(Some((target.clone(), Some(previous))));
         }
-        self.choose_destination(source, target, previous).await
+        self.choose_destination(source, target, previous, committed)
+            .await
     }
 
     async fn choose_destination(
@@ -58,17 +61,28 @@ impl<T: TransferTransport> Worker<'_, T> {
         source: &Item,
         target: &OperationPath,
         previous: Item,
+        committed: bool,
     ) -> Result<Option<(OperationPath, Option<Item>)>> {
         let age = modified_order(&source.entry, &previous.entry);
-        let decision = conflict_decision(
-            &mut self.policies,
-            self.notify,
-            &source.entry,
-            &previous.entry,
-            age.is_some(),
-        );
+        let decision = if committed {
+            (self.notify)(Event::Conflict {
+                source: Box::new(source.entry.clone()),
+                destination: Box::new(previous.entry.clone()),
+                replace_available: false,
+                newer_available: false,
+            })
+        } else {
+            conflict_decision(
+                &mut self.policies,
+                self.notify,
+                &source.entry,
+                &previous.entry,
+                age.is_some(),
+            )
+        };
         self.check_cancel()?;
         match decision {
+            Decision::Replace | Decision::Newer if committed => Ok(None),
             Decision::Newer if age != Some(Age::Greater) => Ok(None),
             Decision::Replace | Decision::Newer => Ok(Some((target.clone(), Some(previous)))),
             Decision::KeepBoth => Ok(Some((self.keep_both(target).await?, None))),

@@ -82,7 +82,7 @@ pub struct Session {
     ignore: Box<tokio::sync::Mutex<sftp::rules::Cache>>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum Authentication {
     Password,
     Key(russh::keys::ssh_key::Fingerprint),
@@ -91,7 +91,7 @@ pub(crate) enum Authentication {
     PasswordMfa,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct FilesystemIdentity {
     pub host_key: russh::keys::ssh_key::Fingerprint,
     pub authentication: Authentication,

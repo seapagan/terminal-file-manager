@@ -126,6 +126,7 @@ fn outcome(
             outcome,
             bytes: 0,
             checksum_verified: false,
+            destination_committed: false,
             created_directory: false,
             detail: "controlled worker acknowledgement".into(),
         }],
@@ -206,6 +207,7 @@ fn operation_surfaces_consume_navigation_repeats_without_moving_the_pane() {
                 event: terminal_file_manager::operations::Event::Conflict {
                     source: Box::new(controller.app.panes[0].entries[0].clone()),
                     destination: Box::new(controller.app.panes[0].entries[1].clone()),
+                    replace_available: true,
                     newer_available: true,
                 },
                 reply,
@@ -280,6 +282,7 @@ fn conflict_arrow_choice_and_scroll_use_the_visible_operation_geometry() {
         event: terminal_file_manager::operations::Event::Conflict {
             source: Box::new(source),
             destination: Box::new(destination),
+            replace_available: true,
             newer_available: true,
         },
         reply,

@@ -69,6 +69,7 @@ fn unknown_record(plan: &Plan) -> Record {
             outcome: Outcome::OutcomeUnknown,
             bytes: 77,
             checksum_verified: false,
+            destination_committed: false,
             created_directory: false,
             detail: "untrusted server diagnostic must not persist".into(),
             trash: None,

@@ -13,6 +13,14 @@ use ratatui::layout::Rect;
 use std::{path::Path, time::SystemTime};
 
 pub(super) fn title(app: &App) -> &'static str {
+    if app
+        .operations
+        .conflicts
+        .front()
+        .is_some_and(|pending| pending.event.destination_is_protected())
+    {
+        return "Destination published by this job";
+    }
     if let Some(conflict) = app.operations.conflicts.front()
         && let Event::Conflict {
             source,
@@ -34,6 +42,7 @@ pub(super) fn layout(app: &App, terminal: Rect) -> Option<Layout> {
         source,
         destination,
         newer_available,
+        ..
     } = &conflict.event
     else {
         return None;

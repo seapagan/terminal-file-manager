@@ -161,6 +161,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                 })?;
             }
         }
+        result.destination_committed = true;
         result.created_directory = true;
         self.inspect_created_directory(path, result).await
     }

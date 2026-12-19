@@ -17,6 +17,7 @@ use crate::{
 };
 use russh_sftp::protocol::{FileAttributes, FileType, SftpString};
 use std::{
+    collections::HashSet,
     fs,
     future::Future,
     io,
@@ -137,6 +138,7 @@ async fn execute_with_pair<T: TransferTransport>(
         plan,
         mounts,
         policies: Vec::new(),
+        committed_destinations: HashSet::new(),
         record: Record::default(),
         halted: false,
     };
@@ -153,6 +155,7 @@ struct Worker<'a, T = Session> {
     plan: &'a Plan,
     mounts: Mounts,
     policies: Vec<((EntryKind, EntryKind), Decision)>,
+    committed_destinations: HashSet<OperationPath>,
     record: Record,
     halted: bool,
 }
@@ -313,6 +316,11 @@ impl<T: TransferTransport> Worker<'_, T> {
     ) -> Result<()> {
         result.destination = Some(target.clone());
         same_endpoint::require_distinct(&source.path, &target)?;
+        if self.committed_destinations.contains(&target) {
+            return Err(safety::changed(
+                "This job already published the destination",
+            ));
+        }
         self.check_parents(&source.path).await?;
         self.validate(source, true).await?;
         self.check_parents(&target).await?;
@@ -371,6 +379,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             }
             _ => return Err(invalid("Transfer requires one local and one SSH endpoint").into()),
         };
+        result.destination_committed = true;
         self.remove_after_commit(source, &committed, &local, result)
             .await
     }
@@ -386,6 +395,11 @@ impl<T: TransferTransport> Worker<'_, T> {
 
     fn push_result(&mut self, result: EntryResult) {
         self.halted |= result.outcome == Outcome::OutcomeUnknown;
+        if result.destination_committed
+            && let Some(destination) = &result.destination
+        {
+            self.committed_destinations.insert(destination.clone());
+        }
         self.record.entries.push(result);
     }
 
@@ -432,6 +446,7 @@ fn entry_result(source: OperationPath, kind: EntryKind) -> EntryResult {
         outcome: Outcome::Completed,
         bytes: 0,
         checksum_verified: false,
+        destination_committed: false,
         created_directory: false,
         detail: String::new(),
     }

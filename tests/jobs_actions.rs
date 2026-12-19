@@ -49,6 +49,7 @@ fn fixture() -> (tempfile::TempDir, App) {
         event: Event::Conflict {
             source: Box::new(entry.clone()),
             destination: Box::new(entry),
+            replace_available: true,
             newer_available: false,
         },
     });

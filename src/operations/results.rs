@@ -50,8 +50,21 @@ pub enum Event {
     Conflict {
         source: Box<Entry>,
         destination: Box<Entry>,
+        replace_available: bool,
         newer_available: bool,
     },
+}
+
+impl Event {
+    pub(crate) fn destination_is_protected(&self) -> bool {
+        matches!(
+            self,
+            Self::Conflict {
+                replace_available: false,
+                ..
+            }
+        )
+    }
 }
 
 /// Source retention and unknown outcomes are distinct from completed moves.
@@ -92,6 +105,8 @@ pub struct EntryResult {
     pub outcome: Outcome,
     pub bytes: u64,
     pub checksum_verified: bool,
+    /// The job published this destination even if source cleanup did not complete.
+    pub destination_committed: bool,
     pub created_directory: bool,
     pub detail: String,
 }

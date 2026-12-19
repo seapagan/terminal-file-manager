@@ -6,20 +6,20 @@ use crate::{app::Pane, ssh::endpoint::Endpoint, workers::Connection};
 use super::{Options, plan::invalid};
 
 /// Exact operand or destination. SFTP names retain their protocol bytes.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum OperationPath {
     Local(PathBuf),
     Sftp(SftpPath),
 }
 
 /// An absolute SFTP path in an authenticated namespace.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct SftpPath {
     namespace: Arc<SftpNamespace>,
     raw: Vec<u8>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq, Hash)]
 struct SftpNamespace {
     endpoint: Endpoint,
     identity: crate::ssh::FilesystemIdentity,
