@@ -92,7 +92,9 @@ fn execute_job(
     let notify = |event| match event {
         Event::OwnedStage { root, payload } => claim(job.id, root, payload, events, &job.cancel),
         Event::ReserveDestination(path) => reserve_destination(job.id, path, events),
-        Event::Conflict { .. } => conflict(job.id, event, events, &job.cancel),
+        Event::Conflict { .. } | Event::DestinationName { .. } => {
+            conflict(job.id, event, events, &job.cancel)
+        }
         Event::Progress { .. } | Event::SftpProgress { .. } => {
             *progress.lock().expect("owned progress") = Some(event);
             Decision::Skip

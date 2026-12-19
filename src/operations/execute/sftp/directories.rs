@@ -131,11 +131,23 @@ impl<T: TransferTransport> Worker<'_, T> {
                 .and_then(|name| path.child(name))
                 .map(OperationPath::Sftp),
         };
+        let destination = match (destination, &target.path) {
+            (Err(error), OperationPath::Local(parent)) => {
+                self.rename_download(&child.entry, parent, error)
+            }
+            (candidate, _) => candidate.map(Some).map_err(Into::into),
+        };
         match destination {
-            Ok(destination) => Ok(self.entry(&child, &destination, depth + 1).await),
+            Ok(None) => {
+                let mut result = entry_result(child.path, child.entry.kind);
+                result.outcome = Outcome::Skipped;
+                self.push_result(result);
+                Ok(false)
+            }
+            Ok(Some(destination)) => Ok(self.entry(&child, &destination, depth + 1).await),
             Err(error) => {
                 let mut result = entry_result(child.path, child.entry.kind);
-                finish_result(&mut result, Err(error.into()));
+                finish_result(&mut result, Err(error));
                 self.push_result(result);
                 Ok(false)
             }

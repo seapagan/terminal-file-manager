@@ -28,6 +28,7 @@ mod transfer;
 pub mod trash;
 pub use execute::execute;
 pub use locks::Coordinator;
+pub(crate) use plan::file_name_error;
 pub use plan::{Operation, Plan};
 pub use results::{Decision, EntryResult, Event, Options, Outcome, Record, Stage, TrashResult};
 

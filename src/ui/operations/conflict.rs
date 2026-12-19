@@ -17,6 +17,14 @@ pub(super) fn title(app: &App) -> &'static str {
         .operations
         .conflicts
         .front()
+        .is_some_and(|pending| matches!(pending.event, Event::DestinationName { .. }))
+    {
+        return "Destination name unavailable";
+    }
+    if app
+        .operations
+        .conflicts
+        .front()
         .is_some_and(|pending| pending.event.destination_is_protected())
     {
         return "Destination published by this job";
@@ -307,6 +315,31 @@ fn footer(source: &Entry, destination: &Entry, newer: bool) -> Vec<Row> {
             },
             Role::Value,
         ));
+    }
+    rows
+}
+
+pub(super) fn destination_name_rows(event: &crate::operations::Event) -> Vec<Row> {
+    let crate::operations::Event::DestinationName {
+        source,
+        reason,
+        text,
+        editor,
+    } = event
+    else {
+        return Vec::new();
+    };
+    let name = source.remote_name().map_or_else(
+        || crate::ui::clean(&source.name.to_string_lossy()),
+        content::remote_name,
+    );
+    let mut rows = vec![
+        Row::key_value("Incoming", name),
+        Row::plain(reason),
+        Row::field("Destination name", text, 0, true).editor(editor),
+    ];
+    if let Some(error) = crate::operations::file_name_error(text.as_str().as_ref()) {
+        rows.push(Row::styled(error, Role::Error));
     }
     rows
 }

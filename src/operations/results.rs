@@ -22,6 +22,7 @@ pub enum Decision {
     Skip,
     Replace,
     KeepBoth,
+    RenameDestination(String),
     Newer,
     Cancel,
     All(Box<Decision>),
@@ -52,6 +53,12 @@ pub enum Event {
         destination: Box<Entry>,
         replace_available: bool,
         newer_available: bool,
+    },
+    DestinationName {
+        source: Box<Entry>,
+        reason: String,
+        text: String,
+        editor: crate::editor::Editor,
     },
 }
 

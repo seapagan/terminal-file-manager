@@ -3,6 +3,8 @@ use crate::operations::{Operation, Plan};
 use crossterm::event::{KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
+mod destination_name;
+
 #[test]
 fn standalone_directory_rename_keeps_skip_and_keep_both_available() {
     let root = tempfile::tempdir().unwrap();

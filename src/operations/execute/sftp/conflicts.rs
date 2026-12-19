@@ -2,6 +2,50 @@ use super::*;
 use std::{cmp::Ordering as Age, time::SystemTime};
 
 impl<T: TransferTransport> Worker<'_, T> {
+    pub(super) fn rename_download(
+        &mut self,
+        source: &Entry,
+        parent: &std::path::Path,
+        error: io::Error,
+    ) -> Result<Option<OperationPath>> {
+        self.check_cancel()?;
+        let text = if source.may_recurse() {
+            "renamed-folder"
+        } else {
+            "renamed-file"
+        };
+        let decision = (self.notify)(Event::DestinationName {
+            source: Box::new(source.clone()),
+            reason: error.to_string(),
+            text: text.into(),
+            editor: Default::default(),
+        });
+        self.check_cancel()?;
+        match decision {
+            Decision::RenameDestination(name) => {
+                if let Some(error) = crate::operations::file_name_error(name.as_ref()) {
+                    return Err(invalid(error).into());
+                }
+                let path = OperationPath::Local(parent.join(name));
+                if !matches!(
+                    (self.notify)(Event::ReserveDestination(path.clone())),
+                    Decision::Replace
+                ) {
+                    return Err(safety::changed(
+                        "Renamed destination claimed by another job",
+                    ));
+                }
+                Ok(Some(path))
+            }
+            Decision::Cancel => {
+                self.cancel.store(true, Ordering::Relaxed);
+                self.check_cancel()?;
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub(super) async fn attempt(
         &mut self,
         source: &Item,
@@ -65,12 +109,7 @@ impl<T: TransferTransport> Worker<'_, T> {
     ) -> Result<Option<(OperationPath, Option<Item>)>> {
         let age = modified_order(&source.entry, &previous.entry);
         let decision = if committed {
-            (self.notify)(Event::Conflict {
-                source: Box::new(source.entry.clone()),
-                destination: Box::new(previous.entry.clone()),
-                replace_available: false,
-                newer_available: false,
-            })
+            protected_conflict(self.notify, &source.entry, &previous.entry)
         } else {
             conflict_decision(
                 &mut self.policies,
@@ -82,7 +121,6 @@ impl<T: TransferTransport> Worker<'_, T> {
         };
         self.check_cancel()?;
         match decision {
-            Decision::Replace | Decision::Newer if committed => Ok(None),
             Decision::Newer if age != Some(Age::Greater) => Ok(None),
             Decision::Replace | Decision::Newer => Ok(Some((target.clone(), Some(previous)))),
             Decision::KeepBoth => Ok(Some((self.keep_both(target).await?, None))),
@@ -125,6 +163,23 @@ impl<T: TransferTransport> Worker<'_, T> {
             }
         }
         Err(invalid("Keep-both namespace exhausted").into())
+    }
+}
+
+fn protected_conflict(
+    notify: &mut dyn FnMut(Event) -> Decision,
+    source: &Entry,
+    previous: &Entry,
+) -> Decision {
+    let decision = notify(Event::Conflict {
+        source: Box::new(source.clone()),
+        destination: Box::new(previous.clone()),
+        replace_available: false,
+        newer_available: false,
+    });
+    match decision {
+        Decision::KeepBoth | Decision::Cancel => decision,
+        _ => Decision::Skip,
     }
 }
 

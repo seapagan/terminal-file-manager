@@ -1,4 +1,7 @@
 use super::*;
+
+#[cfg(windows)]
+mod destination_name;
 use std::io::Write;
 
 mod fixture;

@@ -1,3 +1,5 @@
+mod destination_name;
+
 use super::{
     Controller,
     operation_mutation::{REMOTE_DIRECTORY_RENAME_DISABLED, remote_directory_rename},
@@ -246,13 +248,11 @@ fn refresh(controller: &mut Controller, touched: Option<[bool; 2]>) -> Vec<Reque
 pub(super) fn handle(controller: &mut Controller, event: &Event, geometry: &Geometry) -> bool {
     let owns_input =
         controller.app.operations.show_history || !controller.app.operations.conflicts.is_empty();
-    if let Event::Mouse(mouse) = event
-        && owns_input
-        && mouse.kind == MouseEventKind::Down(MouseButton::Left)
-    {
-        if let Some(target) = geometry.operation_target(mouse.column, mouse.row) {
-            return super::operations::activate_control(controller, target, geometry);
-        }
+    if owns_input && conflict_click(controller, event, geometry) {
+        return true;
+    }
+    if destination_name::active(&controller.app.operations) {
+        destination_name::handle(controller, event);
         return true;
     }
     let Event::Key(key) = event else {
@@ -270,6 +270,19 @@ pub(super) fn handle(controller: &mut Controller, event: &Event, geometry: &Geom
         return true;
     }
     false
+}
+
+fn conflict_click(controller: &mut Controller, event: &Event, geometry: &Geometry) -> bool {
+    if let Event::Mouse(mouse) = event
+        && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+    {
+        if let Some(target) = geometry.operation_target(mouse.column, mouse.row) {
+            return super::operations::activate_control(controller, target, geometry);
+        }
+        true
+    } else {
+        false
+    }
 }
 
 fn history_key(controller: &mut Controller, key: KeyCode) {

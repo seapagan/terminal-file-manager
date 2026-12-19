@@ -247,11 +247,10 @@ impl<T: TransferTransport> Worker<'_, T> {
         path: &OperationPath,
         result: &mut EntryResult,
     ) -> Result<()> {
-        let destination = self
-            .plan
-            .operation_target(approved)?
-            .ok_or_else(|| invalid("Transfer destination missing"))?;
-        result.destination = Some(destination.clone());
+        let proposed = self.plan.operation_target(approved);
+        if let Ok(destination) = &proposed {
+            result.destination = destination.clone();
+        }
         self.check_parents(path).await?;
         let source = self.inspect_source(path).await?;
         let contents = !self.plan.retrying || !approved.may_recurse();
@@ -260,7 +259,33 @@ impl<T: TransferTransport> Worker<'_, T> {
         } else if approved.approval_key(contents) != source.entry.approval_key(contents) {
             return Err(safety::changed("Remote source changed since approval"));
         }
+        let Some(destination) = self.root_destination(&source.entry, proposed)? else {
+            result.outcome = Outcome::Skipped;
+            return Ok(());
+        };
+        result.destination = Some(destination.clone());
         self.transfer(&source, &destination, 0, result).await
+    }
+
+    fn root_destination(
+        &mut self,
+        source: &Entry,
+        proposed: io::Result<Option<OperationPath>>,
+    ) -> Result<Option<OperationPath>> {
+        match proposed {
+            Ok(Some(destination)) => Ok(Some(destination)),
+            Ok(None) => Err(invalid("Transfer destination missing").into()),
+            Err(error) => match &self.plan.sftp {
+                Some(plan) if plan.route == SftpRoute::Download => {
+                    if let Some(parent) = self.plan.destination.as_deref() {
+                        self.rename_download(source, parent, error)
+                    } else {
+                        Err(error.into())
+                    }
+                }
+                _ => Err(error.into()),
+            },
+        }
     }
 
     fn entry<'a>(

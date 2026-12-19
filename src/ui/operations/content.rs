@@ -59,7 +59,7 @@ pub(super) fn rows(app: &App) -> Vec<Row> {
                     "Jobs remain attached. Esc returns to the manager.",
                 )]
             },
-            |_| Vec::new(),
+            |pending| super::conflict::destination_name_rows(&pending.event),
         ),
     }
 }

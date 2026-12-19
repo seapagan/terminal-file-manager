@@ -234,6 +234,18 @@ fn history_activity_controls(state: &State, job: &Job, narrow: bool, buttons: &m
 }
 
 fn conflict(app: &App, narrow: bool) -> Vec<Button> {
+    if app
+        .operations
+        .conflicts
+        .front()
+        .is_some_and(|pending| matches!(pending.event, Event::DestinationName { .. }))
+    {
+        return vec![
+            ("Enter Rename destination", KeyCode::Enter),
+            ("F2 Skip", KeyCode::F(2)),
+            ("Esc Cancel job", KeyCode::Esc),
+        ];
+    }
     let mut buttons = vec![
         ("s Skip", KeyCode::Char('s')),
         ("r Replace", KeyCode::Char('r')),
@@ -290,6 +302,17 @@ pub(super) fn enabled(app: &App, key: KeyCode) -> bool {
 }
 
 fn conflict_enabled(app: &App, key: KeyCode) -> bool {
+    if key == KeyCode::Enter
+        && app.operations.dialog.is_none()
+        && !app.operations.show_history
+        && let Some(Event::DestinationName { text, .. }) = app
+            .operations
+            .conflicts
+            .front()
+            .map(|pending| &pending.event)
+    {
+        return crate::operations::file_name_error(text.as_str().as_ref()).is_none();
+    }
     if app.operations.dialog.is_none()
         && !app.operations.show_history
         && let Some(conflict) = app.operations.conflicts.front()
