@@ -344,6 +344,21 @@ job retains its approved authenticated connection while queued and running. [Ope
 The [M0 dependency handover](m0-dependency-feasibility.md) records earlier
 experiments.
 
+### Native SFTP download access policy
+
+TFM leaves access control to the filesystem that holds the file. Source mode
+and ownership describe access on the SSH server and remain part of source
+revalidation. On Linux, macOS and Windows, new native files and directories
+use the destination's normal creation permissions, including umask and
+inherited ACLs where supported.
+
+TFM creates an empty regular file in the destination parent to acquire that
+access policy, then moves it into owned staging before streaming. Publication
+keeps those permissions and supported file timestamps. A replacement file
+uses the same creation policy, and a directory merge keeps the existing
+directory's permissions. New directories on SSH destinations start private
+and receive their supported final modes after their children finish.
+
 ## Local operations and future application contracts
 
 ### Implemented M2 operation engine
