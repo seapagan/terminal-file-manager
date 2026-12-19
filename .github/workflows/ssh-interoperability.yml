@@ -184,7 +184,7 @@ jobs:
         shell: pwsh
         env:
           HOSTED_PASSWORD: ${{ needs.select.outputs.hosted-password }}
-          WRITABLE_FIXTURE: ${{ github.event_name == 'workflow_dispatch' && inputs.tier == 'full' && inputs.target == 'native' }}
+          WRITABLE_FIXTURE: ${{ github.event_name == 'workflow_dispatch' && inputs.tier == 'full' && (inputs.target == 'native' || inputs.target == 'native-password') }}
         run: |
           $fixtureArgs = @()
           if ($env:HOSTED_PASSWORD -ceq 'true') { $fixtureArgs += '-HostedPassword' }

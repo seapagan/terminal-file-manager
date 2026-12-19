@@ -6,6 +6,8 @@ mod guards;
 mod link;
 #[path = "mutation.rs"]
 mod mutation;
+#[cfg(test)]
+mod native_characterization;
 mod publication;
 #[cfg(test)]
 mod stamp_tests;

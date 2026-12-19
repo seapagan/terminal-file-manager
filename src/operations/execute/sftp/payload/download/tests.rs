@@ -204,6 +204,55 @@ async fn download_missing_metadata_is_reported_without_checksum_or_replacement()
     fixture.assert_directory(1);
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires the writable native SSH fixture on APFS"]
+async fn download_inherits_direct_child_macos_acl() {
+    use std::process::Command;
+
+    let mut fixture = Fixture::regular(b"data".to_vec());
+    let parent = fixture._root.path();
+    assert!(
+        Command::new("/bin/chmod")
+            .args(["+a", "group:everyone allow read,file_inherit,only_inherit"])
+            .arg(parent)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let ordinary = parent.join("ordinary");
+    let intermediate = parent.join("intermediate");
+    fs::create_dir(&intermediate).unwrap();
+    let nested = intermediate.join("nested");
+    fs::write(&ordinary, b"").unwrap();
+    fs::write(&nested, b"").unwrap();
+    fixture
+        .run(&mut Job::new(false, |_| Decision::Replace), None)
+        .await
+        .unwrap();
+
+    let acl = |path: &std::path::Path| {
+        let result = Command::new("/bin/ls")
+            .args(["-led"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_ne!(
+        acl(&ordinary),
+        acl(&nested),
+        "fixture ACL must distinguish generations"
+    );
+    assert_eq!(acl(&ordinary), acl(&fixture.path));
+}
+
 #[tokio::test]
 async fn download_partial_stream_and_size_mismatch_clean_up_without_replacing() {
     for transport_error in [true, false] {
