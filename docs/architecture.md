@@ -333,6 +333,12 @@ requires a conflict decision. Replace requires fresh evidence matching the
 approved destination. An inconclusive check stops publication. An uncertain
 mutation keeps recovery evidence and blocks fallback and source removal.
 
+When a later operand reaches the exact path already published by the same
+SFTP job, choose Keep both, Skip or Cancel. An earlier Replace or Newer
+decision with Apply to all gives no authority to overwrite that output.
+The job retains the actual destination and whether it published the entry,
+including a directory created before a child transfer failed.
+
 A server can overwrite a file created between LSTAT and rename. OpenSSH uses a
 similar stat-and-rename fallback when server-side hardlink is unavailable.
 SFTPGo issue #2068 documents overwrite on standard rename. This window applies
@@ -358,6 +364,11 @@ keeps those permissions and supported file timestamps. A replacement file
 uses the same creation policy, and a directory merge keeps the existing
 directory's permissions. New directories on SSH destinations start private
 and receive their supported final modes after their children finish.
+
+If a download name cannot be represented at the native destination, edit the
+suggested destination name, skip the entry or cancel the job. TFM checks the
+chosen component and handles destination conflicts before publication. Rename
+destination keeps the original source name.
 
 ## Local operations and future application contracts
 
