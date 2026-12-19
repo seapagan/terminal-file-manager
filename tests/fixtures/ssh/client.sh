@@ -30,7 +30,7 @@ prepare() {
     prepare_keys "$password" "$passphrase"
     chmod 755 "$seed"
     cp /opt/tfm-ssh/{layout,sftpgo}.sh "$seed"
-    printf '{"version":16,"users":[{"id":1,"status":1,"username":"tfm","password":"%s","home_dir":"/tmp/tfm-home","public_keys":["%s","%s"],"permissions":{"/":["list","download"],"/suite/staging":["list","download","upload","rename","overwrite"],"/suite/staging/transfers":["list","download","upload","rename","overwrite","delete","chmod","chtimes"]}}]}\n' \
+    printf '{"version":16,"users":[{"id":1,"status":1,"username":"tfm","password":"%s","home_dir":"/tmp/tfm-home","public_keys":["%s","%s"],"permissions":{"/":["list","download"],"/suite/staging":["list","download","upload","rename","overwrite"],"/suite/staging/transfers":["list","download","upload","create_dirs","rename","overwrite","delete","chmod","chtimes"]}}]}\n' \
         "$(cat "$seed/password")" "$(cat "$root/client.pub")" "$(cat "$root/encrypted.pub")" > "$seed/users.json"
     chmod 644 "$seed"/{password,host,jump-mfa,jump-entry,authorized_keys,users.json,layout.sh,sftpgo.sh}
     ssh-agent -a "$SSH_AUTH_SOCK" >/dev/null

@@ -22,7 +22,7 @@ pub use totals::{Totals, totals};
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 
 /// No-follow classification; links may be entered but never recursively scanned.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum EntryKind {
     Directory,
     File,

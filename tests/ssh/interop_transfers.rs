@@ -270,7 +270,15 @@ fn partial_source(outbox: &Path) -> std::path::PathBuf {
     fs::write(tree.join("conflict"), b"retain this source").unwrap();
     fs::write(tree.join("new-file"), b"move this source").unwrap();
     #[cfg(unix)]
-    nix::unistd::mkfifo(&tree.join("named-pipe"), nix::sys::stat::Mode::S_IRUSR).unwrap();
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        let private = tree.join("private");
+        fs::DirBuilder::new().mode(0o700).create(&private).unwrap();
+        let child = private.join("child");
+        fs::write(&child, b"private directory payload\0\xff").unwrap();
+        fs::set_permissions(child, fs::Permissions::from_mode(0o644)).unwrap();
+        nix::unistd::mkfifo(&tree.join("named-pipe"), nix::sys::stat::Mode::S_IRUSR).unwrap();
+    }
 
     tree
 }
@@ -284,6 +292,7 @@ async fn verify_partial_move(tree: &Path, observer: &Session) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileTypeExt as _;
+        assert!(!tree.join("private").exists());
         assert!(
             fs::symlink_metadata(tree.join("named-pipe"))
                 .unwrap()
@@ -395,6 +404,25 @@ fn replace_filter(name: &str, operation: &str) -> String {
 }
 
 async fn verify_partial_destination(observer: &Session) {
+    let merge = observer
+        .lstat_sftp(b"suite/staging/transfers/partial-tree")
+        .await
+        .unwrap();
+    assert_eq!(merge.permissions.map(|mode| mode & 0o777), Some(0o755));
+    #[cfg(unix)]
+    {
+        let private = observer
+            .lstat_sftp(b"suite/staging/transfers/partial-tree/private")
+            .await
+            .unwrap();
+        assert_eq!(private.permissions.map(|mode| mode & 0o777), Some(0o700));
+        assert_remote_bytes(
+            observer,
+            b"suite/staging/transfers/partial-tree/private/child",
+            b"private directory payload\0\xff",
+        )
+        .await;
+    }
     assert_remote_bytes(
         observer,
         b"suite/staging/transfers/partial-tree/conflict",

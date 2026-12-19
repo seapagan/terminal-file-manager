@@ -46,7 +46,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         result: &mut EntryResult,
     ) -> Result<()> {
         cancellable(self.cancel, |cancelled| {
-            self.session.mkdir(target.as_bytes(), cancelled)
+            self.session.mkdir(target.as_bytes(), None, cancelled)
         })
         .await
         .map_err(|error| {
@@ -90,7 +90,7 @@ impl<T: TransferTransport> Worker<'_, T> {
     ) -> Result<()> {
         self.check_parents(path).await?;
         let source = self.inspect_source(path).await?;
-        if !same_listing(approved, &source.entry, false) {
+        if approved.approval_key(true) != source.entry.approval_key(true) {
             return Err(safety::changed("Remote source changed since approval"));
         }
         match self.plan.operation {
@@ -176,7 +176,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         })
     }
 
-    async fn change_permissions(
+    pub(super) async fn change_permissions(
         &mut self,
         source: &Item,
         mode: u32,
@@ -190,8 +190,13 @@ impl<T: TransferTransport> Worker<'_, T> {
             .as_ref()
             .expect("remote permissions source");
         cancellable(self.cancel, |cancelled| {
-            self.session
-                .chmod(path, expected, source.link_target.as_ref(), mode, cancelled)
+            self.session_for(path).chmod(
+                path,
+                expected,
+                source.link_target.as_ref(),
+                mode,
+                cancelled,
+            )
         })
         .await
         .map_err(|error| {

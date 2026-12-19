@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const PRIVATE_MODE: u32 = 0o700;
+
 impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
     pub(super) fn directory(
         &mut self,
@@ -89,7 +91,11 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         self.check_cancel()?;
         guards[1].validate()?;
         safety::revalidate(target, false)?;
-        finish_permissions(source, target, created, guards[0])?;
+        if created {
+            guards[0].validate()?;
+            safety::revalidate(source, false)?;
+            set_directory_permissions(source, target)?;
+        }
         if self.plan.operation == Operation::Move {
             self.remove_directory(source, target, guards)?;
         }
@@ -118,33 +124,24 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
     }
 }
 
-fn create_directory(path: &Path) -> std::io::Result<()> {
+pub(super) fn create_directory(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(path)
+        fs::DirBuilder::new().mode(PRIVATE_MODE).create(path)
     }
     #[cfg(not(unix))]
     fs::create_dir(path)
 }
 
-fn finish_permissions(
-    source: &Entry,
-    target: &mut Entry,
-    created: bool,
-    source_parents: &Parents,
-) -> Result<()> {
-    if created {
-        source_parents.validate()?;
-        safety::revalidate(source, false)?;
-        let file = crate::operations::mutations::open_attributes(target)?;
-        safety::opened_object(target, &file)?;
-        crate::operations::mutations::set_attributes(&file, directory_permissions(source, &file)?)?;
-        let mut expected = target.clone();
-        update_permission_attributes(source, &mut expected)?;
-        safety::revalidate(&expected, false)?;
-        *target = expected;
-    }
+pub(super) fn set_directory_permissions(source: &Entry, target: &mut Entry) -> Result<()> {
+    let file = crate::operations::mutations::open_attributes(target)?;
+    safety::opened_object(target, &file)?;
+    crate::operations::mutations::set_attributes(&file, directory_permissions(source, &file)?)?;
+    let mut expected = target.clone();
+    update_permission_attributes(source, &mut expected)?;
+    safety::revalidate(&expected, false)?;
+    *target = expected;
     Ok(())
 }
 

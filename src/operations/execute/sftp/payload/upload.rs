@@ -466,7 +466,7 @@ async fn observe_committed(
         .stat(destination)
         .await
         .map_err(observation_failure)?;
-    if !same_remote(expected, &actual) {
+    if !same_named_entry(expected, &actual) {
         return Err(committed_changed());
     }
     if let Some(expected) = link_target

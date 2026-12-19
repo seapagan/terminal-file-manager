@@ -52,11 +52,14 @@ impl<T: TransferTransport> Worker<'_, T> {
                     .inspect(&item.path)
                     .await?
                     .ok_or_else(|| safety::changed("Remote entry disappeared"))?;
-                if !same_remote(
-                    item.attributes.as_ref().expect("remote entry"),
-                    current.attributes.as_ref().expect("remote entry"),
-                    contents,
-                ) {
+                let expected = item.attributes.as_ref().expect("remote entry");
+                let actual = current.attributes.as_ref().expect("remote entry");
+                let same = if contents {
+                    same_named_entry(expected, actual)
+                } else {
+                    same_named_permissions(expected, actual)
+                };
+                if !same {
                     return Err(safety::changed("Remote entry changed"));
                 }
                 if let Some(expected) = &item.link_target {

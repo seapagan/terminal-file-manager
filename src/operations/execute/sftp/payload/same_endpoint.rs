@@ -138,7 +138,7 @@ async fn approve_copy(
         .stat(path)
         .await
         .map_err(|error| worker.remote_error(error))?;
-    if !same_remote(
+    if !same_named_entry(
         source.attributes.as_ref().expect("remote source"),
         &observed,
     ) {

@@ -1,6 +1,9 @@
 use super::{conflict_decision, keep_both};
 use crate::{
-    fs::{Entry, EntryKind},
+    fs::{
+        Entry, EntryKind,
+        remote::{same_named_entry, same_named_permissions},
+    },
     operations::{
         Decision, EntryResult, Event, Operation, OperationPath, Options, Outcome, Plan, Record,
         Recovery, SftpPath, SftpRecovery, SftpRecoveryPhase, SftpRoute, Stage, backend,
@@ -248,9 +251,10 @@ impl<T: TransferTransport> Worker<'_, T> {
         result.destination = Some(destination.clone());
         self.check_parents(path).await?;
         let source = self.inspect_source(path).await?;
+        let contents = !self.plan.retrying || !approved.may_recurse();
         if path.as_local().is_some() {
-            safety::revalidate(approved, !self.plan.retrying || !approved.may_recurse())?;
-        } else if !same_listing(approved, &source.entry, self.plan.retrying) {
+            safety::revalidate(approved, contents)?;
+        } else if approved.approval_key(contents) != source.entry.approval_key(contents) {
             return Err(safety::changed("Remote source changed since approval"));
         }
         self.transfer(&source, &destination, 0, result).await
@@ -416,20 +420,6 @@ fn native_parents(source: &OperationPath, destination: &OperationPath) -> Result
         .or_else(|| destination.as_local())
         .map(Parents::capture)
         .transpose()
-}
-
-fn same_remote(previous: &FileAttributes, current: &FileAttributes, contents: bool) -> bool {
-    previous.permissions == current.permissions
-        && previous.uid == current.uid
-        && previous.gid == current.gid
-        && (!contents || (previous.size == current.size && previous.mtime == current.mtime))
-}
-
-fn same_listing(approved: &Entry, current: &Entry, retrying: bool) -> bool {
-    approved.kind == current.kind
-        && approved.mode == current.mode
-        && ((retrying && approved.may_recurse())
-            || (approved.size == current.size && approved.modified == current.modified))
 }
 
 fn entry_result(source: OperationPath, kind: EntryKind) -> EntryResult {

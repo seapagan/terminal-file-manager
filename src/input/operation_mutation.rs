@@ -76,7 +76,6 @@ fn scope_is_current(controller: &mut Controller, dialog: &mut OperationDialog) -
 pub(super) fn same_remote_scope(previous: &Plan, fresh: &Plan) -> bool {
     previous.sftp_mutation_root() == fresh.sftp_mutation_root()
         && operation_dialog::same_scope(previous, fresh)
-        && remote_metadata_matches(previous, fresh)
 }
 
 pub(super) fn review_trash_as_delete(
@@ -98,21 +97,6 @@ pub(super) fn review_trash_as_delete(
         .outbox
         .push(Intent::Preview(dialog.plan.clone()));
     Ok(())
-}
-
-fn remote_metadata_matches(previous: &Plan, fresh: &Plan) -> bool {
-    previous.operands.iter().all(|entry| {
-        fresh.operands.iter().any(|current| {
-            let (Some(old), Some(now)) = (&entry.remote, &current.remote) else {
-                return false;
-            };
-            let mut old = old.clone();
-            // The server may reorder rows. Exact paths, raw names, owner and group
-            // remain part of the scope. Listing/preview can itself change access time.
-            old.order = now.order;
-            old == *now
-        })
-    })
 }
 
 fn invalidate_preview(controller: &mut Controller, dialog: &mut OperationDialog) {

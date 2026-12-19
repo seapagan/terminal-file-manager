@@ -296,7 +296,7 @@ impl UploadStage for StageHandle {
 
     fn approves(&self, previous: Option<&FileAttributes>) -> bool {
         match (previous, self.previous.as_ref()) {
-            (Some(actual), Some(expected)) => assert!(same_remote(expected, actual)),
+            (Some(actual), Some(expected)) => assert!(same_named_entry(expected, actual)),
             (None, None) => {}
             _ => panic!("unexpected approved destination"),
         }

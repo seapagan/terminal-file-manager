@@ -4,6 +4,7 @@ use std::io::Write;
 mod fixture;
 use fixture::*;
 mod same_endpoint;
+mod transfer_boundaries;
 mod trash;
 
 #[tokio::test]
@@ -23,6 +24,11 @@ async fn recursive_download_removes_children_before_their_parents() {
             .iter()
             .all(|entry| entry.created_directory)
     );
+    #[cfg(unix)]
+    assert_eq!(
+        crate::fs::inspect(&local.path().join("tree")).mode.unwrap() & 0o777,
+        0o755
+    );
     assert_eq!(
         *remote.removals.borrow(),
         [
@@ -39,6 +45,12 @@ async fn recursive_upload_creates_remote_directories_and_removes_native_sources(
     let tree = local.path().join("tree");
     fs::create_dir_all(tree.join("nested")).unwrap();
     fs::write(tree.join("nested/file"), b"payload").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&tree, fs::Permissions::from_mode(0o750)).unwrap();
+        fs::set_permissions(tree.join("nested"), fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let remote = Remote::default();
     remote.directory(b"/");
     remote.directory(b"/target");
@@ -47,6 +59,18 @@ async fn recursive_upload_creates_remote_directories_and_removes_native_sources(
 
     assert_eq!(outcomes(&record), [Outcome::Completed; 3]);
     assert!(remote.contains(b"/target/tree/nested/file"));
+    #[cfg(unix)]
+    {
+        let entries = remote.entries.borrow();
+        assert_eq!(
+            entries[b"/target/tree".as_slice()].permissions,
+            Some(0o40750)
+        );
+        assert_eq!(
+            entries[b"/target/tree/nested".as_slice()].permissions,
+            Some(0o40700)
+        );
+    }
     assert!(!tree.exists());
 }
 
@@ -57,6 +81,11 @@ async fn retry_of_partial_download_skips_committed_leaf_when_merging_again() {
     remote.put(b"/source/tree/skipped", attributes(0o100644, 7));
     let tree = local.path().join("tree");
     fs::create_dir(&tree).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&tree, fs::Permissions::from_mode(0o710)).unwrap();
+    }
     fs::write(tree.join("skipped"), b"sentinel").unwrap();
     let mut plan = download(&remote, local.path(), &[b"tree"]);
     plan.operation = Operation::Copy;
@@ -79,6 +108,8 @@ async fn retry_of_partial_download_skips_committed_leaf_when_merging_again() {
 
     assert_eq!(outcomes(&second), [Outcome::Completed; 2]);
     assert_eq!(fs::read(tree.join("skipped")).unwrap(), b"payload");
+    #[cfg(unix)]
+    assert_eq!(crate::fs::inspect(&tree).mode.unwrap() & 0o777, 0o710);
     assert_eq!(
         *remote.publications.borrow(),
         [

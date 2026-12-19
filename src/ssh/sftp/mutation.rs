@@ -1,5 +1,6 @@
 //! Guarded namespace requests for transfer operations.
 use super::*;
+use crate::fs::remote::same_named_permissions;
 
 #[path = "mutation/permissions.rs"]
 mod permissions;
@@ -12,22 +13,6 @@ pub(crate) use trash::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
 impl Session {
     /// Create a new directory at an exact path under verified parents.
     pub(crate) async fn mkdir_sftp_operation(
-        &self,
-        path: &[u8],
-        cancelled: Option<oneshot::Receiver<()>>,
-    ) -> Result<(), SftpMutation> {
-        self.mkdir_with_mode(path, None, cancelled).await
-    }
-
-    pub(crate) async fn mkdir_private_sftp_operation(
-        &self,
-        path: &[u8],
-        cancelled: Option<oneshot::Receiver<()>>,
-    ) -> Result<(), SftpMutation> {
-        self.mkdir_with_mode(path, Some(0o700), cancelled).await
-    }
-
-    async fn mkdir_with_mode(
         &self,
         path: &[u8],
         permissions: Option<u32>,
@@ -124,9 +109,7 @@ fn matches_removal(expected: &FileAttributes, actual: &FileAttributes, directory
         // Removing children can change both size and mtime.
         expected.file_type() == FileType::Dir
             && actual.file_type() == FileType::Dir
-            && expected.permissions == actual.permissions
-            && expected.uid == actual.uid
-            && expected.gid == actual.gid
+            && same_named_permissions(expected, actual)
     } else {
         matches!(expected.file_type(), FileType::File | FileType::Symlink)
             && same_stage(expected, actual)
@@ -219,7 +202,7 @@ mod tests {
         })
         .await;
         session
-            .mkdir_private_sftp_operation(SOURCE, None)
+            .mkdir_sftp_operation(SOURCE, Some(0o700), None)
             .await
             .unwrap();
         assert_requests(Some("private MKDIR"), &requests.lock().unwrap());

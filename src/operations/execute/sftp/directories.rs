@@ -1,4 +1,9 @@
 use super::*;
+#[cfg(unix)]
+use crate::operations::execute::directory::set_directory_permissions;
+use crate::operations::execute::directory::{
+    PRIVATE_MODE, create_directory as create_native_directory,
+};
 
 impl<T: TransferTransport> Worker<'_, T> {
     pub(super) async fn directory(
@@ -10,8 +15,8 @@ impl<T: TransferTransport> Worker<'_, T> {
         result: &mut EntryResult,
     ) -> Result<()> {
         let local = native_parents(&source.path, destination)?;
-        let target = self
-            .create_or_merge_directory(destination, previous, result)
+        let mut target = self
+            .create_or_merge_directory(source, destination, previous, result)
             .await?;
         let complete = match &source.path {
             OperationPath::Local(path) => self.local_children(source, &target, path, depth).await?,
@@ -22,8 +27,9 @@ impl<T: TransferTransport> Worker<'_, T> {
                 "Child transfer incomplete; source directory retained",
             ));
         }
-        if result.created_directory && result.detail.is_empty() {
-            result.detail = "Directory metadata was not copied".into();
+        if result.created_directory {
+            self.finish_directory_permissions(source, &mut target, local.as_ref(), result)
+                .await?;
         }
         self.remove_after_commit(source, &target, &local, result)
             .await
@@ -31,6 +37,7 @@ impl<T: TransferTransport> Worker<'_, T> {
 
     async fn create_or_merge_directory(
         &mut self,
+        source: &Item,
         destination: &OperationPath,
         previous: Option<&Item>,
         result: &mut EntryResult,
@@ -41,7 +48,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                 "File/directory replacement unsupported; choose Keep both or Skip",
             )
             .into()),
-            None => self.create_directory(destination, result).await,
+            None => self.create_directory(source, destination, result).await,
         }
     }
 
@@ -142,15 +149,26 @@ impl<T: TransferTransport> Worker<'_, T> {
 
     async fn create_directory(
         &mut self,
+        source: &Item,
         path: &OperationPath,
         result: &mut EntryResult,
     ) -> Result<Item> {
         self.check_cancel()?;
         match path {
-            OperationPath::Local(path) => create_native_directory(path)?,
+            OperationPath::Local(path) => {
+                if cfg!(windows) && source.entry.mode.is_none_or(|mode| mode & 0o055 != 0o055) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Cannot preserve restricted SFTP directory access on this native platform",
+                    )
+                    .into());
+                }
+                create_native_directory(path)?;
+            }
             OperationPath::Sftp(path) => {
                 cancellable(self.cancel, |cancelled| {
-                    self.session_for(path).mkdir(path.as_bytes(), cancelled)
+                    self.session_for(path)
+                        .mkdir(path.as_bytes(), Some(PRIVATE_MODE), cancelled)
                 })
                 .await
                 .map_err(|error| {
@@ -159,12 +177,104 @@ impl<T: TransferTransport> Worker<'_, T> {
             }
         }
         result.created_directory = true;
-        let target = self
+        self.private_directory(path, result).await
+    }
+
+    async fn private_directory(
+        &mut self,
+        path: &OperationPath,
+        result: &mut EntryResult,
+    ) -> Result<Item> {
+        let mut target = self
             .inspect(path)
             .await?
             .filter(|entry| entry.entry.may_recurse())
             .ok_or_else(|| safety::changed("Created directory changed before traversal"))?;
+        if matches!(path, OperationPath::Sftp(_))
+            && target.entry.mode.is_some_and(|mode| mode & 0o077 != 0)
+        {
+            // Some servers ignore MKDIR attributes. Keep the empty directory
+            // out of use until the guarded permission change is verified.
+            self.set_remote_directory_mode(&mut target, PRIVATE_MODE, result)
+                .await?;
+        }
         Ok(target)
+    }
+
+    async fn finish_directory_permissions(
+        &mut self,
+        source: &Item,
+        target: &mut Item,
+        native: Option<&Parents>,
+        result: &mut EntryResult,
+    ) -> Result<()> {
+        self.validate(source, false).await?;
+        self.check_cancel()?;
+        match &target.path {
+            OperationPath::Local(_) => {
+                native.expect("native destination").validate()?;
+                safety::revalidate(&target.entry, false)?;
+                #[cfg(unix)]
+                set_directory_permissions(&source.entry, &mut target.entry)?;
+                #[cfg(windows)]
+                {
+                    result.detail =
+                        "Unix directory permissions cannot be preserved on this native platform."
+                            .into();
+                }
+            }
+            OperationPath::Sftp(_) => {
+                self.finish_remote_directory_mode(source, target, result)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn finish_remote_directory_mode(
+        &mut self,
+        source: &Item,
+        target: &mut Item,
+        result: &mut EntryResult,
+    ) -> Result<()> {
+        let Some(mode) = source.entry.mode.map(|mode| mode & 0o7777) else {
+            result.detail = "Source directory has no transferable POSIX permissions.".into();
+            return Ok(());
+        };
+        if target.entry.mode.map(|mode| mode & 0o7777) == Some(mode) {
+            return Ok(());
+        }
+        let mut current = self
+            .inspect(&target.path)
+            .await?
+            .ok_or_else(|| safety::changed("Transfer directory disappeared before chmod"))?;
+        if !same_named_permissions(
+            target.attributes.as_ref().expect("remote directory"),
+            current.attributes.as_ref().expect("remote directory"),
+        ) {
+            return Err(safety::changed("Transfer directory changed before chmod"));
+        }
+        self.set_remote_directory_mode(&mut current, mode, result)
+            .await?;
+        *target = current;
+        Ok(())
+    }
+
+    async fn set_remote_directory_mode(
+        &mut self,
+        target: &mut Item,
+        mode: u32,
+        result: &mut EntryResult,
+    ) -> Result<()> {
+        self.change_permissions(target, mode, result).await?;
+        let permissions = target.entry.mode.map(|old| old & !0o7777 | mode);
+        target
+            .attributes
+            .as_mut()
+            .expect("remote directory")
+            .permissions = permissions;
+        target.entry.mode = permissions;
+        Ok(())
     }
 
     pub(super) async fn remove_after_commit(
@@ -208,6 +318,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         self.check_parents(&target.path).await?;
         self.validate(target, !directory).await?;
         self.validate(source, !directory).await?;
+        self.check_cancel()?;
         match &source.path {
             OperationPath::Local(_) => remove_native(source, directory, result),
             OperationPath::Sftp(path) => cancellable(self.cancel, |cancelled| {
@@ -251,14 +362,4 @@ fn remove_native(source: &Item, directory: bool, result: &mut EntryResult) -> Re
         })));
     }
     error
-}
-
-fn create_native_directory(path: &std::path::Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(path)
-    }
-    #[cfg(not(unix))]
-    fs::create_dir(path)
 }

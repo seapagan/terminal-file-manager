@@ -224,7 +224,7 @@ async fn check_remote_source(
 ) -> safety::Result<()> {
     worker.check_source_parents(source).await?;
     match transport.stat(source).await {
-        Ok(actual) if same_remote(expected, &actual) => Ok(()),
+        Ok(actual) if same_named_entry(expected, &actual) => Ok(()),
         Ok(_) => Err(safety::changed("SFTP source changed since approval")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             Err(safety::changed("Approved SFTP source is no longer present"))

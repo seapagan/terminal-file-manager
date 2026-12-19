@@ -29,6 +29,26 @@ impl RemoteEntry {
 }
 
 impl Entry {
+    // Bind exact names and recorded evidence. A field appearing or disappearing
+    // requires fresh approval, just like a changed value. Ignore order and atime.
+    pub(crate) fn approval_key(&self, contents: bool) -> impl Eq + std::hash::Hash + use<'_> {
+        (
+            &self.path,
+            &self.identity,
+            self.kind,
+            self.remote.as_ref().map(|remote| {
+                (
+                    remote.path.as_bytes(),
+                    remote.name.as_bytes(),
+                    self.mode,
+                    remote.uid,
+                    remote.gid,
+                    contents.then_some((self.size, self.modified)),
+                )
+            }),
+        )
+    }
+
     pub(crate) fn from_sftp(entry: DirEntry, order: usize) -> Self {
         Self::from_sftp_metadata(entry.path(), entry.file_name(), entry.metadata(), order)
     }
@@ -75,6 +95,16 @@ impl Entry {
             error: None,
         }
     }
+}
+
+pub(crate) fn same_named_permissions(expected: &FileAttributes, actual: &FileAttributes) -> bool {
+    (expected.permissions, expected.uid, expected.gid)
+        == (actual.permissions, actual.uid, actual.gid)
+}
+
+pub(crate) fn same_named_entry(expected: &FileAttributes, actual: &FileAttributes) -> bool {
+    same_named_permissions(expected, actual)
+        && (expected.size, expected.mtime) == (actual.size, actual.mtime)
 }
 
 fn kind(permissions: Option<u32>) -> EntryKind {

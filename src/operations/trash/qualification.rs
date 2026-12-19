@@ -1,5 +1,6 @@
 //! Read-only placement evidence and setup policy for Freedesktop SFTP Trash.
 use crate::{
+    fs::remote::same_named_entry,
     operations::SftpPath,
     ssh::{
         Session,
@@ -139,7 +140,7 @@ impl Store {
 
     async fn verify_source(&self, raw: &RawSftpSession, mounts: &Mounts) -> io::Result<()> {
         let attrs = observe_source(raw, &self.source, mounts).await?;
-        if !same_entry(&self.source_attrs, &attrs)
+        if !same_named_entry(&self.source_attrs, &attrs)
             || read_target(raw, &self.source, &attrs).await? != self.link_target
             || mounts.at(source_parent(&self.source)?.as_bytes())? != &self.passport.source_mount
         {
@@ -261,14 +262,6 @@ async fn observe_source(
         ));
     }
     Ok(attrs)
-}
-
-fn same_entry(a: &FileAttributes, b: &FileAttributes) -> bool {
-    a.permissions == b.permissions
-        && a.uid == b.uid
-        && a.gid == b.gid
-        && a.size == b.size
-        && a.mtime == b.mtime
 }
 
 async fn read_target(

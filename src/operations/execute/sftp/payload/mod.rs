@@ -1,6 +1,7 @@
 //! Verified leaf payloads on the dedicated operation queue thread.
 
 use super::{Worker, cancellable};
+use crate::fs::remote::same_named_entry;
 use crate::{
     fs::{self, Entry, EntryKind},
     operations::{
@@ -38,15 +39,6 @@ use transport::{JobContext, Transport, UploadStage};
 pub(super) mod tests;
 pub(super) use download::download;
 pub(super) use upload::upload;
-
-fn same_remote(expected: &FileAttributes, actual: &FileAttributes) -> bool {
-    expected.file_type() == actual.file_type()
-        && expected.size == actual.size
-        && expected.mtime == actual.mtime
-        && expected.permissions == actual.permissions
-        && expected.uid == actual.uid
-        && expected.gid == actual.gid
-}
 
 fn progress(worker: &mut impl JobContext, result: &EntryResult, stage: Stage) {
     worker.notify()(Event::SftpProgress {

@@ -147,7 +147,7 @@ impl Worker<'_> {
             self.check_cancel()?;
             let response = cancellable(self.cancel, |cancelled| {
                 self.session
-                    .mkdir_private_sftp_operation(directory.as_bytes(), cancelled)
+                    .mkdir_sftp_operation(directory.as_bytes(), Some(0o700), cancelled)
             })
             .await;
             if let Err(error) = response {

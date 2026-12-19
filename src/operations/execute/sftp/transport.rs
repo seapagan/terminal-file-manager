@@ -17,6 +17,7 @@ pub(super) trait TransferTransport: Sized {
     async fn mkdir(
         &self,
         path: &[u8],
+        mode: Option<u32>,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation>;
     async fn remove(
@@ -106,9 +107,10 @@ impl TransferTransport for Session {
     async fn mkdir(
         &self,
         path: &[u8],
+        mode: Option<u32>,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation> {
-        self.mkdir_sftp_operation(path, cancelled).await
+        self.mkdir_sftp_operation(path, mode, cancelled).await
     }
 
     async fn remove(

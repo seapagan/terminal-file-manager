@@ -23,6 +23,7 @@ pub(super) struct Remote {
     pub(super) copy_routes: RefCell<Vec<bool>>,
     pub(super) copy_unsupported: Cell<bool>,
     pub(super) stat_faults: RefCell<BTreeMap<Vec<u8>, io::ErrorKind>>,
+    pub(super) stat_barrier: RefCell<Option<(&'static [u8], Arc<tokio::sync::Barrier>)>>,
     pub(super) trash_failure: RefCell<Option<crate::ssh::SftpTrashFailure>>,
 }
 
@@ -54,6 +55,13 @@ impl TransferTransport for Remote {
     }
 
     async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes> {
+        let barrier = self.stat_barrier.borrow().clone();
+        if let Some((expected, barrier)) = barrier
+            && path == expected
+        {
+            barrier.wait().await;
+            barrier.wait().await;
+        }
         if let Some(kind) = self.stat_faults.borrow().get(path) {
             return Err((*kind).into());
         }
@@ -98,13 +106,14 @@ impl TransferTransport for Remote {
     async fn mkdir(
         &self,
         path: &[u8],
+        mode: Option<u32>,
         _: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation> {
         assert!(!self.contains(path));
         if self.replace_created_dir.replace(false) {
             self.put(path, attributes(0o100640, 31));
         } else {
-            self.directory(path);
+            self.put(path, attributes(0o40000 | mode.unwrap_or(0o755), 0));
         }
         if self.lose_mkdir_reply.replace(false) {
             return Err(SftpMutation::OutcomeUnknown {
@@ -163,7 +172,7 @@ impl TransferTransport for Remote {
             .stat(path.as_bytes())
             .await
             .map_err(SftpMutation::Failed)?;
-        assert!(super::same_remote(expected, &attributes, true));
+        assert!(same_named_entry(expected, &attributes));
         attributes.permissions = attributes
             .permissions
             .map(|permissions| permissions & !0o7777 | mode);
@@ -192,7 +201,7 @@ impl TransferTransport for Remote {
             .borrow_mut()
             .remove(source.path.as_bytes())
             .unwrap();
-        assert!(same_remote(&attributes, &source.attributes, true));
+        assert!(same_named_entry(&attributes, &source.attributes));
         remote.put(approved.payload.as_bytes(), attributes);
         let target = remote.links.borrow_mut().remove(source.path.as_bytes());
         assert_eq!(target, source.link_target);
@@ -230,10 +239,9 @@ impl TransferTransport for Remote {
         self.renames
             .borrow_mut()
             .push((source.into(), destination.into()));
-        assert!(same_remote(
+        assert!(same_named_entry(
             expected,
-            &self.stat(source).await.unwrap(),
-            true
+            &self.stat(source).await.unwrap()
         ));
         assert_eq!(self.links.borrow().get(source), link);
         assert_eq!(self.contains(destination), previous.is_some());

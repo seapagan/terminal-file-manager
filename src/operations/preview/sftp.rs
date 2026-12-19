@@ -1,6 +1,6 @@
 use super::{Plan, Preview, Result, SftpPath, SftpPreviewEntry, SftpPreviewSource, safety};
 use crate::{
-    fs::Entry,
+    fs::{Entry, remote::same_named_entry},
     operations::{Operation, OperationPath, plan::invalid},
 };
 use russh_sftp::protocol::{FileAttributes, FileType};
@@ -90,7 +90,7 @@ impl Preview {
         if approved.len() != fresh.len()
             || !approved.iter().zip(&fresh).all(|(a, b)| {
                 a.path == b.path
-                    && same_attributes(&a.attributes, &b.attributes)
+                    && same_named_entry(&a.attributes, &b.attributes)
                     && a.link_target == b.link_target
             })
         {
@@ -144,20 +144,14 @@ fn verify_approved(
     attributes: &FileAttributes,
     retrying: bool,
 ) -> Result<()> {
-    let remote = approved.remote.as_ref().expect("SFTP preview operand");
     let observed = Entry::from_sftp_metadata(
         path.as_bytes().into(),
         path.filename().into(),
         attributes.clone(),
-        remote.order,
+        0,
     );
-    let retry_directory = retrying && approved.may_recurse();
-    if approved.remote != observed.remote
-        || approved.kind != observed.kind
-        || approved.mode != observed.mode
-        || (!retry_directory
-            && (approved.size, approved.modified) != (observed.size, observed.modified))
-    {
+    let contents = !retrying || !approved.may_recurse();
+    if approved.approval_key(contents) != observed.approval_key(contents) {
         return Err(safety::changed(
             "Approved SFTP source changed before preview",
         ));
@@ -236,7 +230,7 @@ impl<T: SftpPreviewSource> Scan<'_, T> {
             }
         };
         if attributes.file_type() != FileType::File
-            && !same_attributes(&attributes, &self.stat(path).await?)
+            && !same_named_entry(&attributes, &self.stat(path).await?)
         {
             return Err(safety::changed("SFTP entry changed during preview"));
         }
@@ -299,11 +293,6 @@ fn child_paths(parent: &SftpPath, children: impl Iterator<Item = Entry>) -> Resu
         return Err(invalid("SFTP preview listing contains a duplicate child").into());
     }
     Ok(paths)
-}
-
-// Reading an entry can change atime. Compare the other SFTP v3 evidence.
-fn same_attributes(a: &FileAttributes, b: &FileAttributes) -> bool {
-    (a.permissions, a.size, a.mtime, a.uid, a.gid) == (b.permissions, b.size, b.mtime, b.uid, b.gid)
 }
 
 #[derive(Default)]

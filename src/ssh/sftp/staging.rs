@@ -17,6 +17,7 @@ mod writer;
 use super::{
     CONNECT_TIMEOUT, DISCONNECT_TIMEOUT, Session, Work, interrupted, sftp_error, timed_out, timeout,
 };
+use crate::fs::remote::same_named_entry as same_stage;
 use receipt::{Pending, WriterProgress};
 use russh_sftp::{
     client::{Config, RawSftpSession, error::Error, rawsession::Limits},
@@ -464,10 +465,6 @@ async fn stage_attributes(
         .map_err(|_| SftpMutation::Failed(timed_out("SFTP stage validation timed out")))?
         .map(|response| response.attrs)
         .map_err(|error| SftpMutation::Failed(sftp_error("SFTP stage validation", error)))
-}
-
-fn same_stage(expected: &FileAttributes, actual: &FileAttributes) -> bool {
-    same_stage_stamp(expected, actual) && expected.permissions == actual.permissions
 }
 
 fn same_stage_stamp(expected: &FileAttributes, actual: &FileAttributes) -> bool {

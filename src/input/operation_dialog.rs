@@ -2,6 +2,7 @@ use super::Controller;
 use crate::operations::{Dialog, Intent, Operation, OperationDialog, Plan};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::{
+    collections::HashMap,
     io,
     path::{Component, PathBuf},
 };
@@ -261,18 +262,65 @@ fn prepare(controller: &mut Controller, dialog: &mut OperationDialog) -> io::Res
 }
 
 pub(super) fn same_scope(a: &Plan, b: &Plan) -> bool {
-    a.operands.len() == b.operands.len()
-        && a.operands.iter().all(|entry| {
-            b.operands.iter().any(|other| {
-                entry.path == other.path
-                    && entry.remote_path() == other.remote_path()
-                    && (entry.remote.is_none()
-                        || (entry.size, entry.modified, entry.mode)
-                            == (other.size, other.modified, other.mode))
-                    && entry.identity == other.identity
-                    && entry.kind == other.kind
+    if a.operands.len() != b.operands.len() {
+        return false;
+    }
+    let mut counts = HashMap::with_capacity(a.operands.len());
+    for entry in &a.operands {
+        *counts.entry(entry.approval_key(true)).or_insert(0) += 1;
+    }
+    b.operands.iter().all(|entry| {
+        counts
+            .get_mut(&entry.approval_key(true))
+            .filter(|count| **count != 0)
+            .is_some_and(|count| {
+                *count -= 1;
+                true
             })
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn large_remote_selection_preserves_exact_scope_and_multiplicity() {
+    use crate::fs::Entry;
+    use russh_sftp::protocol::FileAttributes;
+
+    let mut approved = Plan::mkdir(PathBuf::new());
+    approved.operands = (0..10_000)
+        .map(|index| {
+            let name = [format!("row-{index}-").as_bytes(), b"\xff"].concat();
+            let path = [b"/fixture/", name.as_slice()].concat();
+            Entry::from_sftp_metadata(
+                path.into(),
+                name.into(),
+                FileAttributes {
+                    uid: Some(1000),
+                    gid: Some(1000),
+                    permissions: Some(0o100644),
+                    ..Default::default()
+                },
+                index,
+            )
         })
+        .collect();
+    let mut fresh = approved.clone();
+    fresh.operands.reverse();
+    for (order, entry) in fresh.operands.iter_mut().enumerate() {
+        entry.remote.as_mut().unwrap().order = order;
+        entry.accessed = Some(std::time::SystemTime::UNIX_EPOCH);
+    }
+    assert!(same_scope(&approved, &fresh));
+    fresh.operands[0] = fresh.operands[1].clone();
+    assert!(!same_scope(&fresh, &approved));
+
+    let changed = &mut fresh.operands[0];
+    let remote = changed.remote.as_mut().unwrap();
+    let mut raw = remote.name.as_bytes().to_vec();
+    *raw.last_mut().unwrap() = 0xfe;
+    remote.name = raw.into();
+    fresh.operands[1] = approved.operands[9999].clone();
+    assert!(!same_scope(&approved, &fresh));
 }
 
 pub(super) fn apply_fields(dialog: &mut OperationDialog) -> io::Result<()> {

@@ -92,7 +92,7 @@ async fn session_adapter_publishes_an_exclusively_staged_empty_file() {
 }
 
 async fn mutate_entries(session: &Session, link: &FileAttributes) {
-    TransferTransport::mkdir(session, EMPTY, None)
+    TransferTransport::mkdir(session, EMPTY, None, None)
         .await
         .unwrap();
     let directory = TransferTransport::stat(session, EMPTY).await.unwrap();
