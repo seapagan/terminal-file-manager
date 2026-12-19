@@ -1,9 +1,5 @@
 use super::*;
-#[cfg(unix)]
-use crate::operations::execute::directory::set_directory_permissions;
-use crate::operations::execute::directory::{
-    PRIVATE_MODE, create_directory as create_native_directory,
-};
+use crate::operations::execute::directory::PRIVATE_MODE;
 
 impl<T: TransferTransport> Worker<'_, T> {
     pub(super) async fn directory(
@@ -16,7 +12,7 @@ impl<T: TransferTransport> Worker<'_, T> {
     ) -> Result<()> {
         let local = native_parents(&source.path, destination)?;
         let mut target = self
-            .create_or_merge_directory(source, destination, previous, result)
+            .create_or_merge_directory(destination, previous, result)
             .await?;
         let complete = match &source.path {
             OperationPath::Local(path) => self.local_children(source, &target, path, depth).await?,
@@ -28,7 +24,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             ));
         }
         if result.created_directory {
-            self.finish_directory_permissions(source, &mut target, local.as_ref(), result)
+            self.finish_directory(source, &mut target, local.as_ref(), result)
                 .await?;
         }
         self.remove_after_commit(source, &target, &local, result)
@@ -37,7 +33,6 @@ impl<T: TransferTransport> Worker<'_, T> {
 
     async fn create_or_merge_directory(
         &mut self,
-        source: &Item,
         destination: &OperationPath,
         previous: Option<&Item>,
         result: &mut EntryResult,
@@ -48,7 +43,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                 "File/directory replacement unsupported; choose Keep both or Skip",
             )
             .into()),
-            None => self.create_directory(source, destination, result).await,
+            None => self.create_directory(destination, result).await,
         }
     }
 
@@ -149,22 +144,12 @@ impl<T: TransferTransport> Worker<'_, T> {
 
     async fn create_directory(
         &mut self,
-        source: &Item,
         path: &OperationPath,
         result: &mut EntryResult,
     ) -> Result<Item> {
         self.check_cancel()?;
         match path {
-            OperationPath::Local(path) => {
-                if cfg!(windows) && source.entry.mode.is_none_or(|mode| mode & 0o055 != 0o055) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Cannot preserve restricted SFTP directory access on this native platform",
-                    )
-                    .into());
-                }
-                create_native_directory(path)?;
-            }
+            OperationPath::Local(path) => fs::create_dir(path)?,
             OperationPath::Sftp(path) => {
                 cancellable(self.cancel, |cancelled| {
                     self.session_for(path)
@@ -177,10 +162,10 @@ impl<T: TransferTransport> Worker<'_, T> {
             }
         }
         result.created_directory = true;
-        self.private_directory(path, result).await
+        self.inspect_created_directory(path, result).await
     }
 
-    async fn private_directory(
+    async fn inspect_created_directory(
         &mut self,
         path: &OperationPath,
         result: &mut EntryResult,
@@ -201,7 +186,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         Ok(target)
     }
 
-    async fn finish_directory_permissions(
+    async fn finish_directory(
         &mut self,
         source: &Item,
         target: &mut Item,
@@ -213,22 +198,13 @@ impl<T: TransferTransport> Worker<'_, T> {
         match &target.path {
             OperationPath::Local(_) => {
                 native.expect("native destination").validate()?;
-                safety::revalidate(&target.entry, false)?;
-                #[cfg(unix)]
-                set_directory_permissions(&source.entry, &mut target.entry)?;
-                #[cfg(windows)]
-                {
-                    result.detail =
-                        "Unix directory permissions cannot be preserved on this native platform."
-                            .into();
-                }
+                safety::revalidate(&target.entry, false)
             }
             OperationPath::Sftp(_) => {
                 self.finish_remote_directory_mode(source, target, result)
-                    .await?;
+                    .await
             }
         }
-        Ok(())
     }
 
     async fn finish_remote_directory_mode(

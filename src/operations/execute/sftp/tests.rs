@@ -11,6 +11,16 @@ mod trash;
 async fn recursive_download_removes_children_before_their_parents() {
     let local = tempfile::tempdir().unwrap();
     let remote = remote_tree();
+    #[cfg(unix)]
+    let default_mode = {
+        let reference = local.path().join("ordinary-directory");
+        fs::create_dir(&reference).unwrap();
+        let mode = crate::fs::inspect(&reference).mode.unwrap() & 0o777;
+        fs::remove_dir(reference).unwrap();
+        mode
+    };
+    remote.put(b"/source/tree", attributes(0o40700, 0));
+    remote.put(b"/source/tree/nested", attributes(0o40550, 0));
     let plan = download(&remote, local.path(), &[b"tree"]);
     let record = run(&plan, &remote, &AtomicBool::new(false), no_conflict).await;
 
@@ -25,9 +35,19 @@ async fn recursive_download_removes_children_before_their_parents() {
             .all(|entry| entry.created_directory)
     );
     #[cfg(unix)]
-    assert_eq!(
-        crate::fs::inspect(&local.path().join("tree")).mode.unwrap() & 0o777,
-        0o755
+    for directory in ["tree", "tree/nested"] {
+        assert_eq!(
+            crate::fs::inspect(&local.path().join(directory))
+                .mode
+                .unwrap()
+                & 0o777,
+            default_mode
+        );
+    }
+    assert!(
+        record.entries[1..]
+            .iter()
+            .all(|entry| entry.detail.is_empty())
     );
     assert_eq!(
         *remote.removals.borrow(),

@@ -46,7 +46,8 @@ pub(in crate::operations::execute::sftp) async fn download_leaf(
     }
     let size = regular_size(expected)?;
     safety::destination_matches(destination, previous)?;
-    let mut stage = OwnedStage::create(destination, None)?;
+    // Remote permissions describe source access. The destination sets published access.
+    let mut stage = OwnedStage::create_download(destination)?;
     let transfer = download_stage(
         worker, transport, source, expected, &mut stage, size, result,
     )
@@ -277,7 +278,7 @@ fn verify_download(
         verify_checksum(file, digest, cancel)?;
         result.checksum_verified = true;
     }
-    apply_native_metadata(file, expected, result)?;
+    preserve_timestamps(file, expected, result)?;
     Ok(())
 }
 
@@ -301,12 +302,11 @@ fn verify_checksum(file: &mut File, expected: Sha256, cancel: &AtomicBool) -> sa
     Ok(())
 }
 
-fn apply_native_metadata(
+fn preserve_timestamps(
     file: &File,
     expected: &FileAttributes,
     result: &mut EntryResult,
 ) -> safety::Result<()> {
-    apply_native_permissions(file, expected.permissions, result)?;
     let accessed = expected.atime.map(native_time);
     let modified = expected.mtime.map(native_time);
     if accessed.is_none() || modified.is_none() {
@@ -339,41 +339,6 @@ fn file_times(accessed: Option<SystemTime>, modified: Option<SystemTime>) -> Fil
         times = times.set_modified(time);
     }
     times
-}
-
-#[cfg(unix)]
-fn apply_native_permissions(
-    file: &File,
-    mode: Option<u32>,
-    result: &mut EntryResult,
-) -> safety::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let Some(mode) = mode.map(|mode| mode & 0o777) else {
-        note(result, "The SFTP server omitted Unix permission bits.");
-        return Ok(());
-    };
-    if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(mode)) {
-        return metadata_error(error, result);
-    }
-    if file.metadata()?.permissions().mode() & 0o777 != mode {
-        return Err(safety::changed(
-            "Native stage permissions differ from the request",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn apply_native_permissions(
-    _: &File,
-    _: Option<u32>,
-    result: &mut EntryResult,
-) -> safety::Result<()> {
-    note(
-        result,
-        "Unix permission bits cannot be preserved on this native platform.",
-    );
-    Ok(())
 }
 
 fn metadata_error(error: io::Error, result: &mut EntryResult) -> safety::Result<()> {

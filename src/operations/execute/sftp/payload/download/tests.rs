@@ -53,12 +53,32 @@ impl Fixture {
             entries
         );
     }
+
+    #[cfg(unix)]
+    fn use_distinct_source_mode(&mut self) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let reference = self.path.with_file_name("ordinary-file");
+        let mode = File::create(&reference)
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        std::fs::remove_file(reference).unwrap();
+        self.expected.permissions = Some(if mode == 0o600 { 0o100640 } else { 0o100600 });
+        self.wire.stats = [Ok(self.expected.clone()), Ok(self.expected.clone())].into();
+        mode
+    }
 }
 
 #[tokio::test]
 async fn download_streams_verifies_metadata_and_publishes_regular_replacement() {
     let bytes = payload();
     let mut fixture = Fixture::regular(bytes.clone());
+    #[cfg(unix)]
+    let default_mode = fixture.use_distinct_source_mode();
     std::fs::write(&fixture.path, b"old").unwrap();
     let previous = fs::inspect(&fixture.path);
     let path = fixture.path.clone();
@@ -69,10 +89,7 @@ async fn download_streams_verifies_metadata_and_publishes_regular_replacement() 
     let mut progress = Vec::new();
     let mut job = Job::new(true, |event| {
         match event {
-            Event::OwnedStage { payload, .. } => {
-                assert_eq!(payload.kind, EntryKind::File);
-                assert_eq!(std::fs::read(&path).unwrap(), b"old");
-            }
+            Event::OwnedStage { root, payload } => assert_replacement_stage(&root, &payload, &path),
             event => record_progress(event, &route, &mut progress),
         }
         Decision::Replace
@@ -81,7 +98,10 @@ async fn download_streams_verifies_metadata_and_publishes_regular_replacement() 
     assert_eq!(job.parent_checks, 2);
     let size = bytes.len() as u64;
     assert_native_metadata(&committed, size);
+    #[cfg(unix)]
+    assert_eq!(committed.mode.unwrap() & 0o777, default_mode);
     assert_eq!(std::fs::read(&fixture.path).unwrap(), bytes);
+    assert!(fixture.result.detail.is_empty());
     assert!(fixture.result.checksum_verified);
     assert_eq!(fixture.result.bytes, size);
     assert!(fixture.result.recovery.is_none());
@@ -98,12 +118,69 @@ async fn download_streams_verifies_metadata_and_publishes_regular_replacement() 
     );
 }
 
+fn assert_replacement_stage(root: &Entry, payload: &Entry, destination: &Path) {
+    assert_eq!(payload.kind, EntryKind::File);
+    assert_eq!(
+        payload.local_path().parent(),
+        Some(root.local_path().as_path())
+    );
+    assert_eq!(root.local_path().parent(), destination.parent());
+    #[cfg(unix)]
+    assert_eq!(root.mode.unwrap() & 0o077, 0);
+    assert_eq!(std::fs::read(destination).unwrap(), b"old");
+}
+
 fn assert_native_metadata(committed: &Entry, size: u64) {
     assert_eq!(committed.size, Some(size));
     assert_eq!(committed.modified, Some(native_time(MTIME)));
     assert_eq!(committed.accessed, Some(native_time(MTIME + 2)));
-    #[cfg(unix)]
-    assert_eq!(committed.mode.map(|mode| mode & 0o777), Some(0o640));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn download_inherits_direct_child_acl() {
+    use std::process::Command;
+
+    let mut fixture = Fixture::regular(b"data".to_vec());
+    let parent = fixture._root.path();
+    let setup = Command::new("icacls.exe")
+        .arg(parent)
+        .args(["/grant", "*S-1-1-0:(OI)(IO)(NP)R"])
+        .output()
+        .unwrap();
+    assert!(setup.status.success(), "{setup:?}");
+    let ordinary = parent.join("ordinary");
+    let intermediate = parent.join("intermediate");
+    std::fs::create_dir(&intermediate).unwrap();
+    let nested = intermediate.join("nested");
+    std::fs::write(&ordinary, b"").unwrap();
+    std::fs::write(&nested, b"").unwrap();
+
+    fixture
+        .run(&mut Job::new(false, |_| Decision::Replace), None)
+        .await
+        .unwrap();
+    let acl = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "
+            $ErrorActionPreference = 'Stop'
+            foreach ($path in @($env:TFM_DOWNLOAD_DIRECT, $env:TFM_DOWNLOAD_NESTED, $env:TFM_DOWNLOAD_RESULT)) {
+                (Get-Acl -LiteralPath $path).GetSecurityDescriptorSddlForm('Access')
+            }
+        "])
+        .env("TFM_DOWNLOAD_DIRECT", ordinary)
+        .env("TFM_DOWNLOAD_NESTED", nested)
+        .env("TFM_DOWNLOAD_RESULT", &fixture.path)
+        .output()
+        .unwrap();
+    assert!(acl.status.success(), "{acl:?}");
+    let sddl = String::from_utf8(acl.stdout).unwrap();
+    let descriptors: Vec<_> = sddl.lines().collect();
+    assert_eq!(descriptors.len(), 3, "{sddl}");
+    assert_ne!(
+        descriptors[0], descriptors[1],
+        "fixture ACL must distinguish each generation"
+    );
+    assert_eq!(descriptors[0], descriptors[2], "{sddl}");
 }
 
 #[tokio::test]

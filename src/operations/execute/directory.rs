@@ -124,7 +124,7 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
     }
 }
 
-pub(super) fn create_directory(path: &Path) -> std::io::Result<()> {
+fn create_directory(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -134,7 +134,7 @@ pub(super) fn create_directory(path: &Path) -> std::io::Result<()> {
     fs::create_dir(path)
 }
 
-pub(super) fn set_directory_permissions(source: &Entry, target: &mut Entry) -> Result<()> {
+fn set_directory_permissions(source: &Entry, target: &mut Entry) -> Result<()> {
     let file = crate::operations::mutations::open_attributes(target)?;
     safety::opened_object(target, &file)?;
     crate::operations::mutations::set_attributes(&file, directory_permissions(source, &file)?)?;
