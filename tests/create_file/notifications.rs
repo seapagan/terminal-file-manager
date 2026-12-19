@@ -62,7 +62,7 @@ fn repeated_collisions_group_toasts_without_merging_jobs_or_their_evidence() {
         assert!(job.can_retry());
         let entry = &job.record.as_ref().unwrap().entries[0];
         assert_eq!(
-            entry.destination.as_deref(),
+            entry.destination.as_ref().and_then(|path| path.as_local()),
             Some(root.path().join("collision").as_path())
         );
         assert_eq!(entry.outcome, Outcome::Failed);

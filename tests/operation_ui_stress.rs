@@ -44,12 +44,13 @@ fn result_entries(source: std::path::PathBuf, target: std::path::PathBuf) -> Vec
     let long = "nested_segment_0123456789/".repeat(40);
     let mut entries: Vec<_> = (0..2500)
         .map(|index| EntryResult {
-            source: source.join(format!("{long}file-{index}")),
-            destination: Some(target.join(format!("{long}file-{index}"))),
+            source: source.join(format!("{long}file-{index}")).into(),
+            destination: Some(target.join(format!("{long}file-{index}")).into()),
             kind: EntryKind::File,
             outcome: Outcome::Completed,
             bytes: 1,
             checksum_verified: true,
+            destination_committed: false,
             created_directory: false,
             recovery: None,
             trash: None,
@@ -58,12 +59,13 @@ fn result_entries(source: std::path::PathBuf, target: std::path::PathBuf) -> Vec
         })
         .collect();
     entries.push(EntryResult {
-        source,
-        destination: Some(target),
+        source: source.into(),
+        destination: Some(target.into()),
         kind: EntryKind::Directory,
         outcome: Outcome::Completed,
         bytes: 0,
         checksum_verified: false,
+        destination_committed: false,
         created_directory: true,
         recovery: None,
         trash: None,

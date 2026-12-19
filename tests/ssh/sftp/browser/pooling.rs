@@ -89,9 +89,9 @@ fn stall_right_pane(
     let steps = [
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", "\x7f"),
+        ("SSH files", "\x7f"),
     ];
     loop {
         match received.try_recv() {
@@ -140,7 +140,7 @@ async fn a_wrong_password_cannot_reuse_a_live_login() {
     home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", &wrong),
         ("SSH server rejected the credentials", "\t\t\t\r\t\x1bl"),
         ("Go to directory", "\x1b[H\r"),
@@ -190,9 +190,9 @@ async fn connects_both_panes(form: impl FnOnce(&Home) -> String) {
     home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &form),
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", &form),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     for _ in 0..2 {
         expect_event(&mut received, Event::HandleClosed).await;
@@ -223,9 +223,9 @@ async fn a_different_transport_policy_gets_its_own_connection() {
     home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &normal),
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", &narrowed),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     assert_eq!(peer.attempts.load(Ordering::Relaxed), 2);
     for _ in 0..2 {
@@ -294,9 +294,9 @@ fn connects_distinct_peers(home: &Home, second: &str) {
     home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", second),
-        ("SSH read-only", "\t\x1bl"),
+        ("SSH files", "\t\x1bl"),
         ("Go to directory", "\x1b[H\r"),
         ("root-marker", "q"),
     ]);
@@ -347,9 +347,9 @@ fn drive_automatic_choices(home: &Home) {
     home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &explicit("fixture-identity")),
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", automatic),
-        ("SSH read-only", "\x1bs"),
+        ("SSH files", "\x1bs"),
         ("Connected to", "\x1b[D\x1b[D\r"),
         ("Authentication", &explicit("second-identity")),
         ("second-identity-marker", "\x1bs"),
@@ -390,7 +390,7 @@ async fn revoked_host_trust_is_rechecked_before_reuse() {
     let steps = [
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password() as &str),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ];
     while script.step < steps.len() {
         advance(&mut tty, &mut script, &steps, &mut transcript, deadline);

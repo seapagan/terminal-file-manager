@@ -13,6 +13,22 @@ use ratatui::layout::Rect;
 use std::{path::Path, time::SystemTime};
 
 pub(super) fn title(app: &App) -> &'static str {
+    if app
+        .operations
+        .conflicts
+        .front()
+        .is_some_and(|pending| matches!(pending.event, Event::DestinationName { .. }))
+    {
+        return "Destination name unavailable";
+    }
+    if app
+        .operations
+        .conflicts
+        .front()
+        .is_some_and(|pending| pending.event.destination_is_protected())
+    {
+        return "Destination published by this job";
+    }
     if let Some(conflict) = app.operations.conflicts.front()
         && let Event::Conflict {
             source,
@@ -34,6 +50,7 @@ pub(super) fn layout(app: &App, terminal: Rect) -> Option<Layout> {
         source,
         destination,
         newer_available,
+        ..
     } = &conflict.event
     else {
         return None;
@@ -80,10 +97,7 @@ pub(super) fn layout(app: &App, terminal: Rect) -> Option<Layout> {
 }
 
 fn preferred_width(source: &Entry, destination: &Entry, trusted: bool) -> u16 {
-    let root = modal::common_root([
-        source.local_path().as_path(),
-        destination.local_path().as_path(),
-    ]);
+    let root = shared_root(source, destination);
     let column = [source, destination]
         .into_iter()
         .flat_map(|entry| facts(entry, root.as_deref(), u16::MAX))
@@ -105,7 +119,7 @@ fn preferred_width(source: &Entry, destination: &Entry, trusted: bool) -> u16 {
 }
 
 fn header(source: &Entry, destination: &Entry, width: u16) -> Vec<Row> {
-    let mut rows = if source.name == destination.name {
+    let mut rows = if name(source) == name(destination) {
         vec![Row::styled(name(source), Role::Header).single_line()]
     } else {
         vec![
@@ -113,10 +127,7 @@ fn header(source: &Entry, destination: &Entry, width: u16) -> Vec<Row> {
             Row::key_value("Existing", name(destination)).single_line(),
         ]
     };
-    if let Some(root) = modal::common_root([
-        source.local_path().as_path(),
-        destination.local_path().as_path(),
-    ]) {
+    if let Some(root) = shared_root(source, destination) {
         rows.push(
             Row::key_value(
                 "Root",
@@ -129,10 +140,7 @@ fn header(source: &Entry, destination: &Entry, width: u16) -> Vec<Row> {
 }
 
 fn comparison(source: &Entry, destination: &Entry, trusted: bool, width: u16) -> Vec<Row> {
-    let root = modal::common_root([
-        source.local_path().as_path(),
-        destination.local_path().as_path(),
-    ]);
+    let root = shared_root(source, destination);
     let mut rows = if width >= 59 {
         columns(source, destination, root.as_deref(), width)
     } else {
@@ -194,11 +202,14 @@ fn section(title: &str, entry: &Entry, root: Option<&Path>, width: u16) -> Vec<R
 }
 
 fn facts(entry: &Entry, root: Option<&Path>, width: u16) -> [(&'static str, String, Role); 4] {
-    let path = relative(entry.local_path(), root);
     let directory = entry.kind == EntryKind::Directory
         || (entry.kind == EntryKind::Junction && entry.enterable);
-    let mut shown =
-        crate::ui::path_title::comparison(path, width.saturating_sub(u16::from(directory)));
+    let path_width = width.saturating_sub(u16::from(directory));
+    let mut shown = if let Some(raw) = entry.remote_path() {
+        modal::truncate(&format!("SSH {}", content::remote_name(raw)), path_width)
+    } else {
+        crate::ui::path_title::comparison(relative(entry.local_path(), root), path_width)
+    };
     if directory {
         shown.push('/');
     }
@@ -218,12 +229,22 @@ fn facts(entry: &Entry, root: Option<&Path>, width: u16) -> [(&'static str, Stri
     ]
 }
 
+fn shared_root(source: &Entry, destination: &Entry) -> Option<std::path::PathBuf> {
+    modal::common_root([
+        source.native_path()?.as_path(),
+        destination.native_path()?.as_path(),
+    ])
+}
+
 fn relative<'a>(path: &'a Path, root: Option<&Path>) -> &'a Path {
     root.and_then(|root| path.strip_prefix(root).ok())
         .unwrap_or(path)
 }
 
 fn name(entry: &Entry) -> String {
+    if let Some(raw) = entry.remote_name() {
+        return content::remote_name(raw);
+    }
     entry
         .name
         .to_str()
@@ -294,6 +315,31 @@ fn footer(source: &Entry, destination: &Entry, newer: bool) -> Vec<Row> {
             },
             Role::Value,
         ));
+    }
+    rows
+}
+
+pub(super) fn destination_name_rows(event: &crate::operations::Event) -> Vec<Row> {
+    let crate::operations::Event::DestinationName {
+        source,
+        reason,
+        text,
+        editor,
+    } = event
+    else {
+        return Vec::new();
+    };
+    let name = source.remote_name().map_or_else(
+        || crate::ui::clean(&source.name.to_string_lossy()),
+        content::remote_name,
+    );
+    let mut rows = vec![
+        Row::key_value("Incoming", name),
+        Row::plain(reason),
+        Row::field("Destination name", text, 0, true).editor(editor),
+    ];
+    if let Some(error) = crate::operations::file_name_error(text.as_str().as_ref()) {
+        rows.push(Row::styled(error, Role::Error));
     }
     rows
 }

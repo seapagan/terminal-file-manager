@@ -1,4 +1,4 @@
-//! Local file management and read-only SSH browsing in the terminal.
+//! Local file management, SSH browsing and Local ↔ SSH transfers in the terminal.
 
 use std::ffi::OsString;
 
@@ -27,7 +27,7 @@ pub mod workflow;
 
 /// Command-line usage and entry points for interactive help.
 pub const HELP: &str = "Manage local files and browse over SSH in one or two panes.
-SSH browsing is read-only. The current directory is the default.
+Copy and move between local and SSH directories. The current directory is the default.
 
 Usage: tfm [OPTIONS] [DIRECTORY [OTHER_DIRECTORY]]
        tfm --help | --version

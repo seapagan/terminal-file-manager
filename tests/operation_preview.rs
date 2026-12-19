@@ -56,7 +56,7 @@ fn retry_skips_successful_entries_and_restarts_incomplete_work_from_scratch() {
         second
             .entries
             .iter()
-            .all(|entry| entry.source.file_name().unwrap() != "success")
+            .all(|entry| entry.source.as_local().unwrap().file_name().unwrap() != "success")
     );
 }
 

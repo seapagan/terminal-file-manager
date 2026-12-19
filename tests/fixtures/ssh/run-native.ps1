@@ -2,6 +2,7 @@
 param(
     [switch] $IsolatedPassword,
     [switch] $HostedPassword,
+    [switch] $Writable,
     [Parameter(DontShow)] [string] $IsolatedContract
 )
 
@@ -9,6 +10,10 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $passwordUser = 'tfm-native-password'
 $passwordFile = '/run/tfm-native-password'
+
+if ($Writable -and ($IsolatedPassword -or $IsolatedContract)) {
+    throw 'Writable fixture testing requires the native loopback fixture.'
+}
 
 if ($HostedPassword -and ($IsolatedPassword -or $IsolatedContract -or
         -not ($IsMacOS -or $IsWindows) -or $env:GITHUB_ACTIONS -cne 'true' -or
@@ -417,6 +422,9 @@ if (-not $IsolatedContract) {
     Push-Location -LiteralPath $checkout
     try {
         $contract = Get-CargoExecutable -Target ssh -CargoArguments @('test', '--no-run', '--test', 'ssh')
+        if ($Writable) {
+            $nativeContract = Get-CargoExecutable -Target terminal_file_manager -CargoArguments @('test', '--no-run', '--lib')
+        }
     }
     finally { Pop-Location }
     if ($IsolatedPassword) {
@@ -556,6 +564,34 @@ try {
         $listener.Stop()
     }
     $config = "$rootPath/sshd_config"
+    $sftpMode = if ($Writable) { '' } else { '-R ' }
+    if ($Writable) {
+        $writableMarker = [Guid]::NewGuid().ToString('N')
+        [IO.Directory]::CreateDirectory("$remote/suite/staging") | Out-Null
+        [IO.File]::WriteAllText("$remote/suite/staging/writable-marker", $writableMarker)
+        if ($IsWindows) {
+            $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
+            Write-Output "Native volume $($drive.Name), filesystem $($drive.DriveFormat)"
+            if ($drive.DriveFormat -cne 'NTFS') { throw 'Writable Windows coverage requires NTFS.' }
+            if ($HostedPassword) {
+                $staging = "$remote/suite/staging"
+                $acl = Get-Acl -LiteralPath $staging
+                $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+                    $windowsAccount.SID, 'Modify', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+                $acl.AddAccessRule($rule)
+                Set-Acl -LiteralPath $staging -AclObject $acl
+            }
+        }
+        elseif ($IsMacOS) {
+            $volume = (& /bin/df -P $root | Select-Object -Last 1) -split '\s+' | Select-Object -First 1
+            $disk = & /usr/sbin/diskutil info $volume
+            Write-Output $disk
+            if ($LASTEXITCODE -ne 0 -or -not ($disk -match 'File System Personality:\s+APFS')) {
+                throw 'Writable macOS coverage requires APFS.'
+            }
+            if ($HostedPassword) { Invoke-FixtureSudo @('/usr/sbin/chown', $user, "$remote/suite/staging") }
+        }
+    }
     $authentication = if ($passwordEnabled) { 'publickey password' } else { 'publickey' }
     $allowPassword = if ($passwordEnabled) { 'yes' } else { 'no' }
     if ($IsolatedContract) { [IO.File]::Copy($passwordFile, "$fixture/password") }
@@ -575,7 +611,7 @@ AllowUsers $user
 DisableForwarding yes
 PermitTTY no
 Subsystem sftp internal-sftp
-ForceCommand internal-sftp -R -d $sftpDirectory
+ForceCommand internal-sftp ${sftpMode}-d $sftpDirectory
 "@ | Set-Content -LiteralPath $config -Encoding utf8NoBOM
     if (-not $IsWindows) {
         $usePam = if ($HostedPassword) { 'yes' } else { 'no' }
@@ -609,6 +645,7 @@ Match LocalPort $restrictedPort
         SSH_AUTH_SOCK = "$rootPath/agent"
         SSH_AGENT_PID = ''
     }
+    if ($Writable) { $environment.TFM_SSH_INTEROP_WRITABLE_MARKER = $writableMarker }
     if ($IsWindows) {
         # Win32 OpenSSH needs SYSTEM for public-key logon. Do not touch its service.
         $hostKey = "$fixture/host"
@@ -661,12 +698,25 @@ Match LocalPort $restrictedPort
         'interoperability::authentication', 'interoperability::browsing', 'interoperability::host_identity',
         'interoperability::listings', 'interoperability::recovery', 'interoperability::primitives::read_primitives'
     )
+    if ($Writable) {
+        $scenarios += 'interoperability::primitives::staging_primitives'
+        $scenarios += 'interoperability::primitives::native_stream_measurement'
+    }
     $arguments = @('--ignored', '--test-threads=1', '--show-output', '--exact') + $scenarios
     $info = Get-ProcessInfo -Program $contract -Arguments $arguments -Environment $environment
     $scenariosPassed = $false
     $evidencePassed = -not $passwordEnabled
     try {
         Invoke-Bounded -Info $info -Seconds 90 -ExpectedTests $scenarios.Count
+        if ($Writable) {
+            $nativeScenarios = @('ssh::sftp::staging::native_characterization::native_namespace_and_read_handle')
+            if ($IsMacOS) {
+                $nativeScenarios += 'operations::execute::sftp::payload::download::tests::download_inherits_direct_child_macos_acl'
+            }
+            $nativeArgs = @('--ignored', '--test-threads=1', '--show-output', '--exact') + $nativeScenarios
+            $nativeInfo = Get-ProcessInfo -Program $nativeContract -Arguments $nativeArgs -Environment $environment
+            Invoke-Bounded -Info $nativeInfo -Seconds 45 -ExpectedTests $nativeScenarios.Count
+        }
         $scenariosPassed = $true
     }
     catch {

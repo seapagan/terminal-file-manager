@@ -13,6 +13,7 @@ mod request;
 pub use request::NavigationTarget;
 pub use request::{Request, RequestKind};
 mod remote;
+pub(crate) mod transfer;
 pub(crate) use remote::{Link, remote_entries};
 mod selection;
 mod status;
@@ -54,6 +55,7 @@ pub struct App {
     pub path_picker: Option<crate::navigation::PathPicker>,
     pub path_pointer: Option<(u16, u16)>,
     pub notifications: crate::notifications::Notifications,
+    pub(crate) transfer: transfer::TransferState,
     pub operations: crate::operations::State,
     pub panes: [Pane; 2],
     pub active: usize,
@@ -106,6 +108,7 @@ impl App {
             path_picker: None,
             path_pointer: None,
             notifications: Default::default(),
+            transfer: Default::default(),
             operations: Default::default(),
             panes: locations.map(|path| Pane::new(Some(path))),
             active: 0,

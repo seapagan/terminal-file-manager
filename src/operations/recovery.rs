@@ -11,9 +11,42 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+mod remote;
+pub use remote::{SftpRecovery, SftpRecoveryPhase};
+
+/// Backend-specific evidence retained by the existing job record.
+#[derive(Clone, Debug)]
+pub enum Recovery {
+    Native(Box<NativeRecovery>),
+    Sftp(Box<SftpRecovery>),
+}
+
+impl Recovery {
+    pub fn staging_path(&self) -> Option<&Path> {
+        self.native()?.staging_path()
+    }
+
+    pub(super) fn native(&self) -> Option<&NativeRecovery> {
+        match self {
+            Self::Native(evidence) => Some(evidence),
+            Self::Sftp(_) => None,
+        }
+    }
+
+    pub(super) fn native_mut(&mut self) -> Option<&mut NativeRecovery> {
+        match self {
+            Self::Native(evidence) => Some(evidence),
+            Self::Sftp(_) => None,
+        }
+    }
+}
+
+pub(crate) use remote::write_exit_report;
+pub(super) use remote::{inspect_sftp, unresolved_sftp};
+
 /// Exact ownership evidence survives uncertain cleanup; display text is never parsed as a path.
 #[derive(Clone, Debug)]
-pub struct Recovery {
+pub struct NativeRecovery {
     pub(super) source: Entry,
     pub(super) destination: PathBuf,
     pub(super) previous: Option<Entry>,
@@ -28,7 +61,7 @@ pub(super) struct Staging {
     pub payload: Entry,
 }
 
-impl Recovery {
+impl NativeRecovery {
     pub fn staging_path(&self) -> Option<&Path> {
         self.staging
             .as_ref()
@@ -145,18 +178,24 @@ impl Recovery {
 /// Reinspect a stopped job under its retained claims; never reissue its mutations.
 /// Missing or changed ownership evidence remains unknown and keeps claims quarantined.
 pub fn reconcile(plan: &Plan, mut record: Record, cancel: &AtomicBool) -> Record {
+    if plan.sftp.is_some() {
+        return record;
+    }
     let mut pending: BTreeSet<_> = record
         .entries
         .iter()
         .filter(|entry| entry.outcome == Outcome::OutcomeUnknown)
-        .map(|entry| entry.source.clone())
+        .filter_map(|entry| entry.source.as_local().map(Path::to_owned))
         .collect();
     for index in 0..record.entries.len() {
         let entry = &record.entries[index];
         if entry.outcome != Outcome::OutcomeUnknown {
             continue;
         }
-        let Some(evidence) = &entry.recovery else {
+        let (Some(evidence), Some(path)) = (
+            entry.recovery.as_ref().and_then(Recovery::native),
+            entry.source.as_local(),
+        ) else {
             continue;
         };
         if waiting_on_children(evidence, &pending) {
@@ -165,16 +204,16 @@ pub fn reconcile(plan: &Plan, mut record: Record, cancel: &AtomicBool) -> Record
         let result = crate::fs::check_cancelled(cancel)
             .map_err(Into::into)
             .and_then(|()| evidence.inspect(plan.operation));
-        let entry = &mut record.entries[index];
         match result {
             Ok((outcome, detail)) => {
+                pending.remove(path);
+                let entry = &mut record.entries[index];
                 entry.outcome = outcome;
                 annotate(entry, detail);
-                pending.remove(&entry.source);
             }
             Err(error) => {
                 annotate(
-                    entry,
+                    &mut record.entries[index],
                     &format!("Reconciliation remains unknown: {}", error.detail),
                 );
             }
@@ -189,7 +228,7 @@ fn annotate(entry: &mut super::EntryResult, detail: &str) {
     }
 }
 
-fn waiting_on_children(evidence: &Recovery, pending: &BTreeSet<PathBuf>) -> bool {
+fn waiting_on_children(evidence: &NativeRecovery, pending: &BTreeSet<PathBuf>) -> bool {
     evidence.staging.is_none()
         && pending
             .range(evidence.source.local_path().clone()..)

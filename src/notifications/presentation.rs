@@ -36,12 +36,25 @@ impl Presentation {
             JobState::Critical => {
                 "OS reported permanent deletion during Trash. Stop and report.".into()
             }
-            JobState::Unknown => {
-                "Inspect Jobs evidence. Safe exit and retry remain blocked.".into()
-            }
+            JobState::Unknown => unknown(job).into(),
             _ => failure(job, &name),
         };
         Self { title, message }
+    }
+}
+
+fn unknown(job: &Job) -> &'static str {
+    let sftp_only = job.record.as_ref().is_some_and(|record| {
+        record.reconcilable()
+            && record.entries.iter().all(|entry| {
+                entry.outcome != Outcome::OutcomeUnknown
+                    || matches!(entry.recovery, Some(crate::operations::Recovery::Sftp(_)))
+            })
+    });
+    if sftp_only {
+        "Retry blocked. Inspect Jobs evidence. If only SFTP outcomes remain unknown after checks, confirm exit with a recovery report."
+    } else {
+        "Inspect Jobs evidence. Safe exit and retry remain blocked."
     }
 }
 
@@ -109,15 +122,26 @@ fn target(job: &Job) -> String {
     if job.plan.operands.len() > 1 {
         return format!("{} selected entries", job.plan.operands.len());
     }
-    let path = if job.plan.operation.creates_entry() {
-        job.plan.destination.as_deref()
-    } else {
-        job.plan
-            .operands
-            .first()
-            .map(|entry| entry.local_path().as_path())
+    if job.plan.operation.creates_entry() {
+        return job
+            .plan
+            .destination
+            .as_deref()
+            .map_or_else(String::new, display_name);
+    }
+    let Some(entry) = job.plan.operands.first() else {
+        return String::new();
     };
-    path.map_or_else(String::new, display_name)
+    if let Some(raw) = entry.remote_name() {
+        let name = str::from_utf8(raw).map_or_else(
+            |_| std::borrow::Cow::Owned(raw.escape_ascii().to_string()),
+            std::borrow::Cow::Borrowed,
+        );
+        return format!("“{name}”");
+    }
+    entry
+        .native_path()
+        .map_or_else(String::new, |path| display_name(path))
 }
 
 fn display_name(path: &std::path::Path) -> String {
@@ -141,7 +165,15 @@ fn failure(job: &Job, name: &str) -> String {
     });
     let name = failed
         .filter(|_| !job.plan.operation.creates_entry())
-        .map_or_else(|| name.to_owned(), |entry| display_name(&entry.source));
+        .map_or_else(
+            || name.to_owned(),
+            |entry| {
+                entry
+                    .source
+                    .as_local()
+                    .map_or_else(|| entry.source.to_string(), display_name)
+            },
+        );
     let directory = failed.is_some_and(|entry| entry.kind == crate::fs::EntryKind::Directory);
     if let Some(message) = overlap_message(job.plan.operation, &name, detail, directory) {
         return message;

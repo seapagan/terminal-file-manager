@@ -26,6 +26,7 @@ fn mkdir() -> App {
         preview_id: None,
         track_scope: false,
         retry_of: None,
+        trash_unavailable: None,
     })));
     app
 }
@@ -151,6 +152,7 @@ fn conflict_disables_unsafe_choices_and_formats_optional_metadata() {
         event: Event::Conflict {
             source: Box::new(terminal_file_manager::fs::inspect(&source)),
             destination: Box::new(terminal_file_manager::fs::inspect(&destination)),
+            replace_available: true,
             newer_available: false,
         },
     });
@@ -410,12 +412,13 @@ fn critical_banner_outlives_notices_without_covering_the_footer_or_taking_focus(
         entries: vec![EntryResult {
             trash: None,
             recovery: None,
-            source: "/controlled/item".into(),
+            source: std::path::PathBuf::from("/controlled/item").into(),
             destination: None,
             kind: EntryKind::File,
             outcome: Outcome::SafetyIncident,
             bytes: 0,
             checksum_verified: false,
+            destination_committed: false,
             created_directory: false,
             detail: "OS reported permanent deletion during Trash".into(),
         }],

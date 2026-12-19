@@ -49,6 +49,7 @@ fn fixture() -> (tempfile::TempDir, App) {
         event: Event::Conflict {
             source: Box::new(entry.clone()),
             destination: Box::new(entry),
+            replace_available: true,
             newer_available: false,
         },
     });
@@ -335,18 +336,7 @@ fn contextual_keyboard_and_mouse_commands_keep_their_domain_guards() {
             }
         }
     }
-    assert_enter_opens_conflict(&mut c);
-}
-
-fn assert_enter_opens_conflict(c: &mut Controller) {
-    c.app.operations.waiting_exit = None;
-    c.app.operations.cursor = 5;
-    c.app.operations.outbox.clear();
-    let g = draw(&c.app, (80, 24), ColorLevel::NoColor).1;
-    send(c, &g, KeyCode::Enter);
-    assert!(!c.app.operations.show_history);
-    assert_eq!(c.app.operations.conflicts.front().unwrap().id, 5);
-    assert!(c.app.operations.outbox.is_empty());
+    keyboard::assert_enter_opens_conflict(&mut c);
 }
 
 #[test]
@@ -510,3 +500,6 @@ fn one_row_footer_marks_shortcuts_that_cannot_fit() {
 
 #[path = "jobs_actions/help.rs"]
 mod help;
+
+#[path = "jobs_actions/keyboard.rs"]
+mod keyboard;

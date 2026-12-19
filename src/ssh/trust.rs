@@ -341,7 +341,7 @@ pub(crate) async fn negotiate(
     let files = direct.files.clone();
     let records = files::blocking(move || files.load(&lookup)).await?;
     let observation = std::sync::Arc::new(std::sync::OnceLock::new());
-    let check = super::PinnedHost::Known(records, observation.clone(), direct.key_policy.clone());
+    let check = super::PinnedHost::known(records, observation.clone(), direct.key_policy.clone());
     match super::Session::negotiate(
         &direct.endpoint.host,
         direct.endpoint.port,
@@ -352,7 +352,9 @@ pub(crate) async fn negotiate(
     )
     .await
     {
-        Ok(session) => Ok(Verified::Known(Box::new(session))),
+        Ok(session) => Ok(Verified::Known(Box::new(with_endpoint_order(
+            session, direct,
+        )))),
         Err(error) => match observation.get() {
             Some(super::HostObservation::FirstUse(key)) => Ok(Verified::FirstUse(key.clone())),
             Some(super::HostObservation::Refused(verdict)) => Err(refusal(*verdict, name)),
@@ -385,12 +387,24 @@ pub(crate) async fn confirmed(
     super::Session::negotiate(
         &direct.endpoint.host,
         direct.endpoint.port,
-        super::PinnedHost::Pinned(key),
+        super::PinnedHost::pinned(key),
         &direct.preferred,
         via,
         direct.key_policy.clone(),
     )
     .await
+    .map(|session| with_endpoint_order(session, direct))
+}
+
+fn with_endpoint_order(
+    mut session: super::Session,
+    direct: &super::config::Direct,
+) -> super::Session {
+    session.symlink_order = direct
+        .symlink_order
+        .as_deref()
+        .and_then(super::SymlinkOrder::from_config);
+    session
 }
 
 #[cfg(test)]

@@ -123,13 +123,10 @@ async fn stalled_check(pooled: bool) -> StalledCheck {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", if pooled { "\t\x1bs" } else { "ys" }),
+        ("SSH files", if pooled { "\t\x1bs" } else { "ys" }),
     ]);
     if pooled {
-        browser.until(&[
-            ("Authentication", &home.password()),
-            ("SSH read-only", "ys"),
-        ]);
+        browser.until(&[("Authentication", &home.password()), ("SSH files", "ys")]);
     }
     tokio::time::timeout(LIMIT, async {
         while let Some(event) = received.recv().await {

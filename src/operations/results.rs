@@ -22,6 +22,7 @@ pub enum Decision {
     Skip,
     Replace,
     KeepBoth,
+    RenameDestination(String),
     Newer,
     Cancel,
     All(Box<Decision>),
@@ -40,11 +41,37 @@ pub enum Event {
         stage: Stage,
         bytes: u64,
     },
+    ReserveDestination(super::OperationPath),
+    SftpProgress {
+        source: super::OperationPath,
+        destination: super::OperationPath,
+        stage: Stage,
+        bytes: u64,
+    },
     Conflict {
         source: Box<Entry>,
         destination: Box<Entry>,
+        replace_available: bool,
         newer_available: bool,
     },
+    DestinationName {
+        source: Box<Entry>,
+        reason: String,
+        text: String,
+        editor: crate::editor::Editor,
+    },
+}
+
+impl Event {
+    pub(crate) fn destination_is_protected(&self) -> bool {
+        matches!(
+            self,
+            Self::Conflict {
+                replace_available: false,
+                ..
+            }
+        )
+    }
 }
 
 /// Source retention and unknown outcomes are distinct from completed moves.
@@ -78,18 +105,20 @@ impl Outcome {
 #[derive(Clone, Debug)]
 pub struct EntryResult {
     pub trash: Option<TrashResult>,
-    pub recovery: Option<Box<super::Recovery>>,
-    pub source: PathBuf,
-    pub destination: Option<PathBuf>,
+    pub recovery: Option<super::Recovery>,
+    pub source: super::OperationPath,
+    pub destination: Option<super::OperationPath>,
     pub kind: EntryKind,
     pub outcome: Outcome,
     pub bytes: u64,
     pub checksum_verified: bool,
+    /// The job published this destination even if source cleanup did not complete.
+    pub destination_committed: bool,
     pub created_directory: bool,
     pub detail: String,
 }
 
-/// Recursive inventory was validated before the single top-level native move.
+/// Recursive inventory was validated before the single top-level Trash move.
 #[derive(Clone, Debug)]
 pub struct TrashResult {
     pub receipt: super::trash::Receipt,

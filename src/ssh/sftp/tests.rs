@@ -331,3 +331,38 @@ async fn connect(
     );
     (ssh, server.await.unwrap().unwrap())
 }
+
+#[derive(Clone)]
+struct AdmissionOnly;
+
+impl russh_sftp::server::Handler for AdmissionOnly {
+    type Error = russh_sftp::server::StatusReply;
+
+    fn unimplemented(&self) -> Self::Error {
+        panic!("channel admission must not send an SFTP request");
+    }
+
+    async fn init(
+        &mut self,
+        _: u32,
+        _: std::collections::HashMap<String, String>,
+    ) -> Result<russh_sftp::protocol::Version, Self::Error> {
+        panic!("channel admission must not start SFTP");
+    }
+}
+
+#[tokio::test]
+async fn channel_admission_can_cancel_or_release_before_starting_sftp() {
+    let (session, peer) = crate::ssh::test_sftp::connect(AdmissionOnly).await;
+    let (stop, stopped) = oneshot::channel();
+    stop.send(()).unwrap();
+
+    let Err(error) = session.acquire_sftp(Work::Browse, &mut Some(stopped)).await else {
+        panic!("pre-cancelled channel admission succeeded");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+
+    let opened = session.acquire_sftp(Work::Browse, &mut None).await.unwrap();
+    session.finish_sftp(opened, None, Ok(())).await.unwrap();
+    crate::ssh::test_sftp::finish(session, peer).await;
+}

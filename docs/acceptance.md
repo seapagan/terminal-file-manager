@@ -1,5 +1,23 @@
 # Acceptance gates
 
+## M4 implementation and automated verification accepted
+
+The maintainer accepted M4-8 at GPG-signed and signed-off `5bee960`, including
+the Unix SSH configuration permission correction. All 23 published hosted
+checks passed. Independent measurement from the combined hosted coverage
+artifact covered 98.14% of changed M4 lines and 100% of the correction.
+The full Docker matrix passed 100 scenarios, and the writable native matrix
+passed 64 scenarios across Linux, macOS and Windows.
+
+### Architectural acceptance pending
+
+The maintainer accepted the remediation baseline on 15 December 2026.
+Architectural remediation, independent correctness reviews and final
+architectural acceptance remain pending.
+
+[PR #22](https://github.com/seapagan/terminal-file-manager/pull/22) remains
+open as a draft. [Hosted checks](https://github.com/seapagan/terminal-file-manager/pull/22/checks)
+
 ## M3 accepted and merged — 8 December 2026
 
 The maintainer formally accepted secure, read-only SSH/SFTP browsing and its

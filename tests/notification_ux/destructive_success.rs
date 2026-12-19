@@ -8,12 +8,13 @@ fn finish(c: &mut Controller, plan: Plan, outcome: Outcome) {
         .operands
         .iter()
         .map(|entry| EntryResult {
-            source: entry.local_path().clone(),
+            source: entry.local_path().clone().into(),
             destination: None,
             kind: entry.kind,
             outcome,
             bytes: 0,
             checksum_verified: false,
+            destination_committed: false,
             created_directory: false,
             detail: "Retained native evidence".into(),
             trash: None,

@@ -11,7 +11,7 @@ AsyncSSH omits optional metadata on one entry to test its absence.
 The suite checks link targets, canonical paths and ranged reads. Docker rows
 also exercise exclusive staging, acknowledged writes and file close, and
 publication when the server advertises the required extension. The native
-launcher uses a read-only OpenSSH endpoint.
+launcher uses a read-only OpenSSH endpoint by default.
 
 The Debian row adds independent OpenSSH listeners for a password gateway
 and a public-key-plus-PAM gateway. The Linux client tests direct MFA using
@@ -26,10 +26,10 @@ reuses BuildKit Cargo caches and builds with `Cargo.lock`.
 The Docker runner creates credentials, the agent and remote files inside
 containers. It publishes no ports and cleans up its private network, containers
 and fixture volume. The log records server versions, image IDs and timings.
-The full matrix runs seven contract scenarios on each of nine servers, plus
-Debian MFA and ProxyJump, for 65 total. The launcher fails if a test filter
-matches fewer scenarios than expected and reports fixture-specific assertion
-availability.
+The full matrix covers ten server fixtures. Its checks include transfers,
+publication, standalone mutations, Remote Trash, relays, MFA and ProxyJump.
+The launcher fails if a test filter matches fewer scenarios than expected
+and reports fixture-specific assertion availability.
 
 ## Native OpenSSH fixture
 
@@ -46,6 +46,15 @@ the private daemon rejects password authentication while it is disabled.
 Linux checks a non-UTF-8 filename.
 macOS and Windows check the exact bytes of a Unicode filename. The Windows
 pane test uses the console API to verify restoration.
+
+Use `-Writable` with the key-only native launcher to add publication and
+replacement checks and a timed 16 MiB stream in the disposable staging
+directory. The stream records verified upload, download and concurrent
+listing times. The writable fixture also logs case lookup, case-only rename,
+read-handle attributes and guarded chmod. On Windows it records alternate
+pathname lookups. On macOS it checks the ACL of a published native download.
+The restricted listener stays read-only. The hosted
+`tier=full`, `target=native` dispatch enables these checks on the native matrix.
 
 On Linux, use `-IsolatedPassword` to run the same six scenarios, including a
 successful password login and rejection of a wrong password by the same daemon.
@@ -66,11 +75,12 @@ ARM64 and Windows Server 2025. The full tier adds macOS 15 Intel, Windows
 Server 2022 and Windows 11 ARM64. This target opts in to a temporary
 unprivileged account in each disposable GitHub-hosted runner's local account
 store. The launcher requires a GitHub-hosted manual dispatch before it creates
-an account. Each job runs the same six scenarios with a fresh password and
-requires OpenSSH to record both the successful login and the incorrect-password
-rejection for that account. Windows reads the OpenSSH Operational event log
-for the fixture account and checks that teardown removes its profile, account,
-scheduled task, listeners and temporary directory.
+an account. Each job runs the six authentication and read scenarios with a
+fresh password and requires OpenSSH to record both the successful login and
+the incorrect-password rejection for that account. The full tier also runs
+the writable cases as the disposable account. Windows reads the OpenSSH
+Operational event log for the fixture account and checks that teardown removes
+its profile, account, scheduled task, listeners and temporary directory.
 
 Windows password jobs use the official Win32 OpenSSH
 [10.4.0.0p1-Preview](https://github.com/PowerShell/Win32-OpenSSH/releases/tag/10.4.0.0p1-Preview)

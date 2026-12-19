@@ -127,12 +127,13 @@ fn incident() -> (tempfile::TempDir, Controller) {
         id: 7,
         record: Record {
             entries: vec![EntryResult {
-                source: root.path().join("owned"),
+                source: root.path().join("owned").into(),
                 destination: None,
                 kind: EntryKind::Directory,
                 outcome: Outcome::SafetyIncident,
                 bytes: 0,
                 checksum_verified: false,
+                destination_committed: false,
                 created_directory: false,
                 detail: "Retained safety incident".into(),
                 trash: None,

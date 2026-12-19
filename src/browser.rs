@@ -70,13 +70,15 @@ fn browse(
     let mut theme = Theme::for_stdout();
     theme.apply_settings(&settings).map_err(|e| e.to_string())?;
     let mut pool = Pool::new(IgnoreContext::default()).map_err(|e| e.to_string())?;
-    let mut jobs = crate::operations::Queue::new().map_err(|error| error.to_string())?;
+    let mut jobs = crate::operations::Queue::with_concurrency(settings.operation_concurrency)
+        .map_err(|error| error.to_string())?;
     requests::initialize(&mut controller, &mut pool, config, sftp);
     let result = run_terminal(&mut controller, &mut pool, &mut jobs, &theme, config);
+    drop(jobs);
     let persisted = pool.finish_ssh_storage().map_err(|error| error.to_string());
     let closed = pool.shutdown_ssh().map_err(|error| error.to_string());
     result.and(persisted).and(closed)?;
-    save_state(controller)
+    operations::save_state(controller)
 }
 
 fn run_terminal(
@@ -100,17 +102,6 @@ fn run_terminal(
         }
     })
     .map_err(|e| e.to_string())
-}
-
-fn save_state(controller: Controller) -> Result<(), String> {
-    if controller.save_session {
-        if let Some(snapshot) = &controller.app.operations.exit_snapshot {
-            crate::startup::session_store()?.save_snapshot(snapshot)?;
-        } else {
-            crate::startup::session_store()?.save(&controller.app)?;
-        }
-    }
-    Ok(())
 }
 
 fn drive(

@@ -40,7 +40,7 @@ fn finish(controller: &mut Controller, id: u64, outcome: Outcome) {
         id,
         record: Record {
             entries: vec![EntryResult {
-                source: source.local_path().clone(),
+                source: source.local_path().clone().into(),
                 kind: source.kind,
                 outcome,
                 destination: None,
@@ -48,6 +48,7 @@ fn finish(controller: &mut Controller, id: u64, outcome: Outcome) {
                 trash: None,
                 bytes: 0,
                 checksum_verified: false,
+                destination_committed: false,
                 created_directory: false,
                 detail: "controlled native acknowledgement; retained diagnostics".into(),
             }],

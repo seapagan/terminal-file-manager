@@ -61,12 +61,13 @@ fn apply(
     let mut result = EntryResult {
         recovery: None,
         trash: None,
-        source: source.local_path().clone(),
-        destination: plan.destination.clone(),
+        source: source.local_path().clone().into(),
+        destination: plan.destination.clone().map(Into::into),
         kind: source.kind,
         outcome: Outcome::Completed,
         bytes: 0,
         checksum_verified: false,
+        destination_committed: false,
         created_directory: source.may_recurse()
             && matches!(plan.operation, Operation::Delete | Operation::Trash),
         detail: String::new(),
@@ -452,7 +453,7 @@ fn recycle(
             return Ok(());
         }
     };
-    result.destination = receipt.path().map(std::path::Path::to_owned);
+    result.destination = receipt.path().map(|path| path.to_owned().into());
     result.detail = format!(
         "{}; validated before move: {files} files, {directories} directories",
         receipt.description()

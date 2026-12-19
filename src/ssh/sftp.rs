@@ -3,11 +3,22 @@ mod primitives;
 pub(super) mod rules;
 mod staging;
 pub use primitives::SftpMetadata;
-pub use staging::{SftpCommit, SftpMutation, SftpStage};
+#[cfg(test)]
+pub(crate) use staging::copy_peer;
+pub use staging::{
+    SftpCommit, SftpMutation, SftpPublication, SftpPublicationFailure, SftpStage, SftpStageFailure,
+    SftpStageOptions, SftpVerification, SftpWriterState,
+};
+pub(crate) use staging::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
+pub(crate) use staging::{private_sibling, private_sibling_name};
 #[cfg(test)]
 mod tests;
 
-use std::{io, time::Duration};
+use std::{
+    io,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use russh::{Channel, ChannelMsg, client};
 use russh_sftp::{
@@ -56,6 +67,15 @@ impl Session {
     pub async fn list_sftp(&self, path: Option<&[u8]>) -> io::Result<(SftpString, ReadDir)> {
         let target = path.map_or(Target::Resolve(b"."), Target::List);
         require_directory(self.list_sftp_path(target, None).await?)
+    }
+
+    /// List an exact operation directory with the caller's cancellation signal.
+    pub(crate) async fn list_sftp_operation(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<Directory> {
+        require_directory(self.list_sftp_path(Target::List(path), cancelled).await?)
     }
 
     /// List the initial browser location, resolving explicit relative paths on the server.
@@ -127,19 +147,51 @@ impl Session {
         handoff_on_cancel: bool,
         work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
     ) -> io::Result<T> {
-        let (mut channel, slot) = tokio::select! {
+        self.with_sftp_stream_mode(kind, cancelled, handoff_on_cancel, None, work)
+            .await
+    }
+
+    async fn with_sftp_stream_mode<T>(
+        &self,
+        kind: Work,
+        cancelled: &mut Option<oneshot::Receiver<()>>,
+        handoff_on_cancel: bool,
+        drain: Option<&AtomicBool>,
+        work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let opened = self.acquire_sftp(kind, cancelled).await?;
+        self.exchange_sftp(opened, kind, handoff_on_cancel, (cancelled, drain), work)
+            .await
+    }
+
+    async fn acquire_sftp(
+        &self,
+        kind: Work,
+        cancelled: &mut Option<oneshot::Receiver<()>>,
+    ) -> io::Result<OpenedSession> {
+        tokio::select! {
             biased;
-            () = cancellation(cancelled) => return Err(interrupted()),
+            () = cancellation(cancelled) => Err(interrupted()),
             () = self.capacity.wait_for_unconfirmed_release(kind) => {
-                return Err(timed_out(UNCONFIRMED_RELEASE));
+                Err(timed_out(UNCONFIRMED_RELEASE))
             }
             () = self.capacity.wait_for_overdue_measurement() => {
-                return Err(timed_out(MEASUREMENT_PENDING));
+                Err(timed_out(MEASUREMENT_PENDING))
             }
             opened = timeout(CONNECT_TIMEOUT, self.open_sftp(kind)) => {
-                opened.map_err(|_| timed_out("Opening the SSH channel for SFTP timed out"))??
+                opened.map_err(|_| timed_out("Opening the SSH channel for SFTP timed out"))?
             }
-        };
+        }
+    }
+
+    async fn exchange_sftp<T>(
+        &self,
+        (mut channel, slot): OpenedSession,
+        kind: Work,
+        handoff_on_cancel: bool,
+        (cancelled, drain): (&mut Option<oneshot::Receiver<()>>, Option<&AtomicBool>),
+        work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
+    ) -> io::Result<T> {
         let mut subsystem = slot
             .as_deref()
             .filter(|slot| {
@@ -152,6 +204,7 @@ impl Session {
             CONNECT_TIMEOUT,
             self.capacity.yield_to_browsing(kind),
             subsystem.as_mut(),
+            drain,
             async |stream| {
                 tokio::select! {
                     biased;
@@ -205,6 +258,7 @@ pub(super) async fn use_sftp_stream<T>(
         budget,
         std::future::pending(),
         None,
+        None,
         work,
     )
     .await;
@@ -218,6 +272,7 @@ async fn sftp_exchange<T>(
     budget: Duration,
     yield_slot: impl Future<Output = ()>,
     mut subsystem: Option<&mut Subsystem>,
+    drain: Option<&AtomicBool>,
     work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
 ) -> io::Result<T> {
     tokio::select! {
@@ -228,13 +283,14 @@ async fn sftp_exchange<T>(
             result.unwrap_or_else(|_| Err(timed_out("SFTP subsystem request timed out")))
         }
     }?;
-    exchange(channel, cancelled, subsystem, work).await
+    exchange(channel, cancelled, subsystem, drain, work).await
 }
 
 async fn exchange<T>(
     channel: &mut Channel<client::Msg>,
     cancelled: &mut Option<oneshot::Receiver<()>>,
     subsystem: Option<&mut Subsystem>,
+    drain: Option<&AtomicBool>,
     work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
 ) -> io::Result<T> {
     let (stream, mut bridge) = duplex(SFTP_STREAM_BUFFER);
@@ -270,11 +326,25 @@ async fn exchange<T>(
         };
         operation.and_then(|operation| closed.map(|()| operation))
     };
+    tokio::pin!(finish);
     tokio::select! {
         biased;
-        () = cancellation(cancelled) => Err(interrupted()),
-        result = finish => result,
+        () = cancellation(cancelled) => drain_exchange(drain, &mut finish).await,
+        result = &mut finish => result,
     }
+}
+
+async fn drain_exchange<T>(
+    drain: Option<&AtomicBool>,
+    finish: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    if let Some(stopping) = drain {
+        stopping.store(true, Ordering::Relaxed);
+        if let Ok(result) = timeout(DISCONNECT_TIMEOUT / 2, finish).await {
+            return result;
+        }
+    }
+    Err(interrupted())
 }
 
 pub(super) async fn close_channel(channel: Channel<client::Msg>) -> io::Result<()> {

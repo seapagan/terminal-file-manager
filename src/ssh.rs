@@ -22,8 +22,18 @@ mod private_key;
 use private_key::private_key;
 pub(crate) use private_key::{key_load_error, read_private_key};
 mod sftp;
-pub use sftp::{SftpCommit, SftpMetadata, SftpMutation, SftpStage};
+pub(crate) use sftp::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
+pub(crate) use sftp::{private_sibling, private_sibling_name};
+mod symlink;
+pub use sftp::{
+    SftpCommit, SftpMetadata, SftpMutation, SftpPublication, SftpPublicationFailure, SftpStage,
+    SftpStageFailure, SftpStageOptions, SftpVerification, SftpWriterState,
+};
+pub(in crate::ssh) use symlink::SymlinkOrder;
 pub(crate) mod trust;
+
+#[cfg(test)]
+pub(crate) mod test_sftp;
 
 use std::{
     io,
@@ -66,11 +76,13 @@ pub struct Session {
     direct_endpoint: Option<endpoint::Endpoint>,
     host_key: PublicKey,
     authentication: Option<Authentication>,
+    server_software: Arc<OnceLock<Option<String>>>,
+    symlink_order: Option<SymlinkOrder>,
     key_policy: config::KeyPolicy,
     ignore: Box<tokio::sync::Mutex<sftp::rules::Cache>>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum Authentication {
     Password,
     Key(russh::keys::ssh_key::Fingerprint),
@@ -79,7 +91,7 @@ pub(crate) enum Authentication {
     PasswordMfa,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct FilesystemIdentity {
     pub host_key: russh::keys::ssh_key::Fingerprint,
     pub authentication: Authentication,
@@ -103,7 +115,7 @@ impl Session {
         let mut session = Self::negotiate(
             host,
             port,
-            PinnedHost::Pinned(trusted_key),
+            PinnedHost::pinned(trusted_key),
             &russh::Preferred::DEFAULT,
             None,
             Default::default(),
@@ -127,10 +139,11 @@ impl Session {
         key_policy: config::KeyPolicy,
     ) -> io::Result<Self> {
         let config = check.config(preferred.clone())?;
-        let proof = match &check {
-            PinnedHost::Pinned(key) => Ok(key.clone()),
-            PinnedHost::Known(_, observation, _) => Err(observation.clone()),
+        let proof = match &check.trust {
+            HostTrust::Pinned(key) => Ok(key.clone()),
+            HostTrust::Known(_, observation, _) => Err(observation.clone()),
         };
+        let server_software = Arc::clone(&check.server_software);
         let handle = timeout(CONNECT_TIMEOUT, async {
             match via {
                 Some(parent) => handshake::forward(config, (host, port), check, parent).await,
@@ -156,6 +169,8 @@ impl Session {
             direct_endpoint: None,
             host_key,
             authentication: None,
+            server_software,
+            symlink_order: None,
             key_policy,
             ignore: Default::default(),
         })
@@ -305,7 +320,12 @@ enum HostObservation {
     Prohibited,
 }
 
-enum PinnedHost {
+struct PinnedHost {
+    trust: HostTrust,
+    server_software: Arc<OnceLock<Option<String>>>,
+}
+
+enum HostTrust {
     Pinned(PublicKey),
     Known(
         trust::Records,
@@ -324,9 +344,9 @@ impl client::Handler for PinnedHost {
         let PublicKeyOrCertificate::PublicKey { key, .. } = presented else {
             return Ok(false);
         };
-        match self {
-            Self::Pinned(trusted) => Ok(trusted.key_data() == key.key_data()),
-            Self::Known(records, observation, policy) => {
+        match &self.trust {
+            HostTrust::Pinned(trusted) => Ok(trusted.key_data() == key.key_data()),
+            HostTrust::Known(records, observation, policy) => {
                 if !policy.permits_host_key(key) {
                     let _ = observation.set(HostObservation::Prohibited);
                     return Ok(false);
@@ -343,9 +363,42 @@ impl client::Handler for PinnedHost {
             }
         }
     }
+
+    async fn kex_done(
+        &mut self,
+        _: Option<&[u8]>,
+        _: &russh::Names,
+        session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        // Russh verifies the exchange signature and pinned host key before the
+        // first callback. The signed exchange hash includes the server SSH ID.
+        self.server_software.get_or_init(|| {
+            let identification = std::str::from_utf8(session.remote_sshid()).ok()?;
+            symlink::software(identification).map(str::to_owned)
+        });
+        Ok(())
+    }
 }
 
 impl PinnedHost {
+    fn pinned(key: PublicKey) -> Self {
+        Self {
+            trust: HostTrust::Pinned(key),
+            server_software: Default::default(),
+        }
+    }
+
+    fn known(
+        records: trust::Records,
+        observation: Arc<OnceLock<HostObservation>>,
+        policy: config::KeyPolicy,
+    ) -> Self {
+        Self {
+            trust: HostTrust::Known(records, observation, policy),
+            server_software: Default::default(),
+        }
+    }
+
     fn config(&self, preferred: russh::Preferred) -> io::Result<client::Config> {
         // Authentication has its own deadlines for network replies and user input.
         // Russh keepalives monitor idle connections after authentication.
@@ -357,9 +410,9 @@ impl PinnedHost {
         };
         let preferred = config.preferred.key.to_mut();
         preferred.retain(modern_host_key);
-        match self {
-            Self::Pinned(key) => preferred.retain(|candidate| agrees(key, candidate)),
-            Self::Known(records, _, _) => {
+        match &self.trust {
+            HostTrust::Pinned(key) => preferred.retain(|candidate| agrees(key, candidate)),
+            HostTrust::Known(records, _, _) => {
                 preferred.sort_by_key(|candidate| {
                     !records.keys().iter().any(|key| agrees(key, candidate))
                 });

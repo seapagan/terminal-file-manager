@@ -113,9 +113,9 @@ async fn multi_hop_authenticates_each_server_and_reuses_the_complete_route() {
         ("SSH password authentication", &password),
         ("Secret code", "office\tsecret?123\r"),
         ("One-time code", "987654\r"),
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", "lab\r"),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     assert!(
         !output.contains(PASSWORD) && !output.contains("secret?123") && !output.contains("987654")
@@ -143,11 +143,11 @@ async fn single_hop_recovers_once_for_both_panes_using_the_original_route() {
     browser.until(&[
         OPEN[0],
         OPEN[1],
-        ("SSH read-only", "\x1bl"),
+        ("SSH files", "\x1bl"),
         ("Go to directory", "\x1b[H\r"),
         ("root-marker", "\t\x1bs"),
         ("Authentication", "lab\r"),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     for path in [HOME, b"/", HOME] {
         completed_listing(&mut listings, "initial", path).await;
@@ -178,7 +178,7 @@ async fn refuses_forwarding_without_connecting_directly() {
         ("Failed to open channel", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!rendered_contains(&output, "SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH files"));
     first.server_finished().await.unwrap();
 }
 
@@ -202,7 +202,7 @@ async fn failed_destination_trust_retires_both_authenticated_jumps() {
         ("SSH host key changed", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!rendered_contains(&output, "SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH files"));
     assert!(matches!(
         target.server_finished().await,
         Err(russh::Error::IO(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof
@@ -227,7 +227,7 @@ async fn refuses_changed_and_revoked_jump_keys_before_the_destination() {
         ("SSH host key changed", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!rendered_contains(&output, "SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH files"));
     fs::write(
         home.root.path().join(".ssh/first-hosts"),
         format!("@revoked first {}\n", first.host_key.to_openssh().unwrap()),
@@ -239,7 +239,7 @@ async fn refuses_changed_and_revoked_jump_keys_before_the_destination() {
         ("SSH host key is revoked", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!rendered_contains(&output, "SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH files"));
     let _ = first.server_finished().await;
 }
 
@@ -268,7 +268,7 @@ async fn cancelling_at_the_second_hop_releases_the_first() {
         ("Secret code", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!rendered_contains(&output, "SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH files"));
     // Russh is waiting for the challenge answer, so cancelling closes the
     // inner transport before the authenticated outer hop disconnects.
     assert!(matches!(
@@ -308,9 +308,9 @@ async fn different_routes_to_one_destination_keep_independent_transports() {
     home.run(&[
         OPEN[0],
         OPEN[1],
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", "alternate\r"),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     for _ in 0..2 {
         expect_event(&mut events, Event::HandleClosed).await;
@@ -337,13 +337,13 @@ async fn first_use_confirms_each_key_and_cancels_an_untrusted_first_hop() {
     let mut cancel = opening.to_vec();
     cancel.push(("local-marker", "q"));
     let output = home.run(&cancel);
-    assert!(!rendered_contains(&output, "SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH files"));
     let output = home.run(&[
         OPEN[0],
         OPEN[1],
         ("Verify SSH host", "\t\r"),
         ("Verify SSH host", "\t\r"),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     assert!(rendered_contains(&output, "Jump host"));
     assert!(!home.root.path().join(".ssh/first-hosts").exists());
@@ -380,13 +380,7 @@ async fn check_jump_challenge_recovery(key_required: bool) {
         ("Secret code", "office\tsecret?123\r"),
         ("One-time code", "987654\r"),
     ];
-    browser.until(&[
-        OPEN[0],
-        OPEN[1],
-        rounds[0],
-        rounds[1],
-        ("SSH read-only", ""),
-    ]);
+    browser.until(&[OPEN[0], OPEN[1], rounds[0], rounds[1], ("SSH files", "")]);
     completed_listing(&mut listings, "initial", HOME).await;
     proxy.change(Route::Relay);
     browser.until(&[("disconnected", "")]);
@@ -422,7 +416,7 @@ async fn revoking_an_inner_jump_blocks_pooled_reuse_and_recovery() {
         "first,middle",
     );
     let mut browser = Browser::new(home.command(), b"\x1b[?1049l");
-    browser.until(&[OPEN[0], OPEN[1], ("SSH read-only", "")]);
+    browser.until(&[OPEN[0], OPEN[1], ("SSH files", "")]);
     assert_eq!(proxy.attempts(), 1);
     fs::write(
         home.root.path().join(".ssh/middle-hosts"),

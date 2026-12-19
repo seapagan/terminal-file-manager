@@ -1,0 +1,424 @@
+use super::super::*;
+use russh_sftp::{
+    de,
+    protocol::{Attrs, Data, ExtendedReply, Handle, Status},
+    server as wire,
+};
+use serde::Deserialize;
+use std::sync::{Arc, Mutex};
+mod ssh;
+mod state_ops;
+pub(super) use ssh::{finish, start};
+
+pub(crate) const SOURCE: &[u8] = b"/parent/source-\xff";
+pub(crate) const FINAL: &[u8] = b"/parent/destination-\xfe";
+pub(super) const SOURCE_HANDLE: &[u8] = b"src-\xff";
+pub(super) const STAGE_HANDLE: &[u8] = b"stage-\xfe";
+pub(crate) const CONTENT: &[u8] = b"remote payload";
+pub(crate) const EMPTY_FILE: &[u8] = b"/parent/empty-file";
+
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Fault {
+    #[default]
+    None,
+    Truncated,
+    Changed,
+    ShortCopy,
+    Corrupt,
+    MetadataUnsupported,
+    CopyRejected,
+    CopyUnknown,
+    SharedHandle,
+    EmptyRead,
+    OversizedRead,
+    ReadDenied,
+    SourceOpenDenied,
+    SourceFstatDenied,
+    StageOpenDenied,
+    StageOpenLost,
+    SourceCloseDenied,
+    StageCloseDenied,
+    StageCloseLost,
+    WriteDenied,
+    WriteLost,
+    MetadataDenied,
+    MetadataLost,
+    MetadataIgnored,
+    SyncDenied,
+    SyncLost,
+    StageFstatDenied,
+    StageLookupDenied,
+    StageChanged,
+    SourceRereadDenied,
+    StageRereadDenied,
+    InitDenied,
+    LimitsDenied,
+    StageHandleMode,
+}
+
+pub(crate) struct State {
+    pub(super) revision: Option<&'static str>,
+    pub(crate) fault: Fault,
+    pub(super) size: u64,
+    pub(super) stage: Option<SftpString>,
+    pub(crate) published: bool,
+    pub(crate) bytes: Vec<u8>,
+    pub(super) reads: Vec<(SftpHandle, u64, u32)>,
+    pub(crate) writes: usize,
+    pub(crate) copies: Vec<(u64, u64)>,
+    pub(super) closes: Vec<SftpHandle>,
+    pub(super) opens: usize,
+    pub(super) subsystems: usize,
+    pub(super) cancel_on_copy: Option<oneshot::Sender<()>>,
+    pub(super) modified: bool,
+    pub(super) metadata: FileAttributes,
+    pub(super) packet_limit: Option<u64>,
+    pub(super) read_limit: u64,
+    pub(super) write_limit: u64,
+    pub(super) stage_handle: &'static [u8],
+    pub(super) advertise_sync: bool,
+    pub(super) syncs: usize,
+    pub(super) cancel_after: Option<(Boundary, oneshot::Sender<()>)>,
+    pub(super) stat_fault: Option<(&'static [u8], usize)>,
+    pub(super) stats: Vec<SftpString>,
+    pub(super) hold_source_close: Option<oneshot::Receiver<()>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Boundary {
+    Read,
+    SourceFstat,
+    SourceLookup,
+    Write,
+    SourceClose,
+    StageLookup,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            revision: Some("1"),
+            fault: Fault::None,
+            size: CONTENT.len() as u64,
+            stage: None,
+            published: false,
+            bytes: Vec::new(),
+            reads: Vec::new(),
+            writes: 0,
+            copies: Vec::new(),
+            closes: Vec::new(),
+            opens: 0,
+            subsystems: 0,
+            cancel_on_copy: None,
+            modified: false,
+            packet_limit: None,
+            read_limit: 0,
+            write_limit: 0,
+            stage_handle: STAGE_HANDLE,
+            advertise_sync: false,
+            syncs: 0,
+            cancel_after: None,
+            stat_fault: None,
+            stats: Vec::new(),
+            hold_source_close: None,
+            metadata: FileAttributes {
+                permissions: Some(0o100600),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+pub(crate) fn source_attrs(size: u64) -> FileAttributes {
+    FileAttributes {
+        size: Some(size),
+        permissions: Some(0o100640),
+        atime: Some(5),
+        mtime: Some(7),
+        ..Default::default()
+    }
+}
+
+#[derive(Clone)]
+struct Wire(Arc<Mutex<State>>);
+
+pub(crate) fn adapter_peer(
+    state: State,
+) -> (
+    impl wire::Handler + Clone + Send + 'static,
+    Arc<Mutex<State>>,
+) {
+    let state = Arc::new(Mutex::new(state));
+    (Wire(Arc::clone(&state)), state)
+}
+
+impl wire::Handler for Wire {
+    type Error = wire::StatusReply;
+
+    fn unimplemented(&self) -> Self::Error {
+        panic!("unexpected SFTP request")
+    }
+
+    async fn init(
+        &mut self,
+        _: u32,
+        _: std::collections::HashMap<String, String>,
+    ) -> Result<Version, Self::Error> {
+        let mut version = Version::new();
+        let state = self.0.lock().unwrap();
+        if matches!(state.fault, Fault::InitDenied) {
+            return Err(StatusCode::PermissionDenied.into());
+        }
+        if state.packet_limit.is_some() || matches!(state.fault, Fault::LimitsDenied) {
+            version
+                .extensions
+                .insert(extensions::LIMITS.into(), "1".into());
+        }
+        if state.advertise_sync {
+            version
+                .extensions
+                .insert(extensions::FSYNC.into(), "1".into());
+        }
+        if let Some(revision) = state.revision {
+            version.extensions.insert(COPY_DATA.into(), revision.into());
+        }
+        Ok(version)
+    }
+
+    async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
+        let mut state = self.0.lock().unwrap();
+        if state.record_stat(&path) {
+            return Err(StatusCode::PermissionDenied.into());
+        }
+        match path.as_bytes() {
+            b"/" | b"/parent" => Ok(Attrs {
+                id,
+                attrs: FileAttributes {
+                    permissions: Some(0o40755),
+                    ..Default::default()
+                },
+            }),
+            SOURCE => {
+                state.cancel_at(Boundary::SourceLookup);
+                Ok(state.attributes(id, true))
+            }
+            EMPTY_FILE if state.published => Ok(state.attributes(id, false)),
+            FINAL | EMPTY_FILE => Err(StatusCode::NoSuchFile.into()),
+            _ if state.stage.as_ref() == Some(&path) => state.stage_lookup(id),
+            _ => panic!("unexpected LSTAT path: {path:?}"),
+        }
+    }
+
+    async fn rename(
+        &mut self,
+        id: u32,
+        source: SftpString,
+        destination: SftpString,
+    ) -> Result<Status, Self::Error> {
+        let mut state = self.0.lock().unwrap();
+        assert_eq!(destination.as_bytes(), EMPTY_FILE);
+        assert_eq!(state.stage.take(), Some(source));
+        assert!(!std::mem::replace(&mut state.published, true));
+        Ok(ok(id))
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        flags: OpenFlags,
+        attrs: FileAttributes,
+    ) -> Result<Handle, Self::Error> {
+        let mut state = self.0.lock().unwrap();
+        state.opens += 1;
+        let handle = if flags.bits() == OpenFlags::READ.bits() {
+            if path.as_bytes() == SOURCE {
+                if matches!(state.fault, Fault::SourceOpenDenied) {
+                    return Err(StatusCode::PermissionDenied.into());
+                }
+                SOURCE_HANDLE
+            } else {
+                assert_eq!(state.stage.as_ref(), Some(&path));
+                state.stage_handle
+            }
+        } else {
+            assert_eq!(
+                flags.bits(),
+                (OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE).bits()
+            );
+            assert_eq!(attrs.permissions, Some(0o600));
+            assert!(path.as_bytes().starts_with(b"/parent/.tfm-stage-"));
+            if matches!(state.fault, Fault::StageOpenDenied) {
+                return Err(StatusCode::PermissionDenied.into());
+            }
+            assert!(state.stage.replace(path).is_none());
+            if matches!(state.fault, Fault::StageOpenLost) {
+                return Err(StatusCode::ConnectionLost.into());
+            }
+            if matches!(state.fault, Fault::SharedHandle) {
+                SOURCE_HANDLE
+            } else {
+                state.stage_handle
+            }
+        };
+        Ok(Handle {
+            id,
+            handle: handle.into(),
+        })
+    }
+
+    async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
+        let source = handle.as_bytes() == SOURCE_HANDLE;
+        let (fault, hold) = {
+            let mut state = self.0.lock().unwrap();
+            state.closes.push(handle);
+            if source {
+                state.cancel_at(Boundary::SourceClose);
+            }
+            (
+                state.fault,
+                source.then(|| state.hold_source_close.take()).flatten(),
+            )
+        };
+        if let Some(hold) = hold {
+            let _ = hold.await;
+        }
+        match (source, fault) {
+            (true, Fault::SourceCloseDenied) | (false, Fault::StageCloseDenied) => {
+                Err(StatusCode::PermissionDenied.into())
+            }
+            (false, Fault::StageCloseLost) => Err(StatusCode::ConnectionLost.into()),
+            _ => Ok(ok(id)),
+        }
+    }
+
+    async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, Self::Error> {
+        let mut state = self.0.lock().unwrap();
+        let source = handle.as_bytes() == SOURCE_HANDLE;
+        assert!(source || handle.as_bytes() == state.stage_handle);
+        if source {
+            state.cancel_at(Boundary::SourceFstat);
+            if matches!(state.fault, Fault::SourceFstatDenied) {
+                return Err(StatusCode::PermissionDenied.into());
+            }
+        } else if matches!(state.fault, Fault::StageFstatDenied) {
+            return Err(StatusCode::PermissionDenied.into());
+        }
+        let mut response = state.attributes(id, source);
+        if !source && matches!(state.fault, Fault::StageHandleMode) {
+            response.attrs.permissions = Some(0o100666);
+        }
+        Ok(response)
+    }
+
+    async fn fsetstat(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        mut attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        let mut state = self.0.lock().unwrap();
+        assert_eq!(handle.as_bytes(), state.stage_handle);
+        match state.fault {
+            Fault::MetadataUnsupported => return Err(StatusCode::OpUnsupported.into()),
+            Fault::MetadataDenied => return Err(StatusCode::PermissionDenied.into()),
+            Fault::MetadataLost => return Err(StatusCode::ConnectionLost.into()),
+            Fault::MetadataIgnored => return Ok(ok(id)),
+            _ => {}
+        }
+        attrs.permissions = attrs.permissions.map(|mode| 0o100000 | mode);
+        state.metadata = attrs;
+        Ok(ok(id))
+    }
+
+    async fn read(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        len: u32,
+    ) -> Result<Data, Self::Error> {
+        let mut state = self.0.lock().unwrap();
+        state.reads.push((handle.clone(), offset, len));
+        state.cancel_at(Boundary::Read);
+        state.read_payload(id, &handle, offset as usize, len)
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        bytes: Vec<u8>,
+    ) -> Result<Status, Self::Error> {
+        let mut state = self.0.lock().unwrap();
+        assert_eq!(handle.as_bytes(), state.stage_handle);
+        state.writes += 1;
+        assert_eq!(offset, state.bytes.len() as u64);
+        if matches!(state.fault, Fault::WriteDenied) {
+            return Err(StatusCode::PermissionDenied.into());
+        }
+        state.bytes.extend(bytes);
+        state.cancel_at(Boundary::Write);
+        if matches!(state.fault, Fault::Changed) {
+            state.modified = true;
+        }
+        if matches!(state.fault, Fault::WriteLost) {
+            return Err(StatusCode::ConnectionLost.into());
+        }
+        Ok(ok(id))
+    }
+
+    async fn extended(
+        &mut self,
+        id: u32,
+        extension: String,
+        data: Vec<u8>,
+    ) -> Result<Packet, Self::Error> {
+        match extension.as_str() {
+            extensions::LIMITS => return self.0.lock().unwrap().limits(id, &data),
+            extensions::FSYNC => return self.0.lock().unwrap().sync(id, data),
+            _ => assert_eq!(extension, COPY_DATA),
+        }
+        let request = de::from_bytes::<CopyRequest>(&mut data.into()).unwrap();
+        let mut state = self.0.lock().unwrap();
+        assert_eq!(request.source.as_bytes(), SOURCE_HANDLE);
+        assert_eq!(request.stage.as_bytes(), state.stage_handle);
+        assert_eq!(request.source_offset, request.stage_offset);
+        assert_ne!(request.length, 0);
+        state.copies.push((request.source_offset, request.length));
+        if matches!(state.fault, Fault::CopyRejected) {
+            return Err(StatusCode::OpUnsupported.into());
+        }
+        state.apply_copy(request.length);
+        if let Some(cancel) = state.cancel_on_copy.take() {
+            cancel.send(()).unwrap();
+        }
+        if matches!(state.fault, Fault::CopyUnknown) {
+            return Ok(ExtendedReply {
+                id,
+                data: Vec::new(),
+            }
+            .into());
+        }
+        Ok(ok(id).into())
+    }
+}
+
+#[derive(Deserialize)]
+struct CopyRequest {
+    source: SftpHandle,
+    source_offset: u64,
+    length: u64,
+    stage: SftpHandle,
+    stage_offset: u64,
+}
+
+fn ok(id: u32) -> Status {
+    Status {
+        id,
+        status_code: StatusCode::Ok,
+        error_message: String::new(),
+        language_tag: String::new(),
+    }
+}

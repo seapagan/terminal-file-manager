@@ -30,7 +30,7 @@ prepare() {
     prepare_keys "$password" "$passphrase"
     chmod 755 "$seed"
     cp /opt/tfm-ssh/{layout,sftpgo}.sh "$seed"
-    printf '{"version":16,"users":[{"id":1,"status":1,"username":"tfm","password":"%s","home_dir":"/tmp/tfm-home","public_keys":["%s","%s"],"permissions":{"/":["list","download"],"/suite/staging":["list","download","upload","rename","overwrite"]}}]}\n' \
+    printf '{"version":16,"users":[{"id":1,"status":1,"username":"tfm","password":"%s","home_dir":"/tmp/tfm-home","public_keys":["%s","%s"],"permissions":{"/":["list","download"],"/suite/staging":["list","download","upload","rename","overwrite"],"/suite/staging/transfers":["list","download","upload","create_dirs","rename","overwrite","delete","chmod","chtimes"]}}]}\n' \
         "$(cat "$seed/password")" "$(cat "$root/client.pub")" "$(cat "$root/encrypted.pub")" > "$seed/users.json"
     chmod 644 "$seed"/{password,host,jump-mfa,jump-entry,authorized_keys,users.json,layout.sh,sftpgo.sh}
     ssh-agent -a "$SSH_AUTH_SOCK" >/dev/null
@@ -57,12 +57,22 @@ run_counted_contract() {
     local expected=$1 seconds=$2 result
     shift 2
     result=$(mktemp "$root/contract.XXXXXXXX")
-    timeout -k 5s "$seconds" /opt/tfm-ssh/contract "$@" | tee "$result"
+    timeout -k 5s "$seconds" /opt/tfm-ssh/contract "$@" 2>&1 | bash "$0" redact | tee "$result"
     if [[ $(grep -c "^test result: ok\. $expected passed; 0 failed; 0 ignored;" "$result") != 1 ]]; then
         printf 'SSH fixture expected %s successful scenarios for %s\n' "$expected" "$*" >&2
         return 1
     fi
     rm -- "$result"
+}
+
+run_trash_contract() {
+    export TFM_SSH_INTEROP_HOST=server TFM_SSH_INTEROP_ROOT="$root"
+    export TFM_SSH_INTEROP_PORT=2026 TFM_SSH_INTEROP_TRASH_RESTRICTED_PORT=2025
+    export TFM_SSH_INTEROP_CLIENT=/opt/tfm-ssh/tfm
+    wait_for_ssh 2025
+    wait_for_ssh 2026
+    run_counted_contract 4 160s --ignored --test-threads=1 --exact \
+        interoperability::trash::{writable_home_trash_initializes_and_restores_broken_link,volume_trash_restores_broken_link,restricted_trash_preserves_source,unavailable_volume_preserves_source}
 }
 
 run_contract() {
@@ -71,20 +81,47 @@ run_contract() {
         missing=1
         export TFM_SSH_INTEROP_RELATIVE_READLINK=0
     fi
+    if [[ "$1" == sftpgo* ]]; then
+        export TFM_SSH_INTEROP_SFTPGO=1
+    fi
     export TFM_SSH_INTEROP_HOST=server TFM_SSH_INTEROP_PORT=2022 TFM_SSH_INTEROP_ROOT="$root"
     export TFM_SSH_INTEROP_MISSING_METADATA="$missing" TFM_SSH_INTEROP_CLIENT=/opt/tfm-ssh/tfm
     TFM_SSH_INTEROP_PASSPHRASE=$(cat "$root/passphrase")
     export TFM_SSH_INTEROP_PASSPHRASE
     wait_for_ssh 2022
-    run_counted_contract 7 90s --ignored --test-threads=1 --show-output --exact \
-        interoperability::{authentication,browsing,host_identity,listings,recovery} \
-        interoperability::primitives::{read_primitives,staging_primitives}
     if [[ "$1" == debian ]]; then
+        wait_for_ssh 2022 relay
+        run_counted_contract 1 55s --ignored --exact interoperability::transfers::explicit_two_server_relay
+    fi
+    run_counted_contract 8 90s --ignored --test-threads=1 --show-output --exact \
+        interoperability::{authentication,browsing,host_identity,listings,recovery} \
+        interoperability::primitives::{read_primitives,staging_primitives} \
+        interoperability::transfers::local_ssh_moves_round_trip
+    case "$1" in
+        ubuntu|debian|fedora|almalinux|arch|alpine|opensuse)
+            run_counted_contract 1 45s --ignored --exact interoperability::transfers::openssh_uploads_symlinks
+            ;;
+    esac
+    if [[ "$1" == sftpgo-2.8 ]]; then
+        run_counted_contract 1 45s --ignored --exact interoperability::mutations::sftpgo_restores_unreadable_file_permissions
+    fi
+    if [[ "$1" == debian ]]; then
+        run_counted_contract 1 45s --ignored --exact interoperability::transfers::same_host_native_routes
         wait_for_ssh 2023
         wait_for_ssh 2024
+        wait_for_ssh 2025
         TFM_SSH_INTEROP_PORT=2023 \
             run_counted_contract 1 30s --ignored --exact openssh_mfa
         run_counted_contract 1 45s --ignored --exact openssh_proxyjump
+        TFM_SSH_INTEROP_PORT=2025 \
+            run_counted_contract 1 45s --ignored --exact interoperability::primitives::extension_free_staging
+        TFM_SSH_INTEROP_PORT=2025 TFM_SSH_INTEROP_MUTATION_OBSERVER_PORT=2022 \
+            run_counted_contract 1 65s --ignored --exact interoperability::mutations::standalone_mutations
+        TFM_SSH_INTEROP_PORT=2025 \
+            run_counted_contract 1 45s --ignored --exact interoperability::transfers::openssh_uploads_symlinks
+        TFM_SSH_INTEROP_PORT=2025 \
+            run_counted_contract 1 45s --ignored --exact interoperability::transfers::same_host_one_slot_stream
+        run_trash_contract
     fi
 }
 
@@ -221,6 +258,7 @@ case "$1" in
     totp) totp ;;
     totp-qr) totp_qr ;;
     run) run_contract "$2" ;;
+    run-trash) run_trash_contract ;;
     redact)
         TFM_FIXTURE_PASSWORD=$(cat "$seed/password") TFM_FIXTURE_PASSPHRASE=$(cat "$root/passphrase") \
             awk '

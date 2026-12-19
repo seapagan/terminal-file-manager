@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const PRIVATE_MODE: u32 = 0o700;
+
 impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
     pub(super) fn directory(
         &mut self,
@@ -24,9 +26,8 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         }
         let mut target = crate::fs::inspect(destination);
         let guards = [source_parents, target_parents];
-        result.recovery = Some(Box::new(crate::operations::Recovery::directory(
-            source, &target, &guards,
-        )));
+        let evidence = super::super::recovery::NativeRecovery::directory(source, &target, &guards);
+        result.recovery = Some(crate::operations::Recovery::Native(Box::new(evidence)));
         let complete = self.children(source, &target, depth, [&guards[0], &guards[1]])?;
         if !complete {
             return Err(safety::changed(
@@ -39,7 +40,11 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
             [&guards[0], &guards[1]],
             result.created_directory,
         );
-        if let Some(evidence) = &mut result.recovery {
+        if let Some(evidence) = result
+            .recovery
+            .as_mut()
+            .and_then(crate::operations::Recovery::native_mut)
+        {
             evidence.committed = Some(target);
         }
         finished
@@ -86,7 +91,11 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         self.check_cancel()?;
         guards[1].validate()?;
         safety::revalidate(target, false)?;
-        finish_permissions(source, target, created, guards[0])?;
+        if created {
+            guards[0].validate()?;
+            safety::revalidate(source, false)?;
+            set_directory_permissions(source, target)?;
+        }
         if self.plan.operation == Operation::Move {
             self.remove_directory(source, target, guards)?;
         }
@@ -119,29 +128,20 @@ fn create_directory(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(path)
+        fs::DirBuilder::new().mode(PRIVATE_MODE).create(path)
     }
     #[cfg(not(unix))]
     fs::create_dir(path)
 }
 
-fn finish_permissions(
-    source: &Entry,
-    target: &mut Entry,
-    created: bool,
-    source_parents: &Parents,
-) -> Result<()> {
-    if created {
-        source_parents.validate()?;
-        safety::revalidate(source, false)?;
-        let file = crate::operations::mutations::open_attributes(target)?;
-        safety::opened_object(target, &file)?;
-        crate::operations::mutations::set_attributes(&file, directory_permissions(source, &file)?)?;
-        let mut expected = target.clone();
-        update_permission_attributes(source, &mut expected)?;
-        safety::revalidate(&expected, false)?;
-        *target = expected;
-    }
+fn set_directory_permissions(source: &Entry, target: &mut Entry) -> Result<()> {
+    let file = crate::operations::mutations::open_attributes(target)?;
+    safety::opened_object(target, &file)?;
+    crate::operations::mutations::set_attributes(&file, directory_permissions(source, &file)?)?;
+    let mut expected = target.clone();
+    update_permission_attributes(source, &mut expected)?;
+    safety::revalidate(&expected, false)?;
+    *target = expected;
     Ok(())
 }
 
@@ -188,7 +188,10 @@ fn update_permission_attributes(source: &Entry, target: &mut Entry) -> Result<()
 
 pub(super) fn failure(result: &EntryResult, mut error: Failure, unknown_children: bool) -> Failure {
     if result.kind == EntryKind::Directory
-        && let Some(evidence) = &result.recovery
+        && let Some(evidence) = result
+            .recovery
+            .as_ref()
+            .and_then(crate::operations::Recovery::native)
     {
         error.outcome = if unknown_children
             || error.outcome == Outcome::OutcomeUnknown
