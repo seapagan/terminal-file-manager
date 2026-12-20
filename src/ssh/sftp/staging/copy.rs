@@ -24,6 +24,9 @@ impl Session {
         streamed: bool,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<SftpStage<'_>, SftpStageFailure> {
+        self.validate_mutation_path(source)
+            .and_then(|()| self.validate_mutation_path(destination))
+            .map_err(|error| stage_failure(destination.into(), WriterProgress::default(), error))?;
         let path = private_sibling(destination)
             .map(SftpString::from)
             .map_err(|error| stage_failure(destination.into(), WriterProgress::default(), error))?;

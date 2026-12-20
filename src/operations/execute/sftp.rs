@@ -278,7 +278,11 @@ impl<T: TransferTransport> Worker<'_, T> {
             Err(error) => match &self.plan.sftp {
                 Some(plan) if plan.route == SftpRoute::Download => {
                     if let Some(parent) = self.plan.destination.as_deref() {
-                        self.rename_download(source, parent, error)
+                        self.review_destination_name(
+                            source,
+                            &OperationPath::Local(parent.into()),
+                            error,
+                        )
                     } else {
                         Err(error.into())
                     }
@@ -328,7 +332,11 @@ impl<T: TransferTransport> Worker<'_, T> {
         if source.path.as_local().is_some() {
             self.mounts.reject(&source.entry)?;
         }
-        self.attempt(source, destination, depth, result).await
+        let Some(destination) = self.qualify_destination(&source.entry, destination)? else {
+            result.outcome = Outcome::Skipped;
+            return Ok(());
+        };
+        self.attempt(source, &destination, depth, result).await
     }
 
     async fn transfer_resolved(

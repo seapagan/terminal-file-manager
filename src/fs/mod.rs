@@ -21,6 +21,43 @@ pub use totals::{Totals, totals};
 
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 
+pub(crate) fn win32_name_error(text: &str) -> Option<&'static str> {
+    if matches!(text, "" | "." | "..") || text.contains(['/', '\\', '\0']) {
+        return Some("Enter one Windows file name without path separators, NUL, or dot components");
+    }
+    if text.ends_with(['.', ' ']) {
+        return Some("Windows file names cannot end with a dot or space");
+    }
+    if text.chars().any(|c| c < ' ' || "<>:\"|?*".contains(c)) {
+        return Some("Windows file names cannot contain control characters or < > : \" | ? *");
+    }
+    if ["CONIN$", "CONOUT$"]
+        .iter()
+        .any(|name| text.eq_ignore_ascii_case(name))
+    {
+        return Some("Choose another file name; this is a reserved Windows device name");
+    }
+    let stem = text
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        })
+    {
+        return Some("Choose another file name; this is a reserved Windows device name");
+    }
+    None
+}
+
 /// No-follow classification; links may be entered but never recursively scanned.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum EntryKind {

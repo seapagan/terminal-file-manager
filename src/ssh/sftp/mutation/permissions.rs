@@ -16,6 +16,7 @@ impl Session {
         mode: u32,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<(), SftpMutation> {
+        self.validate_mutation_path(path)?;
         let mut change = PermissionChange::new(path, expected, link_target, mode)?;
         change.win32 = self.is_win32_openssh();
         self.sftp_mutation(cancelled, async |sftp, version, _, pending| {

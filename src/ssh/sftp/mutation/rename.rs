@@ -17,6 +17,8 @@ impl Session {
         previous: Option<&FileAttributes>,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<(), SftpMutation> {
+        self.validate_mutation_path(source)?;
+        self.validate_mutation_path(destination)?;
         let rename = Rename::new(
             source,
             expected,

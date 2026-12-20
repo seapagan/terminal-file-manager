@@ -7,6 +7,9 @@ pub(super) mod tests;
 
 pub(super) trait TransferTransport: Sized {
     fn is_closed(&self) -> bool;
+    fn is_win32_openssh(&self) -> bool {
+        false
+    }
     async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes>;
     async fn read_link(&self, path: &[u8]) -> io::Result<SftpString>;
     async fn list(
@@ -85,6 +88,10 @@ pub(super) trait TransferTransport: Sized {
 impl TransferTransport for Session {
     fn is_closed(&self) -> bool {
         Session::is_closed(self)
+    }
+
+    fn is_win32_openssh(&self) -> bool {
+        Session::is_win32_openssh(self)
     }
 
     async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes> {

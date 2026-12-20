@@ -58,8 +58,17 @@ pub enum Event {
         source: Box<Entry>,
         reason: String,
         text: String,
+        win32_remote: bool,
         editor: crate::editor::Editor,
     },
+}
+
+pub(crate) fn destination_name_error(text: &str, win32_remote: bool) -> Option<&'static str> {
+    if win32_remote {
+        crate::fs::win32_name_error(text)
+    } else {
+        super::plan::file_name_error(text.as_ref())
+    }
 }
 
 impl Event {

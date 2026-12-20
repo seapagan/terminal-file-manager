@@ -324,6 +324,7 @@ pub(super) fn destination_name_rows(event: &crate::operations::Event) -> Vec<Row
         source,
         reason,
         text,
+        win32_remote,
         editor,
     } = event
     else {
@@ -338,7 +339,7 @@ pub(super) fn destination_name_rows(event: &crate::operations::Event) -> Vec<Row
         Row::plain(reason),
         Row::field("Destination name", text, 0, true).editor(editor),
     ];
-    if let Some(error) = crate::operations::file_name_error(text.as_str().as_ref()) {
+    if let Some(error) = crate::operations::destination_name_error(text, *win32_remote) {
         rows.push(Row::styled(error, Role::Error));
     }
     rows

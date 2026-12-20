@@ -18,14 +18,15 @@ impl Session {
     ) -> Result<SftpStage<'_>, SftpStageFailure> {
         let path = SftpString::from(stage);
         let target = SftpString::from(target);
-        validate_operands(destination, stage, target.as_bytes()).map_err(|error| {
-            SftpStageFailure {
+        self.validate_mutation_path(destination)
+            .and_then(|()| self.validate_mutation_path(stage))
+            .and_then(|()| validate_operands(destination, stage, target.as_bytes()))
+            .map_err(|error| SftpStageFailure {
                 path: path.clone(),
                 writer: SftpWriterState::Absent,
                 acknowledged_bytes: 0,
                 error,
-            }
-        })?;
+            })?;
 
         let (result, progress) = self
             .sftp_mutation(cancelled, async |sftp, version, _, pending| {

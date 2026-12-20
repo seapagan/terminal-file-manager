@@ -57,14 +57,15 @@ async fn invalid_operands_send_no_path_requests() {
             SftpWriterState::Absent,
             0,
         );
-        if destination == b"relative" {
+        let invalid_path = destination == b"relative" || source == b"/parent/../source";
+        if invalid_path {
             assert_eq!(failure.path.as_bytes(), destination);
         }
         {
             let state = state.lock().unwrap();
             assert!(state.stats.is_empty());
             assert_eq!(state.opens, 0);
-            assert_eq!(state.subsystems, usize::from(destination != b"relative"));
+            assert_eq!(state.subsystems, usize::from(!invalid_path));
         }
         finish(session, peer).await;
     }

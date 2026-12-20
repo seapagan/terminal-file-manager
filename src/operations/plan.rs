@@ -322,16 +322,26 @@ impl Plan {
     }
 
     fn validate_incoming_name(&self) -> super::safety::Result<()> {
-        if let Some(name) = &self.incoming_name {
-            let mut parts = std::path::Path::new(name).components();
-            if self.operands.len() != 1
-                || !matches!(parts.next(), Some(std::path::Component::Normal(_)))
-                || parts.next().is_some()
-            {
-                return Err(invalid("Incoming name must be one filename for one operand").into());
-            }
+        let Some(name) = &self.incoming_name else {
+            return Ok(());
+        };
+        if self.operands.len() != 1 {
+            return Err(invalid("Incoming name must be one filename for one operand").into());
         }
-        Ok(())
+        if let Some(root) = self
+            .sftp
+            .as_ref()
+            .and_then(|plan| plan.destination.as_ref())
+        {
+            root.child(super::backend::native_protocol_name(name)?)?;
+            return Ok(());
+        }
+        let mut parts = std::path::Path::new(name).components();
+        if matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none() {
+            Ok(())
+        } else {
+            Err(invalid("Incoming name must be one filename for one operand").into())
+        }
     }
 }
 
@@ -347,35 +357,8 @@ pub(crate) fn file_name_error(name: &std::ffi::OsStr) -> Option<&'static str> {
         let Some(text) = name.to_str() else {
             return Some("Enter a valid Unicode file name on Windows");
         };
-        if text.ends_with(['.', ' ']) {
-            return Some("Windows file names cannot end with a dot or space");
-        }
-        if text.chars().any(|c| c < ' ' || "<>:\"|?*".contains(c)) {
-            return Some("Windows file names cannot contain control characters or < > : \" | ? *");
-        }
-        if ["CONIN$", "CONOUT$"]
-            .iter()
-            .any(|name| text.eq_ignore_ascii_case(name))
-        {
-            return Some("Choose another file name; this is a reserved Windows device name");
-        }
-        let stem = text
-            .split('.')
-            .next()
-            .unwrap_or("")
-            .trim_end()
-            .to_ascii_uppercase();
-        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || ["COM", "LPT"].iter().any(|prefix| {
-                stem.strip_prefix(prefix).is_some_and(|suffix| {
-                    matches!(
-                        suffix,
-                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                    )
-                })
-            })
-        {
-            return Some("Choose another file name; this is a reserved Windows device name");
+        if let Some(error) = crate::fs::win32_name_error(text) {
+            return Some(error);
         }
     }
     let path = std::path::Path::new(name);

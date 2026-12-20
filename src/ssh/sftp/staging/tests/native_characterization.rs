@@ -228,6 +228,9 @@ async fn characterize_windows_pathnames(ssh: &Session, source: &[u8]) {
         .rposition(|byte| *byte == b'/')
         .unwrap();
     native_separator[separator] = b'\\';
+    let named = ssh.lstat_sftp(source).await.unwrap();
+    let size = named.size.unwrap() as usize;
+    let bytes = ssh.read_sftp_range(source, 0, size, None).await.unwrap();
     for (description, alias) in [
         ("native separator", native_separator),
         ("trailing dot", [source, b"."].concat()),
@@ -236,6 +239,18 @@ async fn characterize_windows_pathnames(ssh: &Session, source: &[u8]) {
     ] {
         let evidence = ssh.inspect_sftp(&alias, None).await;
         println!("Win32 {description}: {evidence:?}");
+        let refusal = ssh
+            .chmod_sftp_operation(&alias, &named, None, 0o400, None)
+            .await;
+        assert!(
+            matches!(refusal, Err(SftpMutation::Failed(error)) if error.kind() == io::ErrorKind::InvalidInput)
+        );
+        let after = ssh.lstat_sftp(source).await.unwrap();
+        assert!(same_stage(&named, &after));
+        assert_eq!(
+            ssh.read_sftp_range(source, 0, size, None).await.unwrap(),
+            bytes
+        );
     }
 }
 

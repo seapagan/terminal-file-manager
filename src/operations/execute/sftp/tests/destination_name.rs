@@ -1,6 +1,57 @@
 use super::*;
 
 #[tokio::test]
+async fn win32_upload_reviews_an_incompatible_destination_name() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("original");
+    fs::write(&source, b"payload").unwrap();
+    for win32 in [false, true] {
+        let mut remote = remote_tree();
+        remote.win32 = win32;
+        remote.directory(b"/target");
+        let mut plan = upload(&source, Operation::Copy);
+        plan.incoming_name = Some(r"a:\report".into());
+        let mut reviewed = false;
+        let record = run(
+            &plan,
+            &remote,
+            &AtomicBool::new(false),
+            |event| match event {
+                Event::DestinationName {
+                    source: incoming,
+                    win32_remote,
+                    ..
+                } => {
+                    assert_eq!(incoming.native_path(), Some(&source));
+                    assert!(win32_remote);
+                    reviewed = true;
+                    Decision::RenameDestination("safe.txt".into())
+                }
+                Event::ReserveDestination(OperationPath::Sftp(path)) => {
+                    assert_eq!(path.as_bytes(), b"/target/safe.txt");
+                    Decision::Replace
+                }
+                _ => Decision::Skip,
+            },
+        )
+        .await;
+        assert_eq!(outcomes(&record), [Outcome::Completed]);
+        assert_eq!(reviewed, win32);
+        let expected: &[u8] = if win32 {
+            b"/target/safe.txt"
+        } else {
+            br"/target/a:\report"
+        };
+        assert_eq!(
+            record.entries[0].destination,
+            Some(OperationPath::Sftp(remote_path(expected)))
+        );
+        assert!(remote.contains(expected));
+        assert_eq!(fs::read(&source).unwrap(), b"payload");
+    }
+}
+
+#[tokio::test]
 async fn download_name_review_reserves_and_publishes_the_chosen_name() {
     let local = tempfile::tempdir().unwrap();
     let remote = remote_tree();
@@ -14,7 +65,7 @@ async fn download_name_review_reserves_and_publishes_the_chosen_name() {
         |event| match event {
             Event::DestinationName { source, text, .. } => {
                 assert_eq!(source.remote_name(), plan.operands[0].remote_name());
-                assert!(crate::operations::file_name_error(text.as_str().as_ref()).is_none());
+                assert!(crate::operations::destination_name_error(&text, false).is_none());
                 Decision::RenameDestination("chosen.txt".into())
             }
             Event::ReserveDestination(path) => {

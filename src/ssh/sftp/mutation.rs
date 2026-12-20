@@ -18,6 +18,7 @@ impl Session {
         permissions: Option<u32>,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<(), SftpMutation> {
+        self.validate_mutation_path(path)?;
         let attrs = FileAttributes {
             permissions,
             ..FileAttributes::default()
@@ -41,6 +42,7 @@ impl Session {
         directory: bool,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<(), SftpMutation> {
+        self.validate_mutation_path(path)?;
         self.sftp_mutation(cancelled, async |sftp, _, _, pending| {
             remove_source(sftp, path, expected, link_target, directory, pending).await
         })

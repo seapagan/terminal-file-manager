@@ -1,5 +1,5 @@
 use super::{Controller, Decision, Event, JobEvent};
-use crate::operations::{State, file_name_error};
+use crate::operations::{State, destination_name_error};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 
 pub(super) fn active(state: &State) -> bool {
@@ -29,11 +29,19 @@ pub(super) fn handle(controller: &mut Controller, event: &Event) {
         .conflicts
         .front_mut()
         .expect("active destination name review");
-    let JobEvent::DestinationName { text, editor, .. } = &mut pending.event else {
+    let JobEvent::DestinationName {
+        text,
+        editor,
+        win32_remote,
+        ..
+    } = &mut pending.event
+    else {
         return;
     };
     let decision = match event {
-        Event::Key(key) if key.kind != KeyEventKind::Release => key_decision(text, editor, *key),
+        Event::Key(key) if key.kind != KeyEventKind::Release => {
+            key_decision(text, editor, *key, *win32_remote)
+        }
         Event::Paste(value) if !value.chars().any(char::is_control) => {
             editor.insert(text, value, 4096);
             None
@@ -51,9 +59,10 @@ fn key_decision(
     text: &mut String,
     editor: &mut crate::editor::Editor,
     key: KeyEvent,
+    win32_remote: bool,
 ) -> Option<Decision> {
     match key.code {
-        KeyCode::Enter if file_name_error(text.as_str().as_ref()).is_none() => {
+        KeyCode::Enter if destination_name_error(text, win32_remote).is_none() => {
             Some(Decision::RenameDestination(text.clone()))
         }
         KeyCode::F(2) => Some(Decision::Skip),

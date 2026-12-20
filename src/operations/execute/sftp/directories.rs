@@ -132,9 +132,11 @@ impl<T: TransferTransport> Worker<'_, T> {
                 .map(OperationPath::Sftp),
         };
         let destination = match (destination, &target.path) {
-            (Err(error), OperationPath::Local(parent)) => {
-                self.rename_download(&child.entry, parent, error)
-            }
+            (Err(error), OperationPath::Local(parent)) => self.review_destination_name(
+                &child.entry,
+                &OperationPath::Local(parent.clone()),
+                error,
+            ),
             (candidate, _) => candidate.map(Some).map_err(Into::into),
         };
         match destination {

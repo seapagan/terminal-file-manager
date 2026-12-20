@@ -2,10 +2,10 @@ use super::*;
 use std::{cmp::Ordering as Age, time::SystemTime};
 
 impl<T: TransferTransport> Worker<'_, T> {
-    pub(super) fn rename_download(
+    pub(super) fn review_destination_name(
         &mut self,
         source: &Entry,
-        parent: &std::path::Path,
+        parent: &OperationPath,
         error: io::Error,
     ) -> Result<Option<OperationPath>> {
         self.check_cancel()?;
@@ -18,24 +18,15 @@ impl<T: TransferTransport> Worker<'_, T> {
             source: Box::new(source.clone()),
             reason: error.to_string(),
             text: text.into(),
+            win32_remote: matches!(parent, OperationPath::Sftp(_)),
             editor: Default::default(),
         });
         self.check_cancel()?;
         match decision {
             Decision::RenameDestination(name) => {
-                if let Some(error) = crate::operations::file_name_error(name.as_ref()) {
-                    return Err(invalid(error).into());
-                }
-                let path = OperationPath::Local(parent.join(name));
-                if !matches!(
-                    (self.notify)(Event::ReserveDestination(path.clone())),
-                    Decision::Replace
-                ) {
-                    return Err(safety::changed(
-                        "Renamed destination claimed by another job",
-                    ));
-                }
-                Ok(Some(path))
+                let path = renamed_child(parent, &name)?;
+                self.reserve_destination(path, "Renamed destination claimed by another job")
+                    .map(Some)
             }
             Decision::Cancel => {
                 self.cancel.store(true, Ordering::Relaxed);
@@ -44,6 +35,30 @@ impl<T: TransferTransport> Worker<'_, T> {
             }
             _ => Ok(None),
         }
+    }
+
+    pub(super) fn qualify_destination(
+        &mut self,
+        source: &Entry,
+        destination: &OperationPath,
+    ) -> Result<Option<OperationPath>> {
+        let OperationPath::Sftp(path) = destination else {
+            return Ok(Some(destination.clone()));
+        };
+        if !self.session_for(path).is_win32_openssh() {
+            return Ok(Some(destination.clone()));
+        }
+        let reason = match std::str::from_utf8(path.filename()) {
+            Ok(name) => crate::fs::win32_name_error(name),
+            Err(_) => Some("Win32 OpenSSH requires Unicode filenames"),
+        };
+        let Some(reason) = reason else {
+            return Ok(Some(destination.clone()));
+        };
+        let parent = path
+            .parent()
+            .ok_or_else(|| invalid("Missing SFTP destination directory"))?;
+        self.review_destination_name(source, &OperationPath::Sftp(parent), invalid(reason))
     }
 
     pub(super) async fn attempt(
@@ -138,15 +153,21 @@ impl<T: TransferTransport> Worker<'_, T> {
             OperationPath::Local(path) => OperationPath::Local(keep_both(path)?),
             OperationPath::Sftp(path) => self.keep_both_remote(path).await?,
         };
+        self.reserve_destination(candidate, "Keep-both destination claimed by another job")
+    }
+
+    fn reserve_destination(
+        &mut self,
+        destination: OperationPath,
+        reason: &str,
+    ) -> Result<OperationPath> {
         if !matches!(
-            (self.notify)(Event::ReserveDestination(candidate.clone())),
+            (self.notify)(Event::ReserveDestination(destination.clone())),
             Decision::Replace
         ) {
-            return Err(safety::changed(
-                "Keep-both destination claimed by another job",
-            ));
+            return Err(safety::changed(reason));
         }
-        Ok(candidate)
+        Ok(destination)
     }
 
     async fn keep_both_remote(&mut self, path: &SftpPath) -> Result<OperationPath> {
@@ -164,6 +185,18 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
         Err(invalid("Keep-both namespace exhausted").into())
     }
+}
+
+fn renamed_child(parent: &OperationPath, name: &str) -> Result<OperationPath> {
+    if let Some(error) =
+        crate::operations::destination_name_error(name, matches!(parent, OperationPath::Sftp(_)))
+    {
+        return Err(invalid(error).into());
+    }
+    Ok(match parent {
+        OperationPath::Local(parent) => OperationPath::Local(parent.join(name)),
+        OperationPath::Sftp(parent) => OperationPath::Sftp(parent.child(name.as_bytes())?),
+    })
 }
 
 fn protected_conflict(

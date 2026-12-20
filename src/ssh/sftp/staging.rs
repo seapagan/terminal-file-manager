@@ -176,12 +176,15 @@ impl Session {
         options: SftpStageOptions,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<SftpStage<'_>, SftpStageFailure> {
-        let path = private_sibling(destination).map_err(|error| SftpStageFailure {
-            path: SftpString::from(destination),
-            writer: SftpWriterState::Absent,
-            acknowledged_bytes: 0,
-            error,
-        })?;
+        let path = self
+            .validate_mutation_path(destination)
+            .and_then(|()| private_sibling(destination))
+            .map_err(|error| SftpStageFailure {
+                path: SftpString::from(destination),
+                writer: SftpWriterState::Absent,
+                acknowledged_bytes: 0,
+                error,
+            })?;
         self.stage_upload(&path, source, size, options, Some(destination), cancelled)
             .await
     }
@@ -196,7 +199,7 @@ impl Session {
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<SftpStage<'_>, SftpStageFailure> {
         let path = SftpString::from(path);
-        let (result, progress) = if let Err(error) = parent(path.as_bytes()) {
+        let (result, progress) = if let Err(error) = self.validate_mutation_path(path.as_bytes()) {
             (Err(error), WriterProgress::default())
         } else {
             self.sftp_mutation(cancelled, async |sftp, version, limits, pending| {
@@ -493,6 +496,29 @@ fn same_read_handle(named: &FileAttributes, handle: &FileAttributes, win32: bool
     same_stage(named, handle)
         // Win32 OpenSSH's read FSTAT projects a regular file as 0666.
         || (win32 && handle.permissions == Some(0o100666) && same_stage_stamp(named, handle))
+}
+
+impl Session {
+    fn validate_mutation_path(&self, path: &[u8]) -> Result<(), SftpMutation> {
+        parent(path)?;
+        if !self.is_win32_openssh() {
+            return Ok(());
+        }
+        for (index, component) in path[1..].split(|&byte| byte == b'/').enumerate() {
+            if index == 0
+                && matches!(component, [drive, b':'] if drive.is_ascii_alphabetic())
+                && path.len() > 4
+            {
+                continue;
+            }
+            let name = std::str::from_utf8(component)
+                .map_err(|_| invalid("Win32 OpenSSH requires Unicode path components"))?;
+            if let Some(error) = crate::fs::win32_name_error(name) {
+                return Err(invalid(error));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn parent(path: &[u8]) -> Result<&[u8], SftpMutation> {

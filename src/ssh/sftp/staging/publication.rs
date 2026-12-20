@@ -81,7 +81,11 @@ impl<'a> SftpStage<'a> {
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<SftpPublication<'a>, Box<(SftpPublicationFailure, Option<Self>)>> {
         let path = SftpString::from(destination);
-        let result = match self.approves(destination, mode) {
+        let result = match self
+            .session
+            .validate_mutation_path(destination)
+            .and_then(|()| self.approves(destination, mode))
+        {
             Ok(()) => {
                 self.session
                     .sftp_mutation(cancelled, async |sftp, version, _, pending| {

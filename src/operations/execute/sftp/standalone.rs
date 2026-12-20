@@ -100,11 +100,24 @@ impl<T: TransferTransport> Worker<'_, T> {
                     .operation_target(approved)?
                     .ok_or_else(|| invalid("Missing SFTP rename destination"))?;
                 result.destination = Some(target.clone());
-                self.attempt(&source, &target, 0, result).await
+                self.rename_entry(&source, &target, result).await
             }
             Operation::Permissions(mode) => self.change_permissions(&source, mode, result).await,
             _ => Err(invalid("Unsupported standalone SFTP operation").into()),
         }
+    }
+
+    async fn rename_entry(
+        &mut self,
+        source: &Item,
+        proposed: &OperationPath,
+        result: &mut EntryResult,
+    ) -> Result<()> {
+        let Some(target) = self.qualify_destination(&source.entry, proposed)? else {
+            result.outcome = Outcome::Skipped;
+            return Ok(());
+        };
+        self.attempt(source, &target, 0, result).await
     }
 
     async fn delete_root(&mut self, path: &OperationPath, result: &mut EntryResult) -> Result<()> {

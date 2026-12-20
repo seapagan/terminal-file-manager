@@ -22,7 +22,8 @@ impl Session {
                     "SFTP relay requires a regular file with a known size",
                 ))
             })?;
-        parent(source_path).map_err(failed)?;
+        reader.validate_mutation_path(source_path).map_err(failed)?;
+        self.validate_mutation_path(destination).map_err(failed)?;
         let path = SftpString::from(private_sibling(destination).map_err(failed)?);
         let (source_channel, destination_channel) = acquire_pair(reader, self, &mut cancelled)
             .await

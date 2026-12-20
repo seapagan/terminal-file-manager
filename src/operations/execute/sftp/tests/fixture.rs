@@ -8,6 +8,7 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Remote {
+    pub(super) win32: bool,
     pub(super) entries: RefCell<BTreeMap<Vec<u8>, FileAttributes>>,
     pub(super) links: RefCell<BTreeMap<Vec<u8>, SftpString>>,
     pub(super) publications: RefCell<Vec<OperationPath>>,
@@ -52,6 +53,10 @@ impl Remote {
 impl TransferTransport for Remote {
     fn is_closed(&self) -> bool {
         false
+    }
+
+    fn is_win32_openssh(&self) -> bool {
+        self.win32
     }
 
     async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes> {

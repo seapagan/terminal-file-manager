@@ -309,8 +309,14 @@ fn conflict_enabled(app: &App, key: KeyCode) -> bool {
     let Some(conflict) = state.conflicts.front() else {
         return true;
     };
-    if let (KeyCode::Enter, Event::DestinationName { text, .. }) = (key, &conflict.event) {
-        return crate::operations::file_name_error(text.as_str().as_ref()).is_none();
+    if let (
+        KeyCode::Enter,
+        Event::DestinationName {
+            text, win32_remote, ..
+        },
+    ) = (key, &conflict.event)
+    {
+        return crate::operations::destination_name_error(text, *win32_remote).is_none();
     }
     crate::input::conflict_shortcut(key).is_none_or(|decision| {
         let rename_directory = crate::input::remote_directory_rename(state, conflict);

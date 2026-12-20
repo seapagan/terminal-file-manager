@@ -45,6 +45,7 @@ fn review(c: &mut Controller, source: fs::Entry) -> std::sync::mpsc::Receiver<De
             source: Box::new(source),
             reason: "Filename is unavailable".into(),
             text: "rename".into(),
+            win32_remote: false,
             editor: Default::default(),
         },
         reply,
