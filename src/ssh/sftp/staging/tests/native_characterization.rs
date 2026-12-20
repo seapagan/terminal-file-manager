@@ -182,6 +182,12 @@ async fn characterize(ssh: &Session, root: &std::path::Path, marker: &str) {
         marker,
         "fixture sentinel changed",
     );
+    Box::pin(crate::operations::native_recursive_collision(
+        ssh,
+        &staging,
+        case_insensitive,
+    ))
+    .await;
 }
 
 async fn assert_alias_preserves_original(
@@ -324,11 +330,11 @@ async fn characterize_rename(
     payload: &[u8],
     insensitive: bool,
 ) {
-    let expected = ssh.lstat_sftp(source).await.unwrap();
-    let previous = insensitive.then_some(&expected);
-    let result = ssh
-        .rename_sftp_operation(source, &expected, None, target, previous, None)
-        .await;
+    use crate::operations::Outcome;
+    let result = Box::pin(crate::operations::native_case_only_rename(
+        ssh, source, target,
+    ))
+    .await;
     let names: Vec<_> = fs::read_dir(local_root)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -336,9 +342,19 @@ async fn characterize_rename(
     let original_name = names.iter().any(|name| name == "R1b-Case");
     let requested_name = names.iter().any(|name| name == "r1b-case");
     println!(
-        "Native case-only rename: {result:?}; original spelling {original_name}; requested spelling {requested_name}"
+        "Native case-only rename: {:?}; original spelling {original_name}; requested spelling {requested_name}",
+        result.outcome,
     );
-    assert_ne!(original_name, requested_name);
+    if ssh.is_win32_openssh() && insensitive {
+        assert_eq!(result.outcome, Outcome::Failed, "{result:?}");
+        assert!(result.detail.contains("Win32 OpenSSH cannot safely rename"));
+        assert!(!result.destination_committed);
+        assert!(original_name && !requested_name);
+    } else {
+        assert_eq!(result.outcome, Outcome::Completed, "{result:?}");
+        assert!(result.destination_committed);
+        assert!(!original_name && requested_name);
+    }
     let observed = if requested_name { target } else { source };
     assert_eq!(
         ssh.read_sftp_range(observed, 0, payload.len(), None)

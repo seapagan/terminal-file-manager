@@ -32,6 +32,45 @@ impl Session {
         .await
         .0
     }
+
+    /// Change the spelling of a confirmed same-directory entry.
+    pub(crate) async fn rename_sftp_case(
+        &self,
+        source: &[u8],
+        expected: &FileAttributes,
+        link_target: Option<&[u8]>,
+        destination: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> Result<(), SftpMutation> {
+        if self.is_win32_openssh() {
+            return Err(SftpMutation::Failed(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Win32 OpenSSH cannot safely rename an entry to a case alias",
+            )));
+        }
+        self.validate_mutation_path(source)?;
+        self.validate_mutation_path(destination)?;
+        let mut rename = Rename::new(source, expected, link_target, destination, None)?;
+        if !rename.shared_parent {
+            return Err(invalid(
+                "SFTP case rename requires an unchanged parent directory",
+            ));
+        }
+        rename.previous = Some(expected);
+        self.sftp_mutation(cancelled, async |sftp, version, _, pending| {
+            if !advertised(version, extensions::POSIX_RENAME) {
+                return Err(SftpMutation::Failed(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "SFTP case rename requires POSIX rename",
+                )));
+            }
+            let (parents, _) = rename.capture_parents(sftp).await?;
+            rename.validate(sftp, (&parents, None)).await?;
+            rename.posix_rename(sftp, pending).await
+        })
+        .await
+        .0
+    }
 }
 
 pub(super) struct Rename<'a> {

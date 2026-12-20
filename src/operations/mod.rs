@@ -27,6 +27,8 @@ mod transfer;
 /// Native Trash boundaries; Linux is restricted to validated same-filesystem rename.
 pub mod trash;
 pub use execute::execute;
+#[cfg(test)]
+pub(crate) use execute::sftp::{native_case_only_rename, native_recursive_collision};
 pub use locks::Coordinator;
 pub use plan::{Operation, Plan};
 pub(crate) use results::destination_name_error;

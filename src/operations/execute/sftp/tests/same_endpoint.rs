@@ -4,6 +4,60 @@ mod boundaries;
 use super::{fixture::same_endpoint as plan_for, *};
 
 #[tokio::test]
+async fn streamed_move_refuses_source_aliases_before_publication() {
+    for incoming_name in ["ITEM", "item"] {
+        let mut remote = remote_tree();
+        remote.case_insensitive = true;
+        remote.put(b"/source/item", attributes(0o100600, 7));
+        let mut plan = plan_for(
+            &remote,
+            &[b"item"],
+            Operation::Move,
+            SftpRoute::SameEndpointStream,
+        );
+        plan.sftp.as_mut().unwrap().destination = Some(remote_path(b"/SOURCE"));
+        plan.incoming_name = Some(incoming_name.into());
+        let record = run(&plan, &remote, &AtomicBool::new(false), |_| {
+            Decision::Replace
+        })
+        .await;
+        assert_eq!(outcomes(&record), [Outcome::Changed]);
+        assert!(remote.contains(b"/source/item"));
+        assert!(remote.copy_routes.borrow().is_empty());
+        assert!(remote.removals.borrow().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn case_distinct_names_survive_even_when_their_stamps_match() {
+    let remote = remote_tree();
+    let attrs = attributes(0o100600, 7);
+    remote.put(b"/source/item", attrs.clone());
+    remote.put(b"/source/ITEM", attrs);
+    let mut plan = plan_for(
+        &remote,
+        &[b"item"],
+        Operation::Copy,
+        SftpRoute::SameEndpointStream,
+    );
+    plan.sftp.as_mut().unwrap().destination = Some(remote_path(b"/source"));
+    plan.incoming_name = Some("ITEM".into());
+    let record = run(&plan, &remote, &AtomicBool::new(false), |_| {
+        Decision::Replace
+    })
+    .await;
+    assert_eq!(outcomes(&record), [Outcome::Completed]);
+    assert!(remote.contains(b"/source/item"));
+    assert_eq!(*remote.copy_routes.borrow(), [true]);
+    assert!(record.entries[0].destination_committed);
+    assert_eq!(
+        record.entries[0].destination,
+        Some(OperationPath::Sftp(remote_path(b"/source/ITEM")))
+    );
+    assert!(remote.removals.borrow().is_empty());
+}
+
+#[tokio::test]
 async fn native_move_renames_the_directory_in_one_request() {
     let remote = remote_tree();
     remote.directory(b"/target");

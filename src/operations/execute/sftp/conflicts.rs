@@ -103,7 +103,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         let Some(previous) = self.inspect(target).await? else {
             return Ok(Some((target.clone(), None)));
         };
-        let committed = self.committed_destinations.contains(target);
+        let committed = self.published_destination(target).await?;
         if !committed
             && self.plan.operation != Operation::Rename
             && source.entry.may_recurse()

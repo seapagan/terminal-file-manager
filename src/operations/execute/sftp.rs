@@ -30,6 +30,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+mod aliases;
 mod conflicts;
 mod directories;
 mod evidence;
@@ -43,6 +44,8 @@ use transport::TransferTransport;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{native_case_only_rename, native_recursive_collision};
 
 pub(in crate::operations) async fn execute(
     plan: &Plan,
@@ -348,7 +351,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         result: &mut EntryResult,
     ) -> Result<()> {
         result.destination = Some(target.clone());
-        same_endpoint::require_distinct(&source.path, &target)?;
+        self.require_unaliased(&source.path, &target).await?;
         if self.committed_destinations.contains(&target) {
             return Err(safety::changed(
                 "This job already published the destination",
@@ -358,7 +361,9 @@ impl<T: TransferTransport> Worker<'_, T> {
         self.validate(source, true).await?;
         self.check_parents(&target).await?;
         if self.native_rename(source, previous)? {
-            return self.rename_remote(source, &target, previous, result).await;
+            return self
+                .rename_remote(source, &target, previous, false, result)
+                .await;
         }
         if source.entry.may_recurse() {
             return self

@@ -60,6 +60,19 @@ pub(super) trait TransferTransport: Sized {
         previous: Option<&FileAttributes>,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation>;
+    async fn rename_case(
+        &self,
+        _source: &SftpPath,
+        _expected: &FileAttributes,
+        _link_target: Option<&SftpString>,
+        _destination: &SftpPath,
+        _cancelled: Option<oneshot::Receiver<()>>,
+    ) -> std::result::Result<(), SftpMutation> {
+        Err(SftpMutation::Failed(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "SFTP case-only rename is unavailable",
+        )))
+    }
     async fn copy_remote(
         worker: &mut Worker<'_, Self>,
         source: &Item,
@@ -176,6 +189,24 @@ impl TransferTransport for Session {
             link_target.map(SftpString::as_bytes),
             destination.as_bytes(),
             previous,
+            cancelled,
+        )
+        .await
+    }
+
+    async fn rename_case(
+        &self,
+        source: &SftpPath,
+        expected: &FileAttributes,
+        link_target: Option<&SftpString>,
+        destination: &SftpPath,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> std::result::Result<(), SftpMutation> {
+        self.rename_sftp_case(
+            source.as_bytes(),
+            expected,
+            link_target.map(SftpString::as_bytes),
+            destination.as_bytes(),
             cancelled,
         )
         .await

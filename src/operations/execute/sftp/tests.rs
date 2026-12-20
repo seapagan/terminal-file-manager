@@ -5,6 +5,8 @@ use std::io::Write;
 
 mod fixture;
 use fixture::*;
+mod native;
+pub(crate) use native::{native_case_only_rename, native_recursive_collision};
 mod same_endpoint;
 mod transfer_boundaries;
 mod trash;

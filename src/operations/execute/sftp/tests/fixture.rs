@@ -9,6 +9,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct Remote {
     pub(super) win32: bool,
+    pub(super) case_insensitive: bool,
     pub(super) entries: RefCell<BTreeMap<Vec<u8>, FileAttributes>>,
     pub(super) links: RefCell<BTreeMap<Vec<u8>, SftpString>>,
     pub(super) publications: RefCell<Vec<OperationPath>>,
@@ -70,9 +71,19 @@ impl TransferTransport for Remote {
         if let Some(kind) = self.stat_faults.borrow().get(path) {
             return Err((*kind).into());
         }
-        self.entries
-            .borrow()
+        let entries = self.entries.borrow();
+        entries
             .get(path)
+            .or_else(|| {
+                self.case_insensitive
+                    .then(|| {
+                        entries
+                            .iter()
+                            .find(|(name, _)| name.eq_ignore_ascii_case(path))
+                            .map(|(_, attrs)| attrs)
+                    })
+                    .flatten()
+            })
             .cloned()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }

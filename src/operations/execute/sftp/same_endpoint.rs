@@ -44,6 +44,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         source: &Item,
         destination: &OperationPath,
         previous: Option<&Item>,
+        case_only: bool,
         result: &mut EntryResult,
     ) -> Result<()> {
         let (OperationPath::Sftp(from), OperationPath::Sftp(to)) = (&source.path, destination)
@@ -51,37 +52,89 @@ impl<T: TransferTransport> Worker<'_, T> {
             return Err(invalid("Native SFTP rename requires two remote paths").into());
         };
         self.check_cancel()?;
-        cancellable(self.cancel, |cancelled| {
-            self.session.rename(
-                from,
-                source.attributes.as_ref().expect("remote source"),
-                source.link_target.as_ref(),
-                to,
-                previous.and_then(|item| item.attributes.as_ref()),
-                cancelled,
-            )
+        let expected = source.attributes.as_ref().expect("remote source");
+        let mutation = cancellable(self.cancel, async |cancelled| {
+            if case_only {
+                self.session
+                    .rename_case(from, expected, source.link_target.as_ref(), to, cancelled)
+                    .await
+            } else {
+                self.session
+                    .rename(
+                        from,
+                        expected,
+                        source.link_target.as_ref(),
+                        to,
+                        previous.and_then(|item| item.attributes.as_ref()),
+                        cancelled,
+                    )
+                    .await
+            }
         })
-        .await
-        .map_err(|error| {
+        .await;
+        mutation.map_err(|error| {
             self.mutation_failure(error, SftpRecoveryPhase::NativeRename, None, result)
         })?;
         self.progress(source, destination, Stage::Committed, 0);
-        self.verify_rename(source, destination, result).await?;
+        self.verify_rename(source, destination, case_only, result)
+            .await?;
         result.destination_committed = true;
-        result.created_directory = source.entry.may_recurse() && previous.is_none();
+        result.created_directory = source.entry.may_recurse() && previous.is_none() && !case_only;
         Ok(())
+    }
+
+    pub(super) async fn rename_case(
+        &mut self,
+        source: &Item,
+        destination: &OperationPath,
+        result: &mut EntryResult,
+    ) -> Result<()> {
+        let (OperationPath::Sftp(from), OperationPath::Sftp(to)) = (&source.path, destination)
+        else {
+            return Err(invalid("SFTP case rename requires two remote paths").into());
+        };
+        let parent = from
+            .parent()
+            .filter(|parent| Some(parent) == to.parent().as_ref())
+            .ok_or_else(|| invalid("SFTP case rename requires an unchanged parent directory"))?;
+        result.destination = Some(destination.clone());
+        let names = self
+            .listed_as(&OperationPath::Sftp(parent), from.filename(), to.filename())
+            .await?;
+        if names != (true, false) {
+            return Err(safety::changed(
+                "The source spelling could not be confirmed for case rename",
+            ));
+        }
+        self.rename_remote(source, destination, None, true, result)
+            .await
     }
 
     async fn verify_rename(
         &mut self,
         source: &Item,
         destination: &OperationPath,
+        case_only: bool,
         result: &mut EntryResult,
     ) -> Result<()> {
         let mut expected = source.clone();
         expected.path = destination.clone();
         if let Err(error) = self.validate(&expected, true).await {
             return Err(uncertain_rename(result, &error.detail));
+        }
+        if case_only {
+            let (OperationPath::Sftp(from), OperationPath::Sftp(to)) = (&source.path, destination)
+            else {
+                unreachable!("case-only SFTP rename");
+            };
+            let dir = OperationPath::Sftp(to.parent().expect("case rename parent"));
+            return match self.listed_as(&dir, from.filename(), to.filename()).await {
+                Ok((false, true)) => Ok(()),
+                _ => Err(uncertain_rename(
+                    result,
+                    "The requested directory entry spelling could not be verified",
+                )),
+            };
         }
         match self.inspect(&source.path).await {
             Ok(None) => Ok(()),

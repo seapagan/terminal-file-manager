@@ -2,53 +2,78 @@ use super::*;
 
 #[tokio::test]
 async fn replace_all_leaves_earlier_publication_and_keeps_both() {
-    let remote = file_tree();
+    assert_cached_policy_protects_output(false, Decision::Replace).await;
+    assert_cached_policy_protects_output(true, Decision::Newer).await;
+}
+
+async fn assert_cached_policy_protects_output(insensitive: bool, policy: Decision) {
+    let mut remote = file_tree();
+    remote.case_insensitive = insensitive;
+    let name: &[u8] = if insensitive {
+        b"FILE (copy 1)"
+    } else {
+        b"file (copy 1)"
+    };
+    let incoming = [b"/source/".as_slice(), name].concat();
     remote.put(b"/source/cache", attributes(0o100644, 11));
-    remote.put(b"/source/file (copy 1)", attributes(0o100644, 42));
+    remote.put(
+        &incoming,
+        FileAttributes {
+            mtime: Some(44),
+            ..attributes(0o100644, 42)
+        },
+    );
     remote.put(b"/target/file", attributes(0o100644, 99));
-    remote.put(b"/target/cache", attributes(0o100644, 1));
+    remote.put(
+        b"/target/cache",
+        FileAttributes {
+            mtime: Some(40),
+            ..attributes(0o100644, 1)
+        },
+    );
     let plan = plan_for(
         &remote,
-        &[b"file", b"cache", b"file (copy 1)"],
+        &[b"file", b"cache", name],
         Operation::Move,
         SftpRoute::SameEndpointStream,
     );
-    let mut reviews = Vec::new();
-    let record = run(
-        &plan,
-        &remote,
-        &AtomicBool::new(false),
-        |event| match event {
-            Event::Conflict {
-                replace_available,
-                source,
-                ..
-            } => {
-                reviews.push(replace_available);
-                if source.remote_name() == Some(b"cache") {
-                    Decision::All(Box::new(Decision::Replace))
-                } else {
-                    Decision::KeepBoth
-                }
-            }
-            Event::ReserveDestination(_) => Decision::Replace,
-            _ => Decision::Skip,
-        },
-    )
-    .await;
-    assert_eq!(reviews, [true, true, false]);
+    let record = run_cached_policy(&plan, &remote, policy).await;
     assert_eq!(outcomes(&record), [Outcome::Completed; 3]);
-    assert_move_destinations(&remote, &record).await;
+    assert_move_destinations(&remote, &record, name).await;
     assert_eq!(remote.stat(b"/target/file").await.unwrap().size, Some(99));
     assert!(!remote.contains(b"/source/file"));
-    assert!(!remote.contains(b"/source/file (copy 1)"));
+    assert!(!remote.contains(&incoming));
 }
 
-async fn assert_move_destinations(remote: &Remote, record: &Record) {
+async fn run_cached_policy(plan: &Plan, remote: &Remote, policy: Decision) -> Record {
+    let mut reviews = Vec::new();
+    let record = run(plan, remote, &AtomicBool::new(false), |event| match event {
+        Event::Conflict {
+            replace_available,
+            source,
+            ..
+        } => {
+            reviews.push(replace_available);
+            if source.remote_name() == Some(b"cache") {
+                Decision::All(Box::new(policy.clone()))
+            } else {
+                Decision::KeepBoth
+            }
+        }
+        Event::ReserveDestination(_) => Decision::Replace,
+        _ => Decision::Skip,
+    })
+    .await;
+    assert_eq!(reviews, [true, true, false]);
+    record
+}
+
+async fn assert_move_destinations(remote: &Remote, record: &Record, last: &[u8]) {
+    let renamed = [b"/target/".as_slice(), last, b" (copy 1)"].concat();
     for (entry, (name, size)) in record.entries.iter().zip([
         (b"/target/file (copy 1)".as_slice(), 7),
         (b"/target/cache".as_slice(), 11),
-        (b"/target/file (copy 1) (copy 1)".as_slice(), 42),
+        (&renamed, 42),
     ]) {
         assert!(entry.destination_committed);
         assert_eq!(
