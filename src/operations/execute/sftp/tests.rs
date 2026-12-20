@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(windows)]
 mod destination_name;
 use std::io::Write;
 

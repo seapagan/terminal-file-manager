@@ -189,8 +189,9 @@ fn sftp_footprint(plan: &Plan) -> io::Result<Vec<Claim>> {
     }
     for entry in &plan.operands {
         let source = plan.operation_source(entry)?;
+        // The worker can ask for a new destination while using this source.
+        claims.push(sftp_source_claim(plan, entry, source)?);
         if let Ok(Some(target)) = plan.operation_target(entry) {
-            claims.push(sftp_source_claim(plan, entry, source)?);
             claims.push(transfer_destination_claim(target)?);
         }
     }
