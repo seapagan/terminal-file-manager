@@ -38,6 +38,10 @@ impl Destination {
         }
     }
 
+    pub(super) fn parents(&self) -> &Parents {
+        &self.parents
+    }
+
     pub(super) async fn validate_parent(&self, sftp: &RawSftpSession) -> Result<(), SftpMutation> {
         self.parents.validate(sftp).await
     }
@@ -89,6 +93,7 @@ pub(super) async fn require_absent(
     Ok(())
 }
 
+#[derive(Clone)]
 pub(super) struct Parents(Vec<(SftpString, FileAttributes)>);
 
 impl Parents {

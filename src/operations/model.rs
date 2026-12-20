@@ -99,7 +99,7 @@ impl Job {
             JobState::Queued | JobState::Running | JobState::Unknown | JobState::Critical
         ) && self.retry_eligible
     }
-    /// Only unknown entries with retained ownership evidence can be reconciled.
+    /// A stopped job can inspect retained recovery evidence.
     pub fn can_reconcile(&self) -> bool {
         !self.active()
             && self.presentation.as_ref().map_or_else(
@@ -221,7 +221,7 @@ impl State {
     /// Ordinary uncertainty never receives the incident acknowledgement bypass.
     pub(crate) fn unknown_native(&self) -> bool {
         self.unknown_entries()
-            .any(|entry| !super::recovery::unresolved_sftp(entry))
+            .any(|entry| !super::recovery::sftp_recovery_pending(entry))
     }
 
     pub(crate) fn unknown_entries(&self) -> impl Iterator<Item = &super::EntryResult> {
@@ -230,6 +230,18 @@ impl State {
             .filter_map(|job| job.record.as_ref())
             .flat_map(|record| &record.entries)
             .filter(|entry| entry.outcome == Outcome::OutcomeUnknown)
+    }
+
+    pub(crate) fn sftp_recovery_entries(&self) -> impl Iterator<Item = &super::EntryResult> {
+        self.history
+            .iter()
+            .filter_map(|job| job.record.as_ref())
+            .flat_map(|record| &record.entries)
+            .filter(|entry| super::recovery::sftp_recovery_pending(entry))
+    }
+
+    pub(crate) fn needs_sftp_exit_report(&self) -> bool {
+        self.sftp_recovery_entries().next().is_some()
     }
 
     pub fn unknown(&self) -> bool {

@@ -39,6 +39,7 @@ fn stage_failure(writer: SftpWriterState, bytes: u64, path: &[u8]) -> SftpStageF
         _ => Vec::new(),
     };
     SftpStageFailure {
+        stage_removed: false,
         receipt: SftpReceipt {
             last_acknowledged,
             issues,

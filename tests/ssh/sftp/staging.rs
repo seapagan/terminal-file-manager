@@ -124,9 +124,9 @@ impl sftp::Handler for Fixture {
         } else {
             assert_eq!(path.as_bytes(), STAGE);
         }
-        if !flags.contains(OpenFlags::READ) {
+        if flags.contains(OpenFlags::CREATE) {
             assert_eq!(
-                flags.bits(),
+                (flags - OpenFlags::READ).bits(),
                 (OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE).bits()
             );
             assert_eq!(attrs.permissions, Some(0o600));

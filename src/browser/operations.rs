@@ -163,15 +163,15 @@ fn reconcile(
         .ok_or_else(|| std::io::Error::other("Unknown job"))?;
     if !job.can_reconcile() {
         return Err(std::io::Error::other(
-            "No reconcilable unknown outcome with retained evidence",
+            "No retained recovery evidence to inspect",
         ));
     }
     let record = job
         .record
         .as_ref()
-        .filter(|record| record.unresolved())
+        .filter(|record| record.reconcilable())
         .ok_or_else(|| {
-            std::io::Error::other("Only an acknowledged unknown job needs reconciliation")
+            std::io::Error::other("Only a stopped job with recovery evidence can be inspected")
         })?;
     if job.plan.approved_sftp_route().is_some() {
         let pool = pool.ok_or_else(|| std::io::Error::other("SSH worker pool unavailable"))?;
@@ -309,7 +309,7 @@ pub(super) fn finish_sftp_exit(controller: &mut Controller, config: Option<&std:
     let Some(save) = state.sftp_exit_report.take() else {
         return;
     };
-    if state.active() || state.unknown_native() || !state.unknown() {
+    if state.active() || state.unknown_native() || !state.needs_sftp_exit_report() {
         state.dialog = Some(Dialog::Exit { save });
         return;
     }

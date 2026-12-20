@@ -53,7 +53,7 @@ impl Coordinator {
         if self.claims.contains_key(&job) {
             return Err(invalid("Job already holds claims"));
         }
-        if self.active() >= self.limit.get() || self.blocked_native_tree(plan) {
+        if self.active() >= self.limit.get() || aliases::blocked_native_tree(self, plan) {
             return Ok(false);
         }
         let claims = footprint(plan)?;
@@ -67,27 +67,6 @@ impl Coordinator {
         }
         self.claims.insert(job, (claims, true));
         Ok(true)
-    }
-
-    fn blocked_native_tree(&self, plan: &Plan) -> bool {
-        if self.claims.is_empty() {
-            return false;
-        }
-        let write = plan.operation != Operation::Copy;
-        plan.operands
-            .iter()
-            .filter(|entry| entry.may_recurse())
-            .filter_map(crate::fs::Entry::native_path)
-            .filter_map(|path| namespace(path).ok())
-            .any(|path| {
-                self.claims
-                    .values()
-                    .flat_map(|(claims, _)| claims)
-                    .any(|held| {
-                        matches!(held, Claim::Native(held) if (write || held.write)
-                        && (path.starts_with(&held.path) || held.path.starts_with(&path)))
-                    })
-            })
     }
 
     /// Release only after acknowledged completion/cancellation or reconciliation.
@@ -104,6 +83,18 @@ impl Coordinator {
     pub fn quarantine(&mut self, job: u64) {
         if let Some((_, active)) = self.claims.get_mut(&job) {
             *active = false;
+        }
+    }
+
+    pub(super) fn retain_sftp_stages(&mut self, job: u64, record: &super::Record) {
+        let stages: HashSet<_> = record.retained_sftp_stages().collect();
+        if let Some((claims, active)) = self.claims.get_mut(&job) {
+            claims
+                .retain(|claim| matches!(claim, Claim::Sftp { path, .. } if stages.contains(path)));
+            *active = false;
+            if claims.is_empty() {
+                self.release(job);
+            }
         }
     }
 

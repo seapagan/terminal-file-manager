@@ -320,11 +320,17 @@ fn result(
 }
 
 fn staging_evidence(entry: &crate::operations::EntryResult) -> Option<Row> {
-    let path = entry.recovery.as_ref()?.staging_path()?;
-    Some(Row::styled(
-        format!("  Owned staging checkpoint: {}", native_path(path)),
-        Role::Warning,
-    ))
+    let recovery = entry.recovery.as_ref()?;
+    let text = if let crate::operations::Recovery::Sftp(evidence) = recovery {
+        let path = evidence.stage.as_ref()?;
+        format!("  {}: {path}", evidence.path_label())
+    } else {
+        format!(
+            "  Owned staging checkpoint: {}",
+            native_path(recovery.staging_path()?)
+        )
+    };
+    Some(Row::styled(text, Role::Warning))
 }
 
 fn result_heading(

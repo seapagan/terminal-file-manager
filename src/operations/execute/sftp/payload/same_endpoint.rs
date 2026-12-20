@@ -56,8 +56,7 @@ async fn copy_leaf(
     )
     .await?;
     if let Err(error) = approve_copy(worker, transport, source, from, &stage, previous).await {
-        discard_upload(stage, evidence, result).await?;
-        return Err(error);
+        return Err(abort_upload(stage, evidence, result, error).await);
     }
     let mode = previous.map_or(SftpCommit::Publish, |_| SftpCommit::Replace);
     let attributes = publish_upload(

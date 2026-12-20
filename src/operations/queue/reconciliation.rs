@@ -25,12 +25,7 @@ impl Queue {
         record: Record,
         pool: &crate::workers::Pool,
     ) -> io::Result<()> {
-        if plan.sftp.is_none()
-            || !record
-                .entries
-                .iter()
-                .any(super::super::recovery::unresolved_sftp)
-        {
+        if plan.sftp.is_none() || !record.reconcilable() {
             return Err(super::super::plan::invalid("No unresolved SFTP evidence"));
         }
         let runtime = pool

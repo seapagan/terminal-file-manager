@@ -61,7 +61,7 @@ fn stopped(controller: &mut Controller, save: bool) {
 }
 
 fn stopped_after_incident(controller: &mut Controller, save: bool) {
-    if controller.app.operations.unknown() {
+    if controller.app.operations.needs_sftp_exit_report() {
         controller.app.operations.scroll = 0;
         controller.app.operations.inspect_sftp_on_exit = true;
         controller.app.operations.dialog = Some(Dialog::SftpExit { save });
@@ -81,7 +81,7 @@ pub(super) fn sftp_exit(controller: &mut Controller, save: bool, event: &Event) 
             KeyCode::F(10)
                 if !controller.app.operations.active()
                     && !controller.app.operations.unknown_native()
-                    && controller.app.operations.unknown() =>
+                    && controller.app.operations.needs_sftp_exit_report() =>
             {
                 controller.app.operations.sftp_exit_report = Some(save);
                 return None;

@@ -42,8 +42,7 @@ pub(in crate::operations::execute::sftp) async fn upload_leaf(
     )
     .await?;
     if let Err(error) = approve_publication(worker, source, &parents, &stage, previous) {
-        discard_upload(stage, evidence, result).await?;
-        return Err(error);
+        return Err(abort_upload(stage, evidence, result, error).await);
     }
     let mode = previous.map_or(SftpCommit::Publish, |_| SftpCommit::Replace);
     let committed = publish_upload(
@@ -101,7 +100,14 @@ pub(super) fn verified_upload(
     result: &EntryResult,
 ) -> SftpRecovery {
     progress(worker, result, Stage::Verified);
-    publication_evidence(OperationPath::Sftp(path), result.bytes)
+    SftpRecovery {
+        receipt: Default::default(),
+        stage: Some(OperationPath::Sftp(path)),
+        phase: SftpRecoveryPhase::Publication,
+        last_acknowledged: Some(SftpRecoveryPhase::StageVerified),
+        writer: SftpWriterState::Closed,
+        acknowledged_bytes: result.bytes,
+    }
 }
 
 fn upload_link_target(
@@ -298,17 +304,6 @@ fn sftp_time(time: SystemTime) -> Option<u32> {
         .ok()
 }
 
-fn publication_evidence(path: OperationPath, bytes: u64) -> SftpRecovery {
-    SftpRecovery {
-        receipt: Default::default(),
-        stage: Some(path),
-        phase: SftpRecoveryPhase::Publication,
-        last_acknowledged: Some(SftpRecoveryPhase::StageVerified),
-        writer: SftpWriterState::Closed,
-        acknowledged_bytes: bytes,
-    }
-}
-
 pub(super) async fn publish_upload(
     worker: &mut impl JobContext,
     transport: &mut impl Transport,
@@ -337,17 +332,50 @@ pub(super) async fn publish_upload(
             .await;
         }
     };
+    result.destination_committed = true;
     evidence.last_acknowledged = Some(SftpRecoveryPhase::Publication);
     progress(worker, result, Stage::Committed);
-    if let Some(stage) = publication {
-        discard_upload(stage, evidence.clone(), result).await?;
+    verify_publication(
+        worker,
+        transport,
+        destination,
+        (&expected, link_target),
+        publication,
+        evidence,
+        result,
+    )
+    .await
+}
+
+async fn verify_publication(
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
+    destination: &SftpPath,
+    (expected, link_target): (&FileAttributes, Option<&SftpString>),
+    remaining: Option<impl UploadStage>,
+    mut evidence: SftpRecovery,
+    result: &mut EntryResult,
+) -> safety::Result<FileAttributes> {
+    if let Some(stage) = remaining
+        && let Err(error) = discard_upload(stage, evidence.clone(), result).await
+    {
+        note(result, &error.detail);
     }
-    evidence.stage = None;
-    let actual = observe_committed(transport, destination, &expected, link_target).await;
+    let actual = observe_committed(worker, transport, destination, expected, link_target).await;
     if actual
         .as_ref()
         .is_err_and(|error| error.outcome == Outcome::OutcomeUnknown)
     {
+        if let Some(Recovery::Sftp(cleanup)) = result.recovery.take() {
+            evidence = *cleanup;
+            evidence.phase = SftpRecoveryPhase::Publication;
+        } else {
+            evidence.stage = None;
+        }
+        evidence.receipt.issues.push((
+            SftpRequest::InspectPublication,
+            crate::ssh::SftpRequestIssue::ObservationFailed,
+        ));
         result.recovery = Some(Recovery::Sftp(Box::new(evidence)));
     }
     actual
@@ -368,12 +396,11 @@ async fn publication_failure(
         && matches!(&cause, SftpMutation::Failed(error) if error.kind() == io::ErrorKind::Other);
     let mut error = classify_remote_mutation(worker, cause);
     if let Some(stage) = stage.filter(|_| !admission_refused) {
-        discard_upload(stage, evidence, result)
-            .await
-            .map_err(|mut cleanup| {
-                cleanup.detail = format!("{} {}", error.detail, cleanup.detail);
-                cleanup
-            })?;
+        if let Err(cleanup) = discard_upload(stage, evidence, result).await {
+            error.detail.push(' ');
+            error.detail.push_str(&cleanup.detail);
+            return Err(error);
+        }
         if check_collision
             && let Some(OperationPath::Sftp(path)) = &result.destination
             && destination_appeared(worker, transport, path).await
@@ -417,12 +444,31 @@ fn retain_stage(error: &mut Failure, result: &mut EntryResult, evidence: SftpRec
     result.recovery = Some(Recovery::Sftp(Box::new(evidence)));
 }
 
-pub(super) async fn discard_upload(
+pub(super) async fn abort_upload(
+    stage: impl UploadStage,
+    evidence: SftpRecovery,
+    result: &mut EntryResult,
+    mut cause: Failure,
+) -> Failure {
+    if let Err(cleanup) = discard_upload(stage, evidence, result).await {
+        cause.detail.push(' ');
+        cause.detail.push_str(&cleanup.detail);
+    }
+    cause
+}
+
+async fn discard_upload(
     stage: impl UploadStage,
     mut evidence: SftpRecovery,
     result: &mut EntryResult,
 ) -> safety::Result<()> {
     stage.discard().await.map_err(|error| {
+        if let SftpMutation::OutcomeUnknown { operation, .. } = &error {
+            evidence
+                .receipt
+                .issues
+                .push((*operation, crate::ssh::SftpRequestIssue::Unresolved));
+        }
         evidence.phase = SftpRecoveryPhase::StageCleanup;
         let mut error = unknown(format!(
             "SFTP private stage cleanup unverified. {}",
@@ -434,6 +480,7 @@ pub(super) async fn discard_upload(
 }
 
 async fn observe_committed(
+    worker: &mut impl JobContext,
     transport: &mut impl Transport,
     destination: &SftpPath,
     expected: &FileAttributes,
@@ -442,7 +489,7 @@ async fn observe_committed(
     let actual = transport
         .stat(destination)
         .await
-        .map_err(observation_failure)?;
+        .map_err(|error| observation_failure(worker, error))?;
     if !same_named_entry(expected, &actual) {
         return Err(committed_changed());
     }
@@ -450,7 +497,7 @@ async fn observe_committed(
         && &transport
             .read_link(destination)
             .await
-            .map_err(observation_failure)?
+            .map_err(|error| observation_failure(worker, error))?
             != expected
     {
         return Err(committed_changed());
@@ -458,12 +505,14 @@ async fn observe_committed(
     Ok(actual)
 }
 
-fn observation_failure(error: io::Error) -> Failure {
+fn observation_failure(worker: &mut impl JobContext, error: io::Error) -> Failure {
     if error.kind() == io::ErrorKind::NotFound {
         return committed_changed();
     }
+    let diagnostic = worker.remote_error(error);
     unknown(format!(
-        "SFTP publication acknowledged but the destination could not be verified. {error}"
+        "SFTP publication acknowledged but the destination could not be verified. {}",
+        diagnostic.detail
     ))
 }
 

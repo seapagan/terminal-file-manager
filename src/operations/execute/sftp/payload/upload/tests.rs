@@ -204,47 +204,59 @@ async fn upload_late_collision_discards_stage_and_reports_changed() {
 }
 
 #[tokio::test]
-async fn upload_lost_publication_retains_stage_and_unverified_cleanup_retains_ack() {
-    for cleanup in [false, true] {
-        let mut fixture = Fixture::new();
-        let mut stage = fixture.stage();
-        if cleanup {
-            stage.cleanup = Err(SftpMutation::Failed(io::ErrorKind::PermissionDenied.into()));
-        } else {
-            stage.publication = Err((
-                SftpMutation::OutcomeUnknown {
-                    operation: SftpRequest::Rename,
-                    error: io::ErrorKind::TimedOut.into(),
-                },
-                false,
-            ));
-        }
-        let ops = stage.operations.clone();
-        fixture.wire.upload = Some(Ok(stage));
-        let error = fixture
-            .run(&mut Job::new(false, |_| Decision::Replace), None)
-            .await
-            .unwrap_err();
-        assert_eq!(error.outcome, Outcome::OutcomeUnknown);
-        let evidence = evidence(&fixture.result);
-        assert_eq!(evidence.stage, Some(OperationPath::Sftp(remote(STAGE))));
-        assert_eq!(evidence.acknowledged_bytes, fixture.bytes.len() as u64);
-        if cleanup {
-            assert_eq!(evidence.phase, SftpRecoveryPhase::StageCleanup);
-            assert_eq!(
-                evidence.last_acknowledged,
-                Some(SftpRecoveryPhase::Publication)
-            );
-            assert_eq!(*ops.borrow(), ["publish", "discard"]);
-        } else {
-            assert_eq!(evidence.phase, SftpRecoveryPhase::Publication);
-            assert_eq!(
-                evidence.last_acknowledged,
-                Some(SftpRecoveryPhase::StageVerified)
-            );
-            assert_eq!(*ops.borrow(), ["publish"]);
-        }
-    }
+async fn upload_keeps_abandoned_stage_after_acknowledged_publication() {
+    let mut fixture = Fixture::new();
+    let mut stage = fixture.stage();
+    stage.cleanup = Err(SftpMutation::Failed(io::ErrorKind::PermissionDenied.into()));
+    let ops = stage.operations.clone();
+    fixture.wire.stats.push_back(Ok(stage.attributes.clone()));
+    fixture.wire.upload = Some(Ok(stage));
+    fixture
+        .run(&mut Job::new(false, |_| Decision::Replace), None)
+        .await
+        .unwrap();
+
+    assert!(fixture.result.destination_committed);
+    let receipt = evidence(&fixture.result);
+    assert_eq!(receipt.stage, Some(OperationPath::Sftp(remote(STAGE))));
+    assert_eq!(receipt.acknowledged_bytes, fixture.bytes.len() as u64);
+    assert_eq!(receipt.phase, SftpRecoveryPhase::StageCleanup);
+    assert_eq!(
+        receipt.last_acknowledged,
+        Some(SftpRecoveryPhase::Publication)
+    );
+    assert_eq!(*ops.borrow(), ["publish", "discard"]);
+}
+
+#[tokio::test]
+async fn upload_lost_publication_retains_verified_stage_without_cleanup() {
+    let mut fixture = Fixture::new();
+    let mut stage = fixture.stage();
+    stage.publication = Err((
+        SftpMutation::OutcomeUnknown {
+            operation: SftpRequest::Rename,
+            error: io::ErrorKind::TimedOut.into(),
+        },
+        false,
+    ));
+    let ops = stage.operations.clone();
+    fixture.wire.upload = Some(Ok(stage));
+    let error = fixture
+        .run(&mut Job::new(false, |_| Decision::Replace), None)
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.outcome, Outcome::OutcomeUnknown);
+    assert!(!fixture.result.destination_committed);
+    let receipt = evidence(&fixture.result);
+    assert_eq!(receipt.stage, Some(OperationPath::Sftp(remote(STAGE))));
+    assert_eq!(receipt.acknowledged_bytes, fixture.bytes.len() as u64);
+    assert_eq!(receipt.phase, SftpRecoveryPhase::Publication);
+    assert_eq!(
+        receipt.last_acknowledged,
+        Some(SftpRecoveryPhase::StageVerified)
+    );
+    assert_eq!(*ops.borrow(), ["publish"]);
 }
 
 #[tokio::test]
@@ -313,6 +325,7 @@ async fn assert_close_failure_receipt(
     use crate::ssh::SftpRequestIssue::Unresolved;
     let mut fixture = Fixture::new();
     fixture.wire.upload = Some(Err(SftpStageFailure {
+        stage_removed: false,
         receipt: SftpReceipt {
             last_acknowledged: Some(SftpRequest::Write),
             issues: vec![

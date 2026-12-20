@@ -9,6 +9,8 @@ pub enum SftpRequest {
     StageMetadata,
     Fsync,
     StageFstat,
+    StageInspection,
+    Checksum,
     Close,
     Symlink,
     StageRemove,
@@ -23,6 +25,7 @@ pub enum SftpRequest {
     Setstat,
     Lsetstat,
     TrashMetadataRemove,
+    InspectPublication,
     InspectTrash,
     InspectDirectory,
     InspectPermissions,
@@ -37,6 +40,8 @@ impl SftpRequest {
             Self::StageMetadata => "SFTP stage metadata",
             Self::Fsync => "SFTP fsync",
             Self::StageFstat => "SFTP stage FSTAT",
+            Self::StageInspection => "SFTP stage inspection",
+            Self::Checksum => "SFTP checksum readback",
             Self::Close => "SFTP file close",
             Self::Symlink => "SFTP SYMLINK",
             Self::StageRemove => "SFTP remove owned stage",
@@ -51,6 +56,7 @@ impl SftpRequest {
             Self::Setstat => "SFTP SETSTAT",
             Self::Lsetstat => "SFTP LSETSTAT",
             Self::TrashMetadataRemove => "SFTP Trash metadata remove",
+            Self::InspectPublication => "SFTP publication verification",
             Self::InspectTrash => "SFTP Trash pair verification after rename",
             Self::InspectDirectory => "SFTP MKDIR verification",
             Self::InspectPermissions => "SFTP chmod verification",
@@ -61,6 +67,9 @@ impl SftpRequest {
         matches!(
             self,
             Self::StageFstat
+                | Self::StageInspection
+                | Self::Checksum
+                | Self::InspectPublication
                 | Self::InspectTrash
                 | Self::InspectDirectory
                 | Self::InspectPermissions
@@ -102,12 +111,13 @@ impl SftpReceipt {
 pub(super) struct WriterProgress {
     pub(super) state: SftpWriterState,
     pub(super) bytes: u64,
+    pub(super) stage_removed: bool,
     pub(super) receipt: SftpReceipt,
 }
 
 pub(super) struct Pending<'a> {
     pub(super) stopping: &'a AtomicBool,
-    pub(super) stage_to_close: Option<SftpHandle>,
+    pub(super) stage_to_close: Option<super::writer::FailedWriter>,
     pub(super) progress: WriterProgress,
 }
 
@@ -137,7 +147,7 @@ impl Pending<'_> {
     ) -> Result<T, SftpMutation> {
         use SftpRequestIssue::{NotSubmitted, ObservationFailed, Unresolved};
 
-        if purpose != SftpRequest::Close
+        if !matches!(purpose, SftpRequest::Close | SftpRequest::StageRemove)
             && let Err(error) = self.check_stopping()
         {
             self.progress.receipt.issues.push((purpose, NotSubmitted));
@@ -168,6 +178,19 @@ impl Pending<'_> {
             }
             Err(_) => Err(self.failure(timed_out(purpose.label()))),
         }
+    }
+
+    pub(super) fn observed<T>(
+        &mut self,
+        purpose: SftpRequest,
+        result: Result<T, SftpMutation>,
+    ) -> Result<T, SftpMutation> {
+        result.inspect_err(|_| {
+            self.progress
+                .receipt
+                .issues
+                .push((purpose, SftpRequestIssue::ObservationFailed));
+        })
     }
 
     pub(super) fn failure(&self, error: io::Error) -> SftpMutation {

@@ -59,6 +59,53 @@ fn private_sibling_claim_is_conflict_checked_and_retained_on_quarantine() {
 }
 
 #[test]
+fn abandoned_sftp_stage_retains_only_its_exact_claim() {
+    use crate::operations::{
+        EntryResult, OperationPath, Outcome, Record, Recovery, SftpRecovery, SftpRecoveryPhase,
+    };
+    use crate::ssh::SftpWriterState;
+
+    let root = tempfile::tempdir().unwrap();
+    let ordinary = upload(root.path(), "ordinary");
+    let stage_job = upload(root.path(), "private-stage");
+    let stage = stage_job
+        .operation_target(&stage_job.operands[0])
+        .unwrap()
+        .unwrap();
+    let source = OperationPath::Local(ordinary.operands[0].local_path().clone());
+    let record = Record {
+        entries: vec![EntryResult {
+            source,
+            destination: ordinary.operation_target(&ordinary.operands[0]).unwrap(),
+            kind: crate::fs::EntryKind::File,
+            outcome: Outcome::Failed,
+            bytes: 0,
+            checksum_verified: false,
+            destination_committed: false,
+            created_directory: false,
+            detail: String::new(),
+            recovery: Some(Recovery::Sftp(Box::new(SftpRecovery {
+                receipt: Default::default(),
+                stage: Some(stage.clone()),
+                phase: SftpRecoveryPhase::StageClose,
+                last_acknowledged: Some(SftpRecoveryPhase::StageCreation),
+                writer: SftpWriterState::CloseUnconfirmed,
+                acknowledged_bytes: 0,
+            }))),
+            trash: None,
+        }],
+    };
+    let mut coordinator = Coordinator::default();
+    assert!(coordinator.acquire(1, &ordinary).unwrap());
+    assert!(coordinator.reserve_destination(1, stage).unwrap());
+    assert!(!record.retains_operands());
+    coordinator.retain_sftp_stages(1, &record);
+    assert!(!coordinator.acquire(2, &stage_job).unwrap());
+    assert!(coordinator.acquire(3, &ordinary).unwrap());
+    assert!(ordinary.retry(&record).is_ok());
+}
+
+#[test]
 fn active_claims_cannot_be_acquired_or_resumed_twice() {
     let root = tempfile::tempdir().unwrap();
     let first = upload(root.path(), "first");

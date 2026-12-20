@@ -166,18 +166,13 @@ impl Plan {
         retry.retained_directories = record
             .entries
             .iter()
-            .filter_map(|entry| {
-                (entry.kind == crate::fs::EntryKind::Directory
-                    && entry.outcome == super::Outcome::CopiedSourceRetained)
-                    .then(|| {
-                        entry
-                            .recovery
-                            .as_ref()
-                            .and_then(super::Recovery::native)
-                            .cloned()
-                    })
-                    .flatten()
+            .filter(|entry| {
+                entry.kind == crate::fs::EntryKind::Directory
+                    && entry.outcome == super::Outcome::CopiedSourceRetained
             })
+            .filter_map(|entry| entry.recovery.as_ref()?.native())
+            .filter(|evidence| evidence.source.is_some() && evidence.destination.is_some())
+            .cloned()
             .collect();
         retry.completed.extend(
             record
@@ -348,7 +343,8 @@ impl Plan {
 fn retry_excludes(entry: &super::EntryResult) -> bool {
     entry.outcome.successful()
         || (entry.kind != crate::fs::EntryKind::Directory
-            && entry.outcome == super::Outcome::CopiedSourceRetained)
+            && (entry.destination_committed
+                || entry.outcome == super::Outcome::CopiedSourceRetained))
 }
 
 pub(crate) fn file_name_error(name: &std::ffi::OsStr) -> Option<&'static str> {

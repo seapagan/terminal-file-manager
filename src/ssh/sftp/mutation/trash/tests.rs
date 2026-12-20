@@ -226,7 +226,12 @@ impl server::Handler for Peer {
         if state.fault == Fault::DeniedRemove {
             return Err(StatusCode::PermissionDenied.into());
         }
-        assert_eq!(state.metadata.take().as_deref(), Some(CONTENT));
+        let bytes = if state.fault == Fault::DeniedWrite {
+            b"".as_slice()
+        } else {
+            CONTENT
+        };
+        assert_eq!(state.metadata.take().as_deref(), Some(bytes));
         if state.fault == Fault::LostRemove {
             return Err(StatusCode::ConnectionLost.into());
         }
@@ -337,8 +342,8 @@ async fn run(fault: Fault) -> (Result<(), SftpTrashFailure>, State) {
             &mut progress,
         )
         .await;
-    if let Some(handle) = pending.stage_to_close.take() {
-        let _ = pending.close(&sftp, handle).await;
+    if let Some(writer) = pending.stage_to_close.take() {
+        writer.finish(&sftp, &mut pending).await;
     }
     sftp.close_session().unwrap();
     let state = shared.lock().unwrap().clone();

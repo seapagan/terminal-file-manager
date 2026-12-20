@@ -152,8 +152,48 @@ async fn extension_free_staging() {
         .unwrap();
     assert!(receipt.remaining_stage.is_none());
     assert_published(&ssh, &stage_path, &destination, b"verified", false).await;
+    check_restrictive_checksum(&ssh, &root).await;
     check_collision(&ssh, &root).await;
     ssh.disconnect().await.unwrap();
+}
+
+async fn check_restrictive_checksum(ssh: &Session, root: &[u8]) {
+    let destination = [root, b"checksum-then-restrict"].concat();
+    let bytes = b"independently checked before setting mode 0000";
+    let stage = ssh
+        .stage_sftp_destination(
+            &destination,
+            bytes.as_slice(),
+            bytes.len() as u64,
+            terminal_file_manager::ssh::SftpStageOptions {
+                checksum: true,
+                mode: Some(0),
+                times: Some((51, 52)),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(stage.verification().checksum_verified && stage.verification().metadata_supported);
+    let attrs = ssh.lstat_sftp(stage.path()).await.unwrap();
+    assert_eq!(attrs.permissions.unwrap() & 0o777, 0);
+    assert_eq!((attrs.atime, attrs.mtime), (Some(51), Some(52)));
+    let error = ssh
+        .read_sftp_range(stage.path(), 0, bytes.len(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied,
+        "fixture must be unprivileged"
+    );
+    stage
+        .commit(&destination, SftpCommit::Publish, None)
+        .await
+        .unwrap();
+    let published = ssh.lstat_sftp(&destination).await.unwrap();
+    assert_eq!(published.size, Some(bytes.len() as u64));
+    assert_eq!(published.permissions.unwrap() & 0o777, 0);
 }
 
 async fn check_collision(ssh: &Session, root: &[u8]) {

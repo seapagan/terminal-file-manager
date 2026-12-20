@@ -378,18 +378,19 @@ fn acknowledge(
     active: &mut BTreeMap<u64, Running>,
     coordinator: &mut Coordinator,
 ) {
-    let (id, unresolved) = match update {
-        Update::Finished { id, record } => (*id, record.unresolved()),
-        Update::Preview { id, .. } | Update::TrashUnavailable { id, .. } => (*id, false),
+    let id = match update {
+        Update::Finished { id, .. }
+        | Update::Preview { id, .. }
+        | Update::TrashUnavailable { id, .. } => *id,
         _ => return,
     };
     if let Some(worker) = active.remove(&id) {
         let _ = worker.handle.join();
     }
-    if unresolved {
-        coordinator.quarantine(id);
-    } else {
-        coordinator.release(id);
+    match update {
+        Update::Finished { record, .. } if record.retains_operands() => coordinator.quarantine(id),
+        Update::Finished { record, .. } => coordinator.retain_sftp_stages(id, record),
+        _ => coordinator.release(id),
     }
 }
 

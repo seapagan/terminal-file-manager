@@ -108,6 +108,7 @@ pub enum SftpWriterState {
 /// Failure information retained even when an exclusive upload did not finish.
 #[derive(Debug)]
 pub struct SftpStageFailure {
+    pub stage_removed: bool,
     pub receipt: SftpReceipt,
     pub path: SftpString,
     pub writer: SftpWriterState,
@@ -225,8 +226,11 @@ impl Session {
                     sync: advertised(version, extensions::FSYNC),
                     verify_handle: guards.is_some(),
                 };
-                let seal = stage(sftp, &path, &mut source, write, pending).await?;
-                let (attributes, verification) = verify_stage(sftp, &path, write, seal).await?;
+                let parents = guards.as_ref().map(guards::Destination::parents);
+                let seal = stage(sftp, &path, &mut source, write, parents, pending).await?;
+                let verified = verify_stage(sftp, &path, write, seal).await;
+                let (attributes, verification) =
+                    pending.observed(SftpRequest::StageInspection, verified)?;
                 if let Some(guards) = &guards {
                     guards.validate_parent(sftp).await?;
                 }
@@ -295,9 +299,10 @@ impl Session {
                         .map_err(|e| sftp_error("SFTP initialization", e))?;
                     let limits = mutation_limits(&mut sftp, &version).await?;
                     receipt = Some(work(&sftp, &version, limits, &mut pending).await);
-                    if let Some(handle) = pending.stage_to_close.take() {
+                    if let Some(writer) = pending.stage_to_close.take() {
                         // Cancellation or failure during cleanup must preserve the receipt.
-                        let _ = timeout(DISCONNECT_TIMEOUT, pending.close(&sftp, handle)).await;
+                        let _ =
+                            timeout(DISCONNECT_TIMEOUT, writer.finish(&sftp, &mut pending)).await;
                     }
                     let _ = sftp.close_session();
                     Ok(())
@@ -349,7 +354,6 @@ struct StageWrite {
 }
 
 struct Seal {
-    digest: Option<sha2::digest::Output<Sha256>>,
     verification: SftpVerification,
     attributes: Option<FileAttributes>,
 }
@@ -359,12 +363,19 @@ async fn stage(
     path: &SftpString,
     source: &mut (impl AsyncRead + Unpin),
     write: StageWrite,
+    parents: Option<&guards::Parents>,
     pending: &mut Pending<'_>,
 ) -> Result<Seal, SftpMutation> {
-    write_owned_stage(sftp, path, pending, async |handle, pending| {
-        let digest = write_stage(sftp, handle, source, write, pending).await?;
-        seal_writer(sftp, handle, write, digest.map(Digest::finalize), pending).await
-    })
+    write_owned_stage(
+        sftp,
+        path,
+        (write.options.checksum, parents),
+        pending,
+        async |handle, pending| {
+            let digest = write_stage(sftp, handle, source, write, pending).await?;
+            seal_writer(sftp, handle, write, digest.map(Digest::finalize), pending).await
+        },
+    )
     .await
 }
 
@@ -439,20 +450,10 @@ async fn verify_stage(
             "SFTP staging path differs from the file that was closed",
         ));
     }
-    let mut verification = seal.verification;
-    if verification.metadata_supported {
+    if seal.verification.metadata_supported {
         verify_attributes(&attrs, write.options)?;
     }
-    if let Some(expected) = seal.digest {
-        let actual = super::primitives::stage_digest(sftp, path, write.size, write.limits)
-            .await
-            .map_err(SftpMutation::Failed)?;
-        if expected != actual {
-            return Err(invalid("SFTP stage checksum did not match the source"));
-        }
-        verification.checksum_verified = true;
-    }
-    Ok((attrs, verification))
+    Ok((attrs, seal.verification))
 }
 
 fn verify_attributes(

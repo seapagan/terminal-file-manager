@@ -30,6 +30,7 @@ async fn publication_admission_refusal_keeps_a_verified_stage_without_cleanup_or
 async fn rejected_copy_data_without_a_stage_keeps_the_approved_route() {
     let (source, mut result, _, mut wire) = regular_copy();
     wire.upload = Some(Err(SftpStageFailure {
+        stage_removed: false,
         receipt: Default::default(),
         path: REMOTE.into(),
         writer: SftpWriterState::Absent,
@@ -57,6 +58,7 @@ async fn rejected_copy_data_without_a_stage_keeps_the_approved_route() {
 async fn failed_copy_retains_the_exact_reserved_stage() {
     let (source, mut result, _, mut wire) = regular_copy();
     wire.upload = Some(Err(SftpStageFailure {
+        stage_removed: false,
         receipt: SftpReceipt {
             last_acknowledged: Some(SftpRequest::Close),
             issues: vec![(
@@ -160,7 +162,7 @@ async fn rejected_publication_keeps_both_causes_if_stage_cleanup_loses_its_reply
         .await
         .unwrap_err();
 
-    assert_eq!(error.outcome, Outcome::OutcomeUnknown);
+    assert_eq!(error.outcome, Outcome::Failed);
     assert!(error.detail.contains("rename rejected"));
     assert!(error.detail.contains("stage cleanup unverified"));
     assert_eq!(*operations.borrow(), ["publish", "discard"]);

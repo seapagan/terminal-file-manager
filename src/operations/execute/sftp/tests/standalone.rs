@@ -360,6 +360,38 @@ async fn mkdir_reports_acknowledged_creation_with_unverified_directory() {
 }
 
 #[tokio::test]
+async fn recursive_mkdir_preserves_acknowledged_creation_when_inspection_does_not_match() {
+    let remote = remote_tree();
+    remote.directory(b"/target");
+    remote.replace_created_dir.set(true);
+    let plan = fixture::same_endpoint(
+        &remote,
+        &[b"tree"],
+        Operation::Copy,
+        SftpRoute::SameEndpoint,
+    );
+    let record = run(&plan, &remote, &AtomicBool::new(false), no_conflict).await;
+
+    assert_eq!(outcomes(&record), [Outcome::Changed]);
+    let entry = &record.entries[0];
+    assert!(entry.created_directory && entry.destination_committed);
+    let Some(Recovery::Sftp(evidence)) = &entry.recovery else {
+        panic!("Expected receipt for acknowledged recursive creation");
+    };
+    assert_eq!(evidence.receipt.last_acknowledged, Some(SftpRequest::Mkdir));
+    assert_eq!(
+        evidence.receipt.issues,
+        [(
+            SftpRequest::InspectDirectory,
+            crate::ssh::SftpRequestIssue::ObservationFailed
+        ),]
+    );
+    assert!(remote.contains(b"/source/tree/nested/file"));
+    assert!(!remote.contains(b"/target/tree/nested"));
+    assert!(remote.removals.borrow().is_empty());
+}
+
+#[tokio::test]
 async fn chmod_recovery_distinguishes_a_lost_reply_from_failed_readback() {
     for (operation, acknowledged) in [
         (SftpRequest::Fsetstat, None),

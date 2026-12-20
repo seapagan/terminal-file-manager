@@ -156,11 +156,12 @@ impl<'session> Transport for SessionTransport<'session> {
         &mut self,
         source: &SftpPath,
         expected: &FileAttributes,
-        (destination, stage): (&SftpPath, &SftpPath),
+        paths: (&SftpPath, &SftpPath),
         options: SftpStageOptions,
         streamed: bool,
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure> {
+        let (destination, stage) = paths;
         let session = self.session_for(destination);
         if self.destination.is_some() {
             return cancellable(cancel, |cancelled| {
@@ -202,12 +203,13 @@ impl<'session> Transport for SessionTransport<'session> {
 
     async fn stage(
         &mut self,
-        (destination, stage): (&SftpPath, &SftpPath),
+        paths: (&SftpPath, &SftpPath),
         reader: impl AsyncRead + Unpin,
         size: u64,
         options: SftpStageOptions,
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure> {
+        let (destination, stage) = paths;
         let session = self.session_for(destination);
         cancellable(cancel, |cancelled| {
             session.stage_sftp_reserved(

@@ -67,6 +67,7 @@ async fn source_changed_after_staging_discards_the_stage_before_publication() {
 async fn lost_copy_data_reply_is_recorded_as_an_unresolved_stage_write() {
     let (source, mut result, _, mut wire) = regular_copy();
     wire.upload = Some(Err(SftpStageFailure {
+        stage_removed: false,
         receipt: SftpReceipt {
             last_acknowledged: Some(SftpRequest::Close),
             issues: vec![(
@@ -303,7 +304,7 @@ async fn changed_source_parent_blocks_publication_and_cleanup_loses_acknowledgem
         .await
         .unwrap_err();
 
-    assert_eq!(error.outcome, Outcome::OutcomeUnknown);
+    assert_eq!(error.outcome, Outcome::Changed);
     assert_eq!(job.parent_checks, 1);
     assert_eq!(*operations.borrow(), ["discard"]);
     let evidence = evidence(&result);

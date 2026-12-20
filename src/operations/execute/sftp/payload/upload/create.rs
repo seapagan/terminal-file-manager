@@ -28,8 +28,8 @@ async fn stage_empty_file(
         .map_err(|failure| record_stage_failure(worker, destination, failure, result))?;
     let evidence = verified_upload(worker, path, result);
     if !stage.approves(None) {
-        discard_upload(stage, evidence, result).await?;
-        return Err(safety::changed("SFTP destination already exists"));
+        let error = safety::changed("SFTP destination already exists");
+        return Err(abort_upload(stage, evidence, result, error).await);
     }
     publish_upload(
         worker,
@@ -71,6 +71,7 @@ mod tests {
     async fn rejected_stage_creation_leaves_no_recovery_evidence() {
         let mut wire = Wire {
             upload: Some(Err(SftpStageFailure {
+                stage_removed: false,
                 receipt: Default::default(),
                 path: STAGE.into(),
                 writer: SftpWriterState::Absent,
@@ -98,6 +99,7 @@ mod tests {
     async fn foreign_stage_failure_cannot_claim_a_path_outside_the_creation_directory() {
         let mut wire = Wire {
             upload: Some(Err(SftpStageFailure {
+                stage_removed: false,
                 receipt: Default::default(),
                 path: b"/elsewhere/.stage".as_slice().into(),
                 writer: SftpWriterState::CreateUnconfirmed,

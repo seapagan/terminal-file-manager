@@ -187,11 +187,12 @@ impl Transport for Wire {
         &mut self,
         source: &SftpPath,
         expected: &FileAttributes,
-        (destination, stage): (&SftpPath, &SftpPath),
+        paths: (&SftpPath, &SftpPath),
         options: SftpStageOptions,
         streamed: bool,
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure> {
+        let (destination, stage) = paths;
         assert_eq!(source.as_bytes(), SAME_SOURCE);
         assert_eq!(destination.as_bytes(), REMOTE);
         assert_eq!(stage.as_bytes(), STAGE);
@@ -244,6 +245,7 @@ impl Transport for Wire {
             if cancel.load(Ordering::Relaxed) {
                 let error = reader.read(&mut buffer).await.unwrap_err();
                 return Err(SftpStageFailure {
+                    stage_removed: false,
                     receipt: Default::default(),
                     path: STAGE.into(),
                     writer: SftpWriterState::Closed,

@@ -157,14 +157,10 @@ async fn trash_never_cleans_up_after_lost_rename_ack_or_unverified_payload() {
 }
 
 #[tokio::test]
-async fn trash_distinguishes_denied_creation_from_a_denied_write_to_an_owned_reservation() {
-    for (fault, writer, metadata) in [
-        (Fault::DeniedOpen, SftpWriterState::Absent, None),
-        (
-            Fault::DeniedWrite,
-            SftpWriterState::Closed,
-            Some(Vec::new()),
-        ),
+async fn trash_removes_only_metadata_it_exclusively_opened_and_closed() {
+    for (fault, writer, removed) in [
+        (Fault::DeniedOpen, SftpWriterState::Absent, false),
+        (Fault::DeniedWrite, SftpWriterState::Closed, true),
     ] {
         let (result, state) = run(fault).await;
         let failure = result.unwrap_err();
@@ -173,10 +169,10 @@ async fn trash_distinguishes_denied_creation_from_a_denied_write_to_an_owned_res
         assert_eq!(failure.phase, SftpTrashPhase::Metadata);
         assert_eq!(failure.writer, writer);
         assert_eq!(failure.acknowledged_bytes, 0);
-        assert_eq!(failure.metadata_may_remain, metadata.is_some());
-        assert_eq!(state.metadata, metadata);
+        assert!(!failure.metadata_may_remain);
+        assert_eq!(state.metadata, None);
         assert!(!state.commands.contains(&"rename"));
-        assert!(!state.commands.contains(&"remove"));
+        assert_eq!(state.commands.contains(&"remove"), removed);
     }
 }
 

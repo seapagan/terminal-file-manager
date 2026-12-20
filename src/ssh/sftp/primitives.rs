@@ -5,7 +5,7 @@ use russh_sftp::{
     extensions,
     protocol::{FileAttributes, FileType, OpenFlags, SftpHandle, SftpString, StatusCode},
 };
-use std::io;
+use std::{io, sync::atomic::AtomicBool};
 use tokio::{
     io::{AsyncWrite, AsyncWriteExt, DuplexStream},
     sync::oneshot,
@@ -395,14 +395,15 @@ fn verification_chunk(limits: Limits, size: u64) -> io::Result<usize> {
 
 pub(super) async fn stage_digest(
     sftp: &RawSftpSession,
-    path: &SftpString,
+    handle: &SftpHandle,
     size: u64,
     limits: Limits,
+    stopping: &AtomicBool,
 ) -> io::Result<sha2::digest::Output<sha2::Sha256>> {
     use sha2::Digest;
     let chunk = verification_chunk(limits, size)?;
-    let mut sink = DigestSink(sha2::Sha256::new());
-    let count = read_range(sftp, path.clone(), 0, size, chunk, true, &mut sink).await?;
+    let mut sink = DigestSink(sha2::Sha256::new(), stopping);
+    let count = read_bytes(sftp, handle, 0, size, chunk, &mut sink).await?;
     if count != size {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
@@ -412,15 +413,16 @@ pub(super) async fn stage_digest(
     Ok(sink.0.finalize())
 }
 
-struct DigestSink(sha2::Sha256);
+struct DigestSink<'a>(sha2::Sha256, &'a AtomicBool);
 
-impl AsyncWrite for DigestSink {
+impl AsyncWrite for DigestSink<'_> {
     fn poll_write(
         mut self: std::pin::Pin<&mut Self>,
         _: &mut std::task::Context<'_>,
         bytes: &[u8],
     ) -> std::task::Poll<io::Result<usize>> {
         use sha2::Digest;
+        crate::fs::check_cancelled(self.1)?;
         self.0.update(bytes);
         std::task::Poll::Ready(Ok(bytes.len()))
     }

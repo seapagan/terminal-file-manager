@@ -70,6 +70,7 @@ pub(super) fn stage_failure(
     error: SftpMutation,
 ) -> SftpStageFailure {
     SftpStageFailure {
+        stage_removed: progress.stage_removed,
         receipt: progress.receipt,
         path,
         writer: progress.state,
@@ -123,7 +124,12 @@ impl CopySource<'_> {
             .copy_payload(sftp, path, &guards, &parents, write, pending)
             .await?;
         pending.check_stopping()?;
-        let (attrs, verification) = self.verify_copy(sftp, &parents, path, write, seal).await?;
+        self.validate_source_path(sftp, &parents).await?;
+        let verified = verify_stage(sftp, path, write, seal).await;
+        let (attrs, verification) = pending.observed(SftpRequest::StageInspection, verified)?;
+        if write.options.checksum {
+            self.validate_source_path(sftp, &parents).await?;
+        }
         guards.validate_parent(sftp).await?;
         pending.check_stopping()?;
         Ok((attrs, verification, guards))
@@ -139,8 +145,7 @@ impl CopySource<'_> {
         pending: &mut Pending<'_>,
     ) -> Result<Seal, SftpMutation> {
         let reader = self.reader(sftp);
-        parents.validate(reader).await?;
-        self.verify_path(reader).await?;
+        self.validate_source_path(sftp, parents).await?;
         pending.check_stopping()?;
         let source = source_request(
             "SFTP copy source open",
@@ -163,37 +168,6 @@ impl CopySource<'_> {
         Ok(seal)
     }
 
-    async fn verify_copy(
-        &self,
-        sftp: &RawSftpSession,
-        parents: &guards::Parents,
-        path: &SftpString,
-        write: StageWrite,
-        mut seal: Seal,
-    ) -> Result<(FileAttributes, SftpVerification), SftpMutation> {
-        let reader = self.reader(sftp);
-        parents.validate(reader).await?;
-        self.verify_path(reader).await?;
-        if write.options.checksum {
-            seal.digest = Some(
-                stage_digest(
-                    reader,
-                    self.path,
-                    write.size,
-                    self.read_limits(write.limits),
-                )
-                .await
-                .map_err(SftpMutation::Failed)?,
-            );
-        }
-        let verified = verify_stage(sftp, path, write, seal).await?;
-        if write.options.checksum {
-            parents.validate(reader).await?;
-            self.verify_path(reader).await?;
-        }
-        Ok(verified)
-    }
-
     async fn copy_open(
         &self,
         sftp: &RawSftpSession,
@@ -206,29 +180,61 @@ impl CopySource<'_> {
         let reader = self.reader(sftp);
         self.verify_handle(reader, source).await?;
         guards.validate_parent(sftp).await?;
-        write_owned_stage(sftp, path, pending, async |stage, pending| {
-            if self.reader.is_none() && source == stage {
-                return Err(invalid(
-                    "SFTP copy source and stage returned the same handle",
-                ));
-            }
-            if self.streamed {
-                stream_bytes(
-                    (reader, self.read_limits(write.limits)),
-                    sftp,
-                    source,
-                    stage,
-                    write,
-                    pending,
-                )
-                .await?;
-            } else {
-                copy_data(sftp, source, stage, write.size, pending).await?;
-            }
-            self.verify_handle(reader, source).await?;
-            seal_writer(sftp, stage, write, None, pending).await
-        })
+        write_owned_stage(
+            sftp,
+            path,
+            (write.options.checksum, Some(guards.parents())),
+            pending,
+            async |stage, pending| {
+                if self.reader.is_none() && source == stage {
+                    return Err(invalid(
+                        "SFTP copy source and stage returned the same handle",
+                    ));
+                }
+                if self.streamed {
+                    stream_bytes(
+                        (reader, self.read_limits(write.limits)),
+                        sftp,
+                        source,
+                        stage,
+                        write,
+                        pending,
+                    )
+                    .await?;
+                } else {
+                    copy_data(sftp, source, stage, write.size, pending).await?;
+                }
+                self.verify_handle(reader, source).await?;
+                let digest = self.checksum_source(reader, source, write, pending).await?;
+                seal_writer(sftp, stage, write, digest, pending).await
+            },
+        )
         .await
+    }
+
+    async fn checksum_source(
+        &self,
+        reader: &RawSftpSession,
+        source: &SftpHandle,
+        write: StageWrite,
+        pending: &Pending<'_>,
+    ) -> Result<Option<sha2::digest::Output<Sha256>>, SftpMutation> {
+        if !write.options.checksum {
+            return Ok(None);
+        }
+        pending.check_stopping()?;
+        self.verify_path(reader).await?;
+        let digest = stage_digest(
+            reader,
+            source,
+            write.size,
+            self.read_limits(write.limits),
+            pending.stopping,
+        )
+        .await
+        .map_err(SftpMutation::Failed)?;
+        self.verify_handle(reader, source).await?;
+        Ok(Some(digest))
     }
 
     fn reader<'a>(&'a self, destination: &'a RawSftpSession) -> &'a RawSftpSession {
@@ -237,6 +243,16 @@ impl CopySource<'_> {
 
     fn read_limits(&self, destination: Limits) -> Limits {
         self.reader.map_or(destination, |(_, limits)| limits)
+    }
+
+    async fn validate_source_path(
+        &self,
+        sftp: &RawSftpSession,
+        parents: &guards::Parents,
+    ) -> Result<(), SftpMutation> {
+        let reader = self.reader(sftp);
+        parents.validate(reader).await?;
+        self.verify_path(reader).await
     }
 
     async fn verify_path(&self, sftp: &RawSftpSession) -> Result<(), SftpMutation> {

@@ -11,8 +11,8 @@ use crate::{
         staging::{self, OwnedStage},
     },
     ssh::{
-        SftpCommit, SftpMutation, SftpReceipt, SftpStage, SftpStageFailure, SftpStageOptions,
-        SftpWriterState,
+        SftpCommit, SftpMutation, SftpReceipt, SftpRequest, SftpStage, SftpStageFailure,
+        SftpStageOptions, SftpWriterState,
     },
 };
 use russh_sftp::protocol::{FileAttributes, FileType};
@@ -129,6 +129,3 @@ fn require_link_checksum_supported(worker: &impl JobContext) -> safety::Result<(
     }
     Ok(())
 }
-
-#[cfg(test)]
-use crate::ssh::SftpRequest;

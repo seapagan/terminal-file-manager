@@ -6,15 +6,14 @@ pub(super) fn run(
     events: &mpsc::SyncSender<Message>,
     progress: &Mutex<Option<Event>>,
 ) -> Update {
-    if let Some(mut record) = job.reconciliation.take() {
+    if let Some(record) = job.reconciliation.take() {
+        let mut record = operations::reconcile(&job.plan, record, &job.cancel);
         if let Some(runtime) = &job.runtime {
             runtime.block_on(operations::recovery::inspect_sftp(
                 &mut record,
                 &job.leases,
                 &job.cancel,
             ));
-        } else {
-            record = operations::reconcile(&job.plan, record, &job.cancel);
         }
         return Update::Finished { id: job.id, record };
     }

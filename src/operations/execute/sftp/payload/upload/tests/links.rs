@@ -93,6 +93,7 @@ async fn acknowledged_link_publication_requires_exact_final_readlink() {
 async fn lost_link_creation_reply_retains_original_reserved_path() {
     let (mut fixture, _) = link_fixture(b"missing");
     fixture.wire.upload = Some(Err(SftpStageFailure {
+        stage_removed: false,
         receipt: Default::default(),
         path: STAGE.into(),
         writer: SftpWriterState::CreateUnconfirmed,
@@ -150,6 +151,7 @@ async fn link_changed_during_verification_discards_only_the_private_stage() {
 async fn acknowledged_link_creation_with_mismatched_readback_preserves_stage_evidence() {
     let (mut fixture, _) = link_fixture(b"missing");
     fixture.wire.upload = Some(Err(SftpStageFailure {
+        stage_removed: false,
         receipt: SftpReceipt {
             last_acknowledged: Some(SftpRequest::Symlink),
             issues: Vec::new(),

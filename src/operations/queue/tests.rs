@@ -339,9 +339,10 @@ fn sftp_plans_cannot_enter_native_submission_or_reconciliation_paths() {
 }
 
 #[test]
-fn remote_reconciliation_rejects_a_record_without_unresolved_remote_evidence() {
+fn remote_reconciliation_rejects_a_record_without_retained_remote_evidence() {
     let (_root, plan, mut record) = unavailable_sftp_fixture();
     record.entries[0].outcome = Outcome::Failed;
+    record.entries[0].recovery = None;
     let mut driver = Driver::new();
     let pool = crate::workers::Pool::new(Default::default()).unwrap();
     let error = driver

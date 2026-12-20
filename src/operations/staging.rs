@@ -31,22 +31,30 @@ impl OwnedStage {
 
     pub fn recovery(
         &self,
-        source: &Entry,
+        source: Option<&Entry>,
         destination: &Path,
         previous: Option<&Entry>,
-        guards: &[Parents; 2],
+        guards: Vec<Parents>,
     ) -> super::recovery::NativeRecovery {
         super::recovery::NativeRecovery {
-            source: source.clone(),
-            destination: destination.to_owned(),
+            source: source.cloned(),
+            destination: Some(destination.to_owned()),
             previous: previous.cloned(),
             committed: None,
             staging: Some(super::recovery::Staging {
                 root: self.root.clone(),
                 payload: self.entry.clone(),
             }),
-            guards: guards.clone(),
+            guards,
         }
+    }
+
+    pub(crate) fn download_recovery(
+        &self,
+        destination: &Path,
+        previous: Option<&Entry>,
+    ) -> super::recovery::NativeRecovery {
+        self.recovery(None, destination, previous, vec![self.parents.clone()])
     }
 
     pub fn seal(&mut self) -> Result<()> {

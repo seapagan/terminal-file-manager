@@ -71,7 +71,11 @@ impl<T: TransferTransport> Worker<'_, T> {
             failure.acknowledged_bytes,
             failure.receipt,
         );
-        if failure.phase == SftpTrashPhase::Rename && evidence.last_acknowledged != Some(phase) {
+        if matches!(
+            failure.phase,
+            SftpTrashPhase::Rename | SftpTrashPhase::Cleanup
+        ) && evidence.last_acknowledged != Some(phase)
+        {
             evidence.last_acknowledged = Some(SftpRecoveryPhase::TrashMetadata);
         }
         result.recovery = Some(Recovery::Sftp(Box::new(evidence)));

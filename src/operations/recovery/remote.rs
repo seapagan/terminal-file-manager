@@ -43,12 +43,28 @@ pub struct SftpRecovery {
 }
 
 impl SftpRecovery {
+    pub(crate) fn needs_operand_claims(&self) -> bool {
+        self.stage.is_none()
+            || !matches!(
+                self.phase,
+                SftpRecoveryPhase::StageCreation
+                    | SftpRecoveryPhase::StageWrite
+                    | SftpRecoveryPhase::StageClose
+                    | SftpRecoveryPhase::StageMetadata
+                    | SftpRecoveryPhase::StageSync
+                    | SftpRecoveryPhase::StageInspection
+                    | SftpRecoveryPhase::StageCleanup
+                    | SftpRecoveryPhase::TrashMetadata
+                    | SftpRecoveryPhase::TrashCleanup
+            )
+    }
+
     pub(crate) fn path_label(&self) -> &'static str {
         match self.phase {
             SftpRecoveryPhase::TrashStore => "Trash directory",
-            SftpRecoveryPhase::TrashMetadata | SftpRecoveryPhase::TrashRename => {
-                "Recovery metadata"
-            }
+            SftpRecoveryPhase::TrashMetadata
+            | SftpRecoveryPhase::TrashRename
+            | SftpRecoveryPhase::TrashCleanup => "Recovery metadata",
             _ => "Stage",
         }
     }
@@ -61,7 +77,7 @@ impl SftpRecovery {
         destination: &SftpPath,
         failure: &crate::ssh::SftpStageFailure,
     ) -> io::Result<Option<Self>> {
-        if failure.writer == SftpWriterState::Absent {
+        if failure.stage_removed || failure.writer == SftpWriterState::Absent {
             return Ok(None);
         }
         let path = destination.raw_sibling(failure.path.as_bytes())?;
@@ -105,8 +121,11 @@ fn stage_phase(request: SftpRequest) -> SftpRecoveryPhase {
         SftpRequest::Write | SftpRequest::CopyData => P::StageWrite,
         SftpRequest::StageMetadata => P::StageMetadata,
         SftpRequest::Fsync => P::StageSync,
-        SftpRequest::StageFstat => P::StageInspection,
+        SftpRequest::StageFstat | SftpRequest::StageInspection | SftpRequest::Checksum => {
+            P::StageInspection
+        }
         SftpRequest::Close => P::StageClose,
+        SftpRequest::StageRemove => P::StageCleanup,
         SftpRequest::TrashMetadataRemove => P::TrashCleanup,
         SftpRequest::Rename | SftpRequest::InspectTrash => P::TrashRename,
         _ => P::StageInspection,
@@ -212,9 +231,9 @@ fn render_path(text: &mut String, label: &str, path: &OperationPath) {
     .expect("format path");
 }
 
-pub(in crate::operations) fn unresolved_sftp(entry: &EntryResult) -> bool {
-    entry.outcome == Outcome::OutcomeUnknown
-        && matches!(entry.recovery.as_ref(), Some(Recovery::Sftp(_)))
+pub(in crate::operations) fn sftp_recovery_pending(entry: &EntryResult) -> bool {
+    matches!(entry.recovery.as_ref(), Some(Recovery::Sftp(evidence))
+        if entry.outcome == Outcome::OutcomeUnknown || evidence.stage.is_some())
 }
 
 pub(in crate::operations) async fn inspect_sftp(
@@ -228,7 +247,7 @@ pub(in crate::operations) async fn inspect_sftp(
     for entry in record
         .entries
         .iter_mut()
-        .filter(|entry| unresolved_sftp(entry))
+        .filter(|entry| sftp_recovery_pending(entry))
     {
         if cancel.load(Ordering::Relaxed) || tokio::time::Instant::now() >= deadline {
             break;
@@ -240,7 +259,10 @@ pub(in crate::operations) async fn inspect_sftp(
             tokio::time::timeout_at(deadline, inspect_entry(entry, evidence, leases)).await;
         let detail = match observations {
             Ok(observations) => observations,
-            Err(_) => String::from("SFTP recovery inspection timed out. Outcome remains unknown."),
+            Err(_) if entry.outcome == Outcome::OutcomeUnknown => {
+                String::from("SFTP recovery inspection timed out. Outcome remains unknown.")
+            }
+            Err(_) => String::from("SFTP recovery inspection timed out."),
         };
         super::annotate(entry, &detail);
     }
@@ -255,8 +277,13 @@ async fn inspect_entry(
     let stage = observe_path(evidence.stage.as_ref(), leases).await;
     let source = observe_path(Some(&entry.source), leases).await;
     let destination = observe_path(entry.destination.as_ref(), leases).await;
+    let note = if entry.outcome == Outcome::OutcomeUnknown {
+        " Outcome remains unknown."
+    } else {
+        ""
+    };
     format!(
-        "SFTP recovery observations. {label} {stage}. Source {source}. Destination {destination}. Outcome remains unknown."
+        "SFTP recovery observations. {label} {stage}. Source {source}. Destination {destination}.{note}"
     )
 }
 

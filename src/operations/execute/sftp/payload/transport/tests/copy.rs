@@ -2,6 +2,46 @@ use super::*;
 use crate::ssh::test_sftp::copy_peer::{self, CONTENT, FINAL, SOURCE};
 
 #[tokio::test]
+async fn denied_stage_reservation_never_opens_a_real_sftp_subsystem() {
+    use crate::operations::execute::sftp::payload::tests::Job;
+
+    let (wire, state) = copy_peer::adapter_peer(copy_peer::State::default());
+    let (session, peer) = test_sftp::connect(wire).await;
+    let destination = remote_path(&session, FINAL);
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    std::fs::write(&source, CONTENT).unwrap();
+    let source = crate::fs::inspect(&source);
+    let mut result = crate::operations::execute::sftp::entry_result(
+        OperationPath::Local(source.local_path().clone()),
+        EntryKind::File,
+    );
+    result.destination = Some(OperationPath::Sftp(destination.clone()));
+    let mut job = Job::new(false, |event| {
+        assert!(
+            matches!(event, Event::ReserveDestination(OperationPath::Sftp(path))
+            if path.as_bytes().starts_with(b"/parent/.tfm-stage-"))
+        );
+        Decision::Skip
+    });
+    let mut transport = SessionTransport::single(&session);
+    let error = upload::upload_leaf(
+        &mut job,
+        &mut transport,
+        &source,
+        &destination,
+        None,
+        &mut result,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.outcome, Outcome::Changed);
+    assert_eq!(state.lock().unwrap().subsystems, 0);
+    assert!(result.recovery.is_none());
+    test_sftp::finish(session, peer).await;
+}
+
+#[tokio::test]
 async fn session_payload_adapter_stages_the_selected_remote_route() {
     for streamed in [false, true] {
         let (wire, state) = copy_peer::adapter_peer(copy_peer::State::default());

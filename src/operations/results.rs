@@ -192,12 +192,35 @@ impl Record {
     /// Retained ownership evidence is required for an unknown-outcome inspection.
     pub fn reconcilable(&self) -> bool {
         !self.incident()
-            && self
-                .entries
-                .iter()
-                .any(|entry| entry.outcome == Outcome::OutcomeUnknown && entry.recovery.is_some())
+            && self.entries.iter().any(|entry| {
+                super::recovery::sftp_recovery_pending(entry)
+                    || entry.outcome == Outcome::OutcomeUnknown && entry.recovery.is_some()
+            })
     }
-    /// Unresolved outcomes retain locks and block automatic retry and safe exit.
+    pub(super) fn retains_operands(&self) -> bool {
+        self.entries.iter().any(|entry| match entry.outcome {
+            Outcome::SafetyIncident => true,
+            Outcome::OutcomeUnknown => {
+                !matches!(&entry.recovery, Some(super::Recovery::Sftp(evidence))
+                if !evidence.needs_operand_claims())
+            }
+            _ => false,
+        })
+    }
+
+    pub(super) fn retained_sftp_stages(&self) -> impl Iterator<Item = &super::SftpPath> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match &entry.recovery {
+                Some(super::Recovery::Sftp(evidence)) => match evidence.stage.as_ref()? {
+                    super::OperationPath::Sftp(path) => Some(path),
+                    super::OperationPath::Local(_) => None,
+                },
+                _ => None,
+            })
+    }
+
+    /// Unresolved mutation outcomes block retry.
     pub fn unresolved(&self) -> bool {
         self.entries
             .iter()

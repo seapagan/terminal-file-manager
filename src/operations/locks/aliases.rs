@@ -100,3 +100,25 @@ fn children(
     }
     Ok(())
 }
+
+pub(super) fn blocked_native_tree(coordinator: &Coordinator, plan: &Plan) -> bool {
+    if coordinator.claims.is_empty() {
+        return false;
+    }
+    let write = plan.operation != Operation::Copy;
+    plan.operands
+        .iter()
+        .filter(|entry| entry.may_recurse())
+        .filter_map(crate::fs::Entry::native_path)
+        .filter_map(|path| namespace(path).ok())
+        .any(|path| {
+            coordinator
+                .claims
+                .values()
+                .flat_map(|(claims, _)| claims)
+                .any(|held| {
+                    matches!(held, Claim::Native(held) if (write || held.write)
+                    && (path.starts_with(&held.path) || held.path.starts_with(&path)))
+                })
+        })
+}

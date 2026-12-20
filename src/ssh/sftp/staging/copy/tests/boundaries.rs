@@ -196,7 +196,7 @@ async fn resolved_and_uncertain_payload_failures_keep_exact_writer_evidence() {
         }
         {
             let state = state.lock().unwrap();
-            assert_eq!(failure.path, *state.stage.as_ref().unwrap());
+            assert_stage_receipt(&failure, &state, operation.is_none());
             assert_eq!(state.writes, usize::from(sent));
             assert_eq!(state.closes.len(), 1 + usize::from(sent));
             assert_eq!(state.bytes.len(), if retained { 3 } else { 0 });
@@ -241,7 +241,7 @@ async fn close_fstat_and_metadata_errors_keep_acknowledged_payload_counts() {
         }
         {
             let state = state.lock().unwrap();
-            assert_eq!(failure.path, *state.stage.as_ref().unwrap());
+            assert_stage_receipt(&failure, &state, matches!(fault, Fault::MetadataDenied));
             assert_eq!(state.bytes, CONTENT);
             assert_eq!(state.closes.len(), 2);
         }
@@ -313,7 +313,10 @@ async fn unverified_readback_or_metadata_refuses_the_closed_stage() {
         );
         {
             let state = state.lock().unwrap();
-            assert_eq!(failure.path, *state.stage.as_ref().unwrap());
+            assert_stage_receipt(&failure, &state, checksum);
+            if checksum {
+                assert_ne!(state.metadata.permissions, Some(0o100640));
+            }
             assert_eq!(state.bytes, CONTENT);
         }
         finish(session, peer).await;
@@ -330,8 +333,8 @@ async fn guard_and_source_observation_failures_stop_at_their_boundaries() {
         (b"/parent".as_slice(), 4, false, 1, false),
         (b"/parent".as_slice(), 5, false, 2, true),
         (SOURCE, 2, false, 2, true),
-        (b"/parent".as_slice(), 6, true, 4, true),
-        (SOURCE, 5, true, 4, true),
+        (b"/parent".as_slice(), 6, true, 2, true),
+        (SOURCE, 4, true, 2, true),
         (b"/parent".as_slice(), 6, false, 2, true),
     ] {
         check_stat_failure(path, occurrence, checksum, opens, copied).await;

@@ -60,7 +60,9 @@ impl TransactionProgress {
             phase: self.phase,
             writer: writer.state,
             acknowledged_bytes: writer.bytes,
-            metadata_may_remain: !self.metadata_removed && writer.state != SftpWriterState::Absent,
+            metadata_may_remain: !self.metadata_removed
+                && !writer.stage_removed
+                && writer.state != SftpWriterState::Absent,
             error,
         }
     }
@@ -196,7 +198,15 @@ impl<'a> Trash<'a> {
             sync,
             verify_handle: true,
         };
-        let seal = stage(sftp, &self.metadata, &mut bytes, write, pending).await?;
+        let seal = stage(
+            sftp,
+            &self.metadata,
+            &mut bytes,
+            write,
+            Some(parents),
+            pending,
+        )
+        .await?;
         parents.validate(sftp).await?;
         let (attrs, _) = verify_stage(sftp, &self.metadata, write, seal).await?;
         if attrs.uid != Some(self.request.owner_uid)

@@ -11,7 +11,7 @@ pub(super) fn title(app: &App) -> &'static str {
     match &app.operations.dialog {
         Some(Dialog::IncidentExit { .. }) => "Critical incident — acknowledge exit",
         Some(Dialog::Exit { .. }) => "Active jobs — safe exit",
-        Some(Dialog::SftpExit { .. }) => "Unresolved SFTP operations",
+        Some(Dialog::SftpExit { .. }) => "SFTP recovery before exit",
         Some(Dialog::Operation(dialog)) => operation(dialog.plan.operation),
         None if app.operations.show_history => "Jobs / progress / results",
         None if !app.operations.conflicts.is_empty() => super::conflict::title(app),
@@ -65,19 +65,24 @@ pub(super) fn rows(app: &App) -> Vec<Row> {
 }
 
 fn sftp_exit(app: &App) -> Vec<Row> {
-    let mut rows = vec![
-        Row::styled("Sent SFTP requests may still complete.", Role::Warning),
-        Row::plain("Exit saves a private recovery report and preserves unverified stages."),
-    ];
+    let mut rows = vec![Row::plain(
+        "Exit saves a private recovery report and preserves unverified stages.",
+    )];
+    if app.operations.unknown() {
+        rows.push(Row::styled(
+            "Sent SFTP requests may still complete.",
+            Role::Warning,
+        ));
+    }
     if app.operations.active() {
         rows.push(Row::plain(
             "Checking retained paths through trusted SSH connections.",
         ));
     }
-    for entry in app.operations.unknown_entries() {
+    for entry in app.operations.sftp_recovery_entries() {
         if let Some(crate::operations::Recovery::Sftp(evidence)) = entry.recovery.as_ref() {
             rows.push(Row::styled(
-                format!("Unresolved phase: {:?}", evidence.phase),
+                format!("{:?} at {:?}", entry.outcome, evidence.phase),
                 Role::Warning,
             ));
             rows.push(Row::plain(format!("Source: {}", entry.source)));

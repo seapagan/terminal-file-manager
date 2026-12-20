@@ -64,6 +64,7 @@ pub(crate) struct State {
     pub(crate) fault: Fault,
     pub(super) size: u64,
     pub(super) stage: Option<SftpString>,
+    pub(super) removed_stage: Option<SftpString>,
     pub(crate) published: bool,
     pub(crate) bytes: Vec<u8>,
     pub(super) reads: Vec<(SftpHandle, u64, u32)>,
@@ -71,7 +72,7 @@ pub(crate) struct State {
     pub(crate) copies: Vec<(u64, u64)>,
     pub(super) closes: Vec<SftpHandle>,
     pub(super) opens: usize,
-    pub(super) subsystems: usize,
+    pub(crate) subsystems: usize,
     pub(super) cancel_on_copy: Option<oneshot::Sender<()>>,
     pub(super) modified: bool,
     pub(super) metadata: FileAttributes,
@@ -104,6 +105,7 @@ impl Default for State {
             fault: Fault::None,
             size: CONTENT.len() as u64,
             stage: None,
+            removed_stage: None,
             published: false,
             bytes: Vec::new(),
             reads: Vec::new(),
@@ -225,6 +227,20 @@ impl wire::Handler for Wire {
         Ok(ok(id))
     }
 
+    async fn remove(&mut self, id: u32, path: SftpString) -> Result<Status, Self::Error> {
+        let mut state = self.0.lock().unwrap();
+        assert_eq!(state.stage.take().as_ref(), Some(&path));
+        assert!(state.removed_stage.replace(path).is_none());
+        assert!(
+            state
+                .closes
+                .iter()
+                .any(|handle| handle.as_bytes() == state.stage_handle)
+        );
+        assert!(!state.published);
+        Ok(ok(id))
+    }
+
     async fn open(
         &mut self,
         id: u32,
@@ -246,7 +262,7 @@ impl wire::Handler for Wire {
             }
         } else {
             assert_eq!(
-                flags.bits(),
+                (flags - OpenFlags::READ).bits(),
                 (OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE).bits()
             );
             assert_eq!(attrs.permissions, Some(0o600));

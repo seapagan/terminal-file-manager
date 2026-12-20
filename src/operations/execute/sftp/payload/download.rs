@@ -54,7 +54,7 @@ pub(in crate::operations::execute::sftp) async fn download_leaf(
     .await;
     let committed =
         transfer.and_then(|()| commit_download(worker, &mut stage, destination, previous, result));
-    finish_download(stage, committed, result)
+    finish_download(stage, committed, destination, previous, result)
 }
 
 #[cfg(unix)]
@@ -101,7 +101,7 @@ async fn download_link(
         commit_download(worker, &mut stage, destination, previous, result)
     }
     .await;
-    finish_download(stage, committed, result)
+    finish_download(stage, committed, destination, previous, result)
 }
 
 #[cfg(unix)]
@@ -133,39 +133,15 @@ async fn download_link(
 fn finish_download(
     stage: OwnedStage,
     committed: safety::Result<Entry>,
+    destination: &Path,
+    previous: Option<&Entry>,
     result: &mut EntryResult,
 ) -> safety::Result<Entry> {
-    let (phase, last_acknowledged) = match &committed {
-        Err(error) if error.outcome == Outcome::OutcomeUnknown => (
-            SftpRecoveryPhase::Publication,
-            Some(SftpRecoveryPhase::StageVerified),
-        ),
-        Ok(_) => (
-            SftpRecoveryPhase::StageCleanup,
-            Some(SftpRecoveryPhase::Publication),
-        ),
-        Err(error) if error.outcome == Outcome::CopiedSourceRetained => (
-            SftpRecoveryPhase::StageCleanup,
-            Some(SftpRecoveryPhase::Publication),
-        ),
-        Err(_) => (SftpRecoveryPhase::StageCleanup, None),
-    };
-    let path = if phase == SftpRecoveryPhase::StageCleanup {
-        stage.path.parent().expect("owned stage root")
-    } else {
-        &stage.path
-    };
-    let path = OperationPath::Local(path.to_owned());
+    let mut evidence = stage.download_recovery(destination, previous);
+    evidence.committed = committed.as_ref().ok().cloned();
     stage.finish(committed).inspect_err(|error| {
         if error.outcome == Outcome::OutcomeUnknown {
-            result.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
-                receipt: Default::default(),
-                stage: Some(path),
-                phase,
-                last_acknowledged,
-                writer: SftpWriterState::Closed,
-                acknowledged_bytes: result.bytes,
-            })));
+            result.recovery = Some(Recovery::Native(Box::new(evidence)));
         }
     })
 }
@@ -202,7 +178,7 @@ fn commit_download(
     stage: &mut OwnedStage,
     destination: &Path,
     previous: Option<&Entry>,
-    result: &EntryResult,
+    result: &mut EntryResult,
 ) -> safety::Result<Entry> {
     fs::check_cancelled(worker.cancel())?;
     safety::destination_matches(destination, previous)?;
@@ -212,6 +188,7 @@ fn commit_download(
         }
         return Err(error);
     }
+    result.destination_committed = true;
     progress(worker, result, Stage::Committed);
     stage
         .committed(destination)

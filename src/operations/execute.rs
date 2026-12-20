@@ -230,7 +230,7 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
             (source.kind == EntryKind::Link).then_some(source),
         )?;
         let transfer = self.staged(source, destination, previous, &mut stage, result, &guards);
-        let mut evidence = stage.recovery(source, destination, previous, &guards);
+        let mut evidence = stage.recovery(Some(source), destination, previous, guards.to_vec());
         evidence.committed = transfer.as_ref().ok().cloned();
         result.recovery = Some(super::Recovery::Native(Box::new(evidence)));
         let committed = stage.finish(transfer)?;

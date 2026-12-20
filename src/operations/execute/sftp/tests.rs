@@ -523,3 +523,7 @@ async fn uncertain_removal_inside_a_download_retains_siblings_and_the_parent() {
     assert!(!nested.join("second").exists());
     assert!(plan.retry(&record).is_err());
 }
+
+pub(super) fn recovery_destination() -> SftpPath {
+    remote_path(b"/target/published")
+}

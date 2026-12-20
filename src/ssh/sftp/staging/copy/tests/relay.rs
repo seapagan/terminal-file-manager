@@ -80,7 +80,7 @@ async fn relay_read_denial_and_lost_write_keep_distinct_destination_receipts() {
         assert_eq!(failure.acknowledged_bytes, 0);
         {
             let state = evidence.lock().unwrap();
-            assert_eq!(failure.path, *state.stage.as_ref().unwrap());
+            assert_stage_receipt(&failure, &state, !uncertain);
             assert_eq!(state.writes, usize::from(uncertain));
         }
         test_sftp::finish(source, source_peer).await;
@@ -123,7 +123,7 @@ async fn relay_refuses_cancelled_and_unqualified_requests_before_creating_a_stag
         else {
             panic!("unqualified relay created a stage");
         };
-        assert!(matches!(failure.error, SftpMutation::Failed(error) if error.kind() == kind));
+        assert!(matches!(&failure.error, SftpMutation::Failed(error) if error.kind() == kind));
         assert_eq!(failure.writer, SftpWriterState::Absent);
         assert_eq!(failure.acknowledged_bytes, 0);
     }
@@ -162,7 +162,7 @@ async fn cancelling_either_relay_leg_stops_writes_and_drains_the_owned_stage() {
             panic!("cancelled relay returned a verified stage");
         };
         assert!(
-            matches!(failure.error, SftpMutation::Failed(error) if error.kind() == io::ErrorKind::Interrupted)
+            matches!(&failure.error, SftpMutation::Failed(error) if error.kind() == io::ErrorKind::Interrupted)
         );
         assert_eq!(failure.writer, SftpWriterState::Closed);
         assert_eq!(
@@ -171,7 +171,7 @@ async fn cancelling_either_relay_leg_stops_writes_and_drains_the_owned_stage() {
         );
         {
             let state = evidence.lock().unwrap();
-            assert_eq!(failure.path, *state.stage.as_ref().unwrap());
+            assert_stage_receipt(&failure, &state, true);
             assert_eq!(state.writes, usize::from(boundary == Boundary::Write));
             assert_eq!(state.closes, [SftpHandle::from(STAGE_HANDLE)]);
         }

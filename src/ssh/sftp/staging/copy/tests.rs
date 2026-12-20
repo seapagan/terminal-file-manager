@@ -29,6 +29,18 @@ async fn stage(
         .await
 }
 
+fn assert_stage_receipt(failure: &SftpStageFailure, state: &State, removed: bool) {
+    assert_eq!(failure.stage_removed, removed);
+    let path = if removed {
+        assert!(state.stage.is_none());
+        state.removed_stage.as_ref()
+    } else {
+        assert!(state.removed_stage.is_none());
+        state.stage.as_ref()
+    };
+    assert_eq!(path, Some(&failure.path));
+}
+
 #[tokio::test]
 async fn each_route_uses_one_channel_and_independently_rereads_both_files() {
     for streamed in [false, true] {
@@ -42,8 +54,8 @@ async fn each_route_uses_one_channel_and_independently_rereads_both_files() {
             let state = state.lock().unwrap();
             assert_eq!(state.stage.as_ref().unwrap().as_bytes(), stage.path());
             assert_eq!(state.subsystems, 1);
-            assert_eq!(state.opens, 4);
-            assert_eq!(state.closes.len(), 4);
+            assert_eq!(state.opens, 2);
+            assert_eq!(state.closes.len(), 2);
             assert_eq!(state.bytes, CONTENT);
             let per_file = CONTENT.len().div_ceil(3);
             assert_eq!(state.writes, if streamed { per_file } else { 0 });
@@ -119,7 +131,7 @@ async fn unsupported_or_rejected_copy_data_never_streams() {
         let Err(failure) = stage(&session, false, false).await else {
             panic!("unqualified copy unexpectedly succeeded");
         };
-        assert!(matches!(failure.error, SftpMutation::Failed(error)
+        assert!(matches!(&failure.error, SftpMutation::Failed(error)
             if error.kind() == io::ErrorKind::Unsupported));
         assert_eq!(
             failure.writer,
@@ -235,13 +247,13 @@ async fn assert_rejected_stage(
     let Err(failure) = stage(&session, streamed, checksum).await else {
         panic!("invalid copy unexpectedly succeeded");
     };
-    assert!(matches!(failure.error, SftpMutation::Failed(error) if error.kind() == kind));
+    assert!(matches!(&failure.error, SftpMutation::Failed(error) if error.kind() == kind));
     assert_eq!(failure.writer, SftpWriterState::Closed);
     assert_eq!(failure.acknowledged_bytes, bytes);
     {
         let state = state.lock().unwrap();
-        assert_eq!(failure.path, *state.stage.as_ref().unwrap());
-        assert_eq!(state.closes.len(), if checksum { 4 } else { 2 });
+        assert_stage_receipt(&failure, &state, !matches!(fault, Fault::ShortCopy));
+        assert_eq!(state.closes.len(), 2);
         assert_eq!(state.copies.len(), usize::from(!streamed));
     }
     finish(session, peer).await;
@@ -298,7 +310,7 @@ async fn cancellation_drains_the_copy_block_without_sending_another() {
     else {
         panic!("cancelled staging unexpectedly succeeded");
     };
-    assert!(matches!(failure.error, SftpMutation::Failed(error)
+    assert!(matches!(&failure.error, SftpMutation::Failed(error)
         if error.kind() == io::ErrorKind::Interrupted));
     assert_eq!(failure.acknowledged_bytes, COPY_BLOCK);
     assert_eq!(failure.writer, SftpWriterState::Closed);

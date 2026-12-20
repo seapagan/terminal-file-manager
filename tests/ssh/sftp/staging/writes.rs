@@ -248,7 +248,7 @@ async fn checksum_rereads_the_stage_and_reports_unsupported_metadata() {
         }
         {
             let state = state.lock().unwrap();
-            assert_eq!(state.close_requests, 2);
+            assert_eq!(state.close_requests, 1);
             assert_eq!(state.remove_requests, 0);
             assert!(!state.reads.is_empty());
         }

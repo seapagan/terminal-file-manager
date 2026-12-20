@@ -309,7 +309,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         let directory = source.entry.may_recurse();
         let removal = match local.as_ref().map_or(Ok(()), Parents::validate) {
             Ok(()) => {
-                self.remove_source(source, committed, directory, result)
+                self.remove_source(source, committed, directory, local.as_ref(), result)
                     .await
             }
             Err(error) => Err(error),
@@ -330,6 +330,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         source: &Item,
         target: &Item,
         directory: bool,
+        local: Option<&Parents>,
         result: &mut EntryResult,
     ) -> Result<()> {
         self.check_cancel()?;
@@ -338,7 +339,12 @@ impl<T: TransferTransport> Worker<'_, T> {
         self.validate(source, !directory).await?;
         self.check_cancel()?;
         match &source.path {
-            OperationPath::Local(_) => remove_native(source, directory, result),
+            OperationPath::Local(_) => remove_native(
+                source,
+                directory,
+                local.expect("native source parents"),
+                result,
+            ),
             OperationPath::Sftp(path) => cancellable(self.cancel, |cancelled| {
                 self.session_for(path).remove(
                     path.as_bytes(),
@@ -361,7 +367,12 @@ impl<T: TransferTransport> Worker<'_, T> {
     }
 }
 
-fn remove_native(source: &Item, directory: bool, result: &mut EntryResult) -> Result<()> {
+fn remove_native(
+    source: &Item,
+    directory: bool,
+    parents: &Parents,
+    result: &mut EntryResult,
+) -> Result<()> {
     let error = if directory {
         safety::acknowledged_remove(&source.entry, |path| fs::remove_dir(path))
     } else {
@@ -371,14 +382,38 @@ fn remove_native(source: &Item, directory: bool, result: &mut EntryResult) -> Re
         .as_ref()
         .is_err_and(|error| error.outcome == Outcome::OutcomeUnknown)
     {
-        result.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
-            receipt: Default::default(),
-            stage: None,
-            phase: SftpRecoveryPhase::SourceRemoval,
-            last_acknowledged: Some(SftpRecoveryPhase::Publication),
-            writer: SftpWriterState::Absent,
-            acknowledged_bytes: result.bytes,
-        })));
+        result.recovery = Some(Recovery::Native(Box::new(
+            crate::operations::recovery::NativeRecovery::source_removal(&source.entry, parents),
+        )));
     }
     error
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn lost_native_removal_preserves_native_source_and_remote_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("source");
+        fs::write(&path, b"already published").unwrap();
+        let source = Item::local(&path, crate::fs::inspect(&path));
+        let parents = Parents::capture(&path).unwrap();
+        let remote = super::super::tests::recovery_destination();
+        let mut result = entry_result(source.path.clone(), EntryKind::File);
+        result.destination = Some(OperationPath::Sftp(remote.clone()));
+        result.destination_committed = true;
+        fs::remove_file(&path).unwrap();
+
+        let error = remove_native(&source, false, &parents, &mut result).unwrap_err();
+        assert_eq!(error.outcome, Outcome::OutcomeUnknown);
+        let Some(Recovery::Native(evidence)) = result.recovery.as_ref() else {
+            panic!("native source removal requires native recovery");
+        };
+        assert_eq!(evidence.source.as_ref().unwrap().local_path(), &path);
+        assert!(evidence.destination.is_none());
+        assert_eq!(result.destination, Some(OperationPath::Sftp(remote)));
+        assert!(!path.exists());
+    }
 }

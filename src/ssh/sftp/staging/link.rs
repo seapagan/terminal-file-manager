@@ -22,6 +22,7 @@ impl Session {
             .and_then(|()| self.validate_mutation_path(stage))
             .and_then(|()| validate_operands(destination, stage, target.as_bytes()))
             .map_err(|error| SftpStageFailure {
+                stage_removed: false,
                 receipt: Default::default(),
                 path: path.clone(),
                 writer: SftpWriterState::Absent,
@@ -38,6 +39,7 @@ impl Session {
             })
             .await;
         let (attributes, guards) = result.map_err(|error| SftpStageFailure {
+            stage_removed: progress.stage_removed,
             receipt: progress.receipt,
             path: path.clone(),
             writer: progress.state,

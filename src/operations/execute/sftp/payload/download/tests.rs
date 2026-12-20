@@ -417,15 +417,16 @@ async fn download_post_commit_cleanup_failure_retains_publication_evidence() {
     });
     let error = fixture.run(&mut job, None).await.unwrap_err();
     assert_eq!(error.outcome, Outcome::OutcomeUnknown);
-    let evidence = evidence(&fixture.result);
+    let Some(Recovery::Native(evidence)) = fixture.result.recovery.as_ref() else {
+        panic!("native destination publication requires native recovery");
+    };
     let root = root_path.into_inner().unwrap();
-    assert_eq!(evidence.stage, Some(OperationPath::Local(root.clone())));
-    assert_eq!(evidence.phase, SftpRecoveryPhase::StageCleanup);
-    assert_eq!(
-        evidence.last_acknowledged,
-        Some(SftpRecoveryPhase::Publication)
-    );
-    assert_eq!(evidence.acknowledged_bytes, 8);
+    assert_eq!(evidence.staging_path(), Some(root.as_path()));
+    assert!(evidence.source.is_none());
+    assert_eq!(evidence.destination.as_ref(), Some(&fixture.path));
+    assert!(evidence.committed.is_some());
+    assert!(fixture.result.destination_committed);
+    assert_eq!(fixture.result.source, OperationPath::Sftp(remote(REMOTE)));
     assert_eq!(std::fs::read(root.join("unexpected")).unwrap(), b"occupant");
     assert_eq!(std::fs::read(&fixture.path).unwrap(), b"contents");
 }

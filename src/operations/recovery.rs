@@ -42,17 +42,17 @@ impl Recovery {
 }
 
 pub(crate) use remote::write_exit_report;
-pub(super) use remote::{inspect_sftp, unresolved_sftp};
+pub(super) use remote::{inspect_sftp, sftp_recovery_pending};
 
 /// Exact ownership evidence survives uncertain cleanup; display text is never parsed as a path.
 #[derive(Clone, Debug)]
 pub struct NativeRecovery {
-    pub(super) source: Entry,
-    pub(super) destination: PathBuf,
+    pub(super) source: Option<Entry>,
+    pub(super) destination: Option<PathBuf>,
     pub(super) previous: Option<Entry>,
     pub(super) committed: Option<Entry>,
     pub(super) staging: Option<Staging>,
-    pub(super) guards: [Parents; 2],
+    pub(super) guards: Vec<Parents>,
 }
 
 #[derive(Clone, Debug)]
@@ -70,12 +70,23 @@ impl NativeRecovery {
 
     pub(super) fn directory(source: &Entry, target: &Entry, guards: &[Parents; 2]) -> Self {
         Self {
-            source: source.clone(),
-            destination: target.local_path().clone(),
+            source: Some(source.clone()),
+            destination: Some(target.local_path().clone()),
             previous: None,
             committed: Some(target.clone()),
             staging: None,
-            guards: guards.clone(),
+            guards: guards.to_vec(),
+        }
+    }
+
+    pub(super) fn source_removal(source: &Entry, guard: &Parents) -> Self {
+        Self {
+            source: Some(source.clone()),
+            destination: None,
+            previous: None,
+            committed: None,
+            staging: None,
+            guards: vec![guard.clone()],
         }
     }
 
@@ -101,7 +112,7 @@ impl NativeRecovery {
         }
         if let Some(stage) = &self.staging {
             let mut expected = stage.payload.clone();
-            expected.path = Some(self.destination.clone());
+            expected.path.clone_from(&self.destination);
             return Ok(expected);
         }
         Err(safety::changed(
@@ -112,6 +123,12 @@ impl NativeRecovery {
     fn inspect(&self, operation: Operation) -> Result<(Outcome, &'static str)> {
         for guard in &self.guards {
             guard.validate()?;
+        }
+        if self.destination.is_none() {
+            return Ok((
+                self.committed_outcome(operation)?,
+                "Inspected the native source after acknowledged remote publication",
+            ));
         }
         let destination = self.destination_evidence()?;
         if self.staging.is_none() {
@@ -141,14 +158,22 @@ impl NativeRecovery {
         for guard in &self.guards {
             guard.validate()?;
         }
-        safety::revalidate(&self.source, false)?;
+        safety::revalidate(
+            self.source.as_ref().expect("native directory source"),
+            false,
+        )?;
         safety::revalidate(&self.destination_evidence()?, false)
     }
 
     fn retained_outcome(&self) -> Result<(Outcome, &'static str)> {
-        safety::revalidate(&self.source, true)?;
-        let unchanged =
-            safety::destination_matches(&self.destination, self.previous.as_ref()).is_ok();
+        if let Some(source) = &self.source {
+            safety::revalidate(source, true)?;
+        }
+        let destination = self
+            .destination
+            .as_deref()
+            .expect("native publication destination");
+        let unchanged = safety::destination_matches(destination, self.previous.as_ref()).is_ok();
         self.cleanup()?;
         Ok((
             if unchanged {
@@ -164,10 +189,14 @@ impl NativeRecovery {
         if operation != Operation::Move {
             return Ok(Outcome::Completed);
         }
-        if safety::revalidate(&self.source, true).is_ok() {
+        let Some(source) = &self.source else {
+            // Native publication failed before the operation could attempt remote removal.
+            return Ok(Outcome::CopiedSourceRetained);
+        };
+        if safety::revalidate(source, !source.may_recurse()).is_ok() {
             return Ok(Outcome::CopiedSourceRetained);
         }
-        Ok(if safety::existing(self.source.local_path())?.is_none() {
+        Ok(if safety::existing(source.local_path())?.is_none() {
             Outcome::Completed
         } else {
             Outcome::Changed
@@ -178,9 +207,6 @@ impl NativeRecovery {
 /// Reinspect a stopped job under its retained claims; never reissue its mutations.
 /// Missing or changed ownership evidence remains unknown and keeps claims quarantined.
 pub fn reconcile(plan: &Plan, mut record: Record, cancel: &AtomicBool) -> Record {
-    if plan.sftp.is_some() {
-        return record;
-    }
     let mut pending: BTreeSet<_> = record
         .entries
         .iter()
@@ -192,12 +218,10 @@ pub fn reconcile(plan: &Plan, mut record: Record, cancel: &AtomicBool) -> Record
         if entry.outcome != Outcome::OutcomeUnknown {
             continue;
         }
-        let (Some(evidence), Some(path)) = (
-            entry.recovery.as_ref().and_then(Recovery::native),
-            entry.source.as_local(),
-        ) else {
+        let Some(evidence) = entry.recovery.as_ref().and_then(Recovery::native) else {
             continue;
         };
+        let path = evidence.source.as_ref().map(Entry::local_path);
         if waiting_on_children(evidence, &pending) {
             continue;
         }
@@ -206,7 +230,9 @@ pub fn reconcile(plan: &Plan, mut record: Record, cancel: &AtomicBool) -> Record
             .and_then(|()| evidence.inspect(plan.operation));
         match result {
             Ok((outcome, detail)) => {
-                pending.remove(path);
+                if let Some(path) = path {
+                    pending.remove(path);
+                }
                 let entry = &mut record.entries[index];
                 entry.outcome = outcome;
                 annotate(entry, detail);
@@ -229,9 +255,13 @@ fn annotate(entry: &mut super::EntryResult, detail: &str) {
 }
 
 fn waiting_on_children(evidence: &NativeRecovery, pending: &BTreeSet<PathBuf>) -> bool {
+    let Some(source) = &evidence.source else {
+        return false;
+    };
+    let source = source.local_path();
     evidence.staging.is_none()
         && pending
-            .range(evidence.source.local_path().clone()..)
+            .range(source.clone()..)
             .nth(1)
-            .is_some_and(|path| path.starts_with(evidence.source.local_path()))
+            .is_some_and(|path| path.starts_with(source))
 }

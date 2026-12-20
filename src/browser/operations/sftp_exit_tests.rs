@@ -28,7 +28,26 @@ fn unresolved_sftp_exit_requires_confirmation_and_private_report_before_save_qui
     super::super::finish_sftp_exit(&mut controller, Some(&config));
     assert!(controller.quit && controller.save_session);
     assert!(controller.app.operations.exit_snapshot.is_some());
-    assert_report(root.path());
+    assert_report(root.path(), "OutcomeUnknown");
+}
+
+#[test]
+fn cancelled_operation_with_abandoned_stage_requires_confirmed_recovery_report() {
+    let (root, mut controller, _queue, plan) = fixture();
+    let mut record = unknown_record(&plan);
+    record.entries[0].outcome = Outcome::Cancelled;
+    assert!(plan.retry(&record).is_ok());
+    install(&mut controller, plan, record);
+
+    key(&mut controller, KeyCode::Char('Q'));
+    assert!(matches!(
+        controller.app.operations.dialog,
+        Some(Dialog::SftpExit { save: true })
+    ));
+    key(&mut controller, KeyCode::F(10));
+    super::super::finish_sftp_exit(&mut controller, Some(&root.path().join("config.toml")));
+    assert!(controller.quit && controller.save_session);
+    assert_report(root.path(), "Cancelled");
 }
 
 fn unknown_record(plan: &Plan) -> Record {
@@ -78,7 +97,7 @@ fn unknown_record(plan: &Plan) -> Record {
     }
 }
 
-fn assert_report(root: &Path) {
+fn assert_report(root: &Path, outcome: &str) {
     let files: Vec<_> = fs::read_dir(root.join("recovery"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -88,7 +107,7 @@ fn assert_report(root: &Path) {
     for expected in [
         "sftp://user@offline:22/remote/final-%FF",
         "/remote/.tfm-%FF",
-        "OutcomeUnknown",
+        outcome,
         "StageClose",
     ] {
         assert!(report.contains(expected), "{report}");
