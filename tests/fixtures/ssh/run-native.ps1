@@ -822,6 +822,9 @@ finally {
         if ($IsWindows) {
             if ([IO.Directory]::Exists($root)) { Remove-Item -LiteralPath $root -Recurse -Force }
         }
+        elseif ($macAccount) {
+            Invoke-FixtureSudo @('/bin/rm', '-rf', '--', $root)
+        }
         else {
             # Native rm preserves filenames that PowerShell cannot decode.
             & /bin/rm -rf -- $root
