@@ -302,7 +302,7 @@ fn conflict_key(controller: &mut Controller, key: KeyCode, geometry: &Geometry) 
     let Some(decision) = choose(conflict, key, geometry, rename_directory) else {
         return;
     };
-    if let Some(reason) = disabled(&conflict.event, &decision, rename_directory) {
+    if let Some(reason) = conflict_disabled(&conflict.event, &decision, rename_directory) {
         controller.app.status = reason.into();
         return;
     }
@@ -327,25 +327,33 @@ fn choose(
     geometry: &Geometry,
     rename_directory: bool,
 ) -> Option<Decision> {
-    Some(match key {
+    match key {
         KeyCode::Up | KeyCode::Left => {
             advance(conflict, -1, geometry, rename_directory);
-            return None;
+            None
         }
         KeyCode::Down | KeyCode::Right => {
             advance(conflict, 1, geometry, rename_directory);
-            return None;
+            None
         }
-        KeyCode::Char('a' | 'A') if !conflict.event.destination_is_protected() => {
-            conflict.all = !conflict.all;
-            return None;
+        KeyCode::Char('a' | 'A') => {
+            if !conflict.event.destination_is_protected() {
+                conflict.all = !conflict.all;
+            }
+            None
         }
+        KeyCode::Enter => Some(selected(conflict.choice)),
+        _ => conflict_shortcut(key),
+    }
+}
+
+pub(crate) fn conflict_shortcut(key: KeyCode) -> Option<Decision> {
+    Some(match key {
         KeyCode::Char('s' | 'S') => Decision::Skip,
         KeyCode::Char('r' | 'R') => Decision::Replace,
         KeyCode::Char('k' | 'K') => Decision::KeepBoth,
         KeyCode::Char('n' | 'N') => Decision::Newer,
         KeyCode::Esc => Decision::Cancel,
-        KeyCode::Enter => selected(conflict.choice),
         _ => return None,
     })
 }
@@ -363,7 +371,7 @@ fn advance(
             return;
         }
         choice = next;
-        if disabled(&conflict.event, &selected(choice), rename_directory).is_none()
+        if conflict_disabled(&conflict.event, &selected(choice), rename_directory).is_none()
             && visible_decision(geometry, &selected(choice))
         {
             conflict.choice = choice;
@@ -380,7 +388,11 @@ fn visible_decision(geometry: &Geometry, decision: &Decision) -> bool {
     }
 }
 
-fn disabled(event: &JobEvent, decision: &Decision, rename_directory: bool) -> Option<&'static str> {
+pub(crate) fn conflict_disabled(
+    event: &JobEvent,
+    decision: &Decision,
+    rename_directory: bool,
+) -> Option<&'static str> {
     if event.destination_is_protected() && matches!(decision, Decision::Replace | Decision::Newer) {
         return Some("This job already published the destination. Choose Keep both or Skip.");
     }

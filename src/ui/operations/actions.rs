@@ -302,37 +302,20 @@ pub(super) fn enabled(app: &App, key: KeyCode) -> bool {
 }
 
 fn conflict_enabled(app: &App, key: KeyCode) -> bool {
-    if key == KeyCode::Enter
-        && app.operations.dialog.is_none()
-        && !app.operations.show_history
-        && let Some(Event::DestinationName { text, .. }) = app
-            .operations
-            .conflicts
-            .front()
-            .map(|pending| &pending.event)
-    {
+    let state = &app.operations;
+    if state.dialog.is_some() || state.show_history {
+        return true;
+    }
+    let Some(conflict) = state.conflicts.front() else {
+        return true;
+    };
+    if let (KeyCode::Enter, Event::DestinationName { text, .. }) = (key, &conflict.event) {
         return crate::operations::file_name_error(text.as_str().as_ref()).is_none();
     }
-    if app.operations.dialog.is_none()
-        && !app.operations.show_history
-        && let Some(conflict) = app.operations.conflicts.front()
-        && let Event::Conflict {
-            source,
-            destination,
-            newer_available,
-            ..
-        } = &conflict.event
-    {
-        let rename_directory = crate::input::remote_directory_rename(&app.operations, conflict);
-        return match key {
-            KeyCode::Char('r') => {
-                !rename_directory && source.may_recurse() == destination.may_recurse()
-            }
-            KeyCode::Char('n') => !rename_directory && *newer_available,
-            _ => true,
-        };
-    }
-    true
+    crate::input::conflict_shortcut(key).is_none_or(|decision| {
+        let rename_directory = crate::input::remote_directory_rename(state, conflict);
+        crate::input::conflict_disabled(&conflict.event, &decision, rename_directory).is_none()
+    })
 }
 
 fn all_label(app: &App) -> &'static str {
