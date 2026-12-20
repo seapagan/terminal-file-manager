@@ -78,7 +78,10 @@ store. The launcher requires a GitHub-hosted manual dispatch before it creates
 an account. Each job runs the six authentication and read scenarios with a
 fresh password and requires OpenSSH to record both the successful login and
 the incorrect-password rejection for that account. The full tier also runs
-the writable cases as the disposable account. Windows reads the OpenSSH
+the targeted writable characterisation as the disposable account. It logs
+SFTP ancestor lookups and performs independent file operations before the TFM
+probes. The writable staging and stream regressions run under the ordinary
+runner account with `tier=full`, `target=native`. Windows reads the OpenSSH
 Operational event log for the fixture account and checks that teardown removes
 its profile, account, scheduled task, listeners and temporary directory.
 
