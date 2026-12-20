@@ -42,6 +42,32 @@ fn assert_stage_receipt(failure: &SftpStageFailure, state: &State, removed: bool
 }
 
 #[tokio::test]
+async fn timestamp_only_stage_metadata_preserves_the_regular_file_mode() {
+    let (session, state, peer) = start(State::default()).await;
+    let stage = session
+        .stage_sftp_destination(
+            FINAL,
+            CONTENT,
+            CONTENT.len() as u64,
+            SftpStageOptions {
+                times: Some((5, 7)),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let attrs = stage.attributes();
+    assert!(stage.verification().metadata_supported);
+    assert_eq!((attrs.atime, attrs.mtime), (Some(5), Some(7)));
+    assert_eq!(attrs.file_type(), FileType::File);
+    assert_eq!(attrs.permissions, Some(0o100600));
+    assert_eq!(attrs.size, Some(CONTENT.len() as u64));
+    assert_eq!(state.lock().unwrap().bytes, CONTENT);
+    finish(session, peer).await;
+}
+
+#[tokio::test]
 async fn each_route_uses_one_channel_and_independently_rereads_both_files() {
     for streamed in [false, true] {
         let (session, state, peer) = start(State::default()).await;

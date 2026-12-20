@@ -358,7 +358,7 @@ impl wire::Handler for Wire {
         &mut self,
         id: u32,
         handle: SftpHandle,
-        mut attrs: FileAttributes,
+        attrs: FileAttributes,
     ) -> Result<Status, Self::Error> {
         let mut state = self.0.lock().unwrap();
         assert_eq!(handle.as_bytes(), state.stage_handle);
@@ -369,8 +369,18 @@ impl wire::Handler for Wire {
             Fault::MetadataIgnored => return Ok(ok(id)),
             _ => {}
         }
-        attrs.permissions = attrs.permissions.map(|mode| 0o100000 | mode);
-        state.metadata = attrs;
+        let metadata = &mut state.metadata;
+        metadata.size = attrs.size.or(metadata.size);
+        metadata.uid = attrs.uid.or(metadata.uid);
+        metadata.user = attrs.user.or(metadata.user.take());
+        metadata.gid = attrs.gid.or(metadata.gid);
+        metadata.group = attrs.group.or(metadata.group.take());
+        metadata.permissions = attrs
+            .permissions
+            .map(|mode| 0o100000 | mode)
+            .or(metadata.permissions);
+        metadata.atime = attrs.atime.or(metadata.atime);
+        metadata.mtime = attrs.mtime.or(metadata.mtime);
         Ok(ok(id))
     }
 

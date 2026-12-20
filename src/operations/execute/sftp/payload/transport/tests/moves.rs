@@ -39,10 +39,10 @@ async fn verify_native_move(lose_reply: bool) {
     LOSE_NATIVE_REMOVE_REPLY.set(lose_reply.then(|| path.clone()));
 
     let (record, stage) = run_move(&plan, &destination, None).await;
-    assert!(LOSE_NATIVE_REMOVE_REPLY.take().is_none());
-    assert!(!path.exists());
+    assert!(LOSE_NATIVE_REMOVE_REPLY.take().is_none(), "{record:?}");
+    assert!(!path.exists(), "{record:?}");
     assert_published_with_stage(&record, &stage, &destination).await;
-    if lose_reply {
+    let resolved = if lose_reply {
         assert_unknown_removal(&record);
         let entry = &record.entries[0];
         let native = entry.recovery.as_ref().and_then(Recovery::native).unwrap();
@@ -50,14 +50,15 @@ async fn verify_native_move(lose_reply: bool) {
         assert!(
             entry
                 .detail
-                .contains("fixture lost native removal acknowledgement")
+                .contains("fixture lost native removal acknowledgement"),
+            "{record:?}"
         );
-        let reconciled = crate::operations::reconcile(&plan, record, &AtomicBool::new(false));
-        assert_resolved_move(&reconciled, &stage);
+        crate::operations::reconcile(&plan, record, &AtomicBool::new(false))
     } else {
-        assert_resolved_move(&record, &stage);
-    }
-    assert!(!path.exists());
+        record
+    };
+    assert_resolved_move(&resolved, &stage);
+    assert!(!path.exists(), "{resolved:?}");
     test_sftp::finish(destination, peer).await;
 }
 
@@ -83,7 +84,7 @@ async fn relay_move_retains_stage_when_remote_source_removal_reply_is_lost() {
         .push(Item::remote(&path, copy_peer::source_attrs(CONTENT.len() as u64)).entry);
 
     let (mut record, stage) = run_move(&plan, &source, Some(&destination)).await;
-    assert!(source_state.lock().unwrap().source_removed);
+    assert!(source_state.lock().unwrap().source_removed, "{record:?}");
     assert_published_with_stage(&record, &stage, &destination).await;
     crate::operations::recovery::inspect_sftp(&mut record, &[], &AtomicBool::new(false)).await;
     assert_unknown_removal(&record);
@@ -178,14 +179,22 @@ async fn assert_published_with_stage(record: &Record, stage: &SftpPath, destinat
 }
 
 fn assert_unknown_removal(record: &Record) {
-    assert_eq!(record.entries[0].outcome, Outcome::OutcomeUnknown);
-    assert!(record.retains_operands());
-    assert!(record.reconcilable());
+    assert_eq!(
+        record.entries[0].outcome,
+        Outcome::OutcomeUnknown,
+        "{record:?}"
+    );
+    assert!(record.retains_operands(), "{record:?}");
+    assert!(record.reconcilable(), "{record:?}");
 }
 
 fn assert_resolved_move(record: &Record, stage: &SftpPath) {
-    assert_eq!(record.entries[0].outcome, Outcome::Completed);
-    assert!(!record.retains_operands());
-    assert_eq!(record.retained_sftp_stages().collect::<Vec<_>>(), [stage]);
-    assert!(record.reconcilable());
+    assert_eq!(record.entries[0].outcome, Outcome::Completed, "{record:?}");
+    assert!(!record.retains_operands(), "{record:?}");
+    assert_eq!(
+        record.retained_sftp_stages().collect::<Vec<_>>(),
+        [stage],
+        "{record:?}"
+    );
+    assert!(record.reconcilable(), "{record:?}");
 }
