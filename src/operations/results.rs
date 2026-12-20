@@ -200,24 +200,22 @@ impl Record {
     pub(super) fn retains_operands(&self) -> bool {
         self.entries.iter().any(|entry| match entry.outcome {
             Outcome::SafetyIncident => true,
-            Outcome::OutcomeUnknown => {
-                !matches!(&entry.recovery, Some(super::Recovery::Sftp(evidence))
-                if !evidence.needs_operand_claims())
-            }
+            Outcome::OutcomeUnknown => entry
+                .recovery
+                .as_ref()
+                .and_then(super::Recovery::sftp)
+                .is_none_or(super::SftpRecovery::needs_operand_claims),
             _ => false,
         })
     }
 
     pub(super) fn retained_sftp_stages(&self) -> impl Iterator<Item = &super::SftpPath> {
-        self.entries
-            .iter()
-            .filter_map(|entry| match &entry.recovery {
-                Some(super::Recovery::Sftp(evidence)) => match evidence.stage.as_ref()? {
-                    super::OperationPath::Sftp(path) => Some(path),
-                    super::OperationPath::Local(_) => None,
-                },
-                _ => None,
-            })
+        self.entries.iter().filter_map(|entry| {
+            match entry.recovery.as_ref()?.sftp_stage()?.stage.as_ref()? {
+                super::OperationPath::Sftp(path) => Some(path),
+                super::OperationPath::Local(_) => None,
+            }
+        })
     }
 
     /// Unresolved mutation outcomes block retry.

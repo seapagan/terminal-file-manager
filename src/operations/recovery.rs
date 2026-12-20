@@ -19,6 +19,11 @@ pub use remote::{SftpRecovery, SftpRecoveryPhase};
 pub enum Recovery {
     Native(Box<NativeRecovery>),
     Sftp(Box<SftpRecovery>),
+    /// A published move left a private stage and an unresolved source removal.
+    Move {
+        cleanup: Box<SftpRecovery>,
+        removal: Box<Recovery>,
+    },
 }
 
 impl Recovery {
@@ -27,17 +32,46 @@ impl Recovery {
     }
 
     pub(super) fn native(&self) -> Option<&NativeRecovery> {
-        match self {
-            Self::Native(evidence) => Some(evidence),
-            Self::Sftp(_) => None,
-        }
+        let Self::Native(evidence) = self.mutation() else {
+            return None;
+        };
+        Some(evidence)
     }
 
     pub(super) fn native_mut(&mut self) -> Option<&mut NativeRecovery> {
         match self {
             Self::Native(evidence) => Some(evidence),
             Self::Sftp(_) => None,
+            Self::Move { removal, .. } => removal.native_mut(),
         }
+    }
+
+    fn mutation(&self) -> &Self {
+        match self {
+            Self::Move { removal, .. } => removal,
+            evidence => evidence,
+        }
+    }
+
+    /// SFTP evidence for the entry outcome, independent of retained stage cleanup.
+    pub(crate) fn sftp(&self) -> Option<&SftpRecovery> {
+        let Self::Sftp(evidence) = self.mutation() else {
+            return None;
+        };
+        Some(evidence)
+    }
+
+    pub(crate) fn sftp_evidence(&self) -> impl Iterator<Item = &SftpRecovery> {
+        let cleanup = match self {
+            Self::Move { cleanup, .. } => Some(cleanup.as_ref()),
+            _ => None,
+        };
+        cleanup.into_iter().chain(self.sftp())
+    }
+
+    pub(crate) fn sftp_stage(&self) -> Option<&SftpRecovery> {
+        self.sftp_evidence()
+            .find(|evidence| evidence.stage.is_some())
     }
 }
 

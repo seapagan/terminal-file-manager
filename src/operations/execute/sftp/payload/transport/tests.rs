@@ -5,6 +5,7 @@ use crate::{
 };
 
 mod copy;
+mod moves;
 
 #[tokio::test]
 async fn session_payload_adapter_retains_then_discards_a_rejected_link_stage() {

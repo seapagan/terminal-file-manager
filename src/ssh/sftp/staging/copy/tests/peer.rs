@@ -66,6 +66,9 @@ pub(crate) struct State {
     pub(super) stage: Option<SftpString>,
     pub(super) removed_stage: Option<SftpString>,
     pub(crate) published: bool,
+    pub(crate) retain_published_stage: bool,
+    pub(crate) lose_source_remove_reply: bool,
+    pub(crate) source_removed: bool,
     pub(crate) bytes: Vec<u8>,
     pub(super) reads: Vec<(SftpHandle, u64, u32)>,
     pub(crate) writes: usize,
@@ -107,6 +110,9 @@ impl Default for State {
             stage: None,
             removed_stage: None,
             published: false,
+            retain_published_stage: false,
+            lose_source_remove_reply: false,
+            source_removed: false,
             bytes: Vec::new(),
             reads: Vec::new(),
             writes: 0,
@@ -187,6 +193,11 @@ impl wire::Handler for Wire {
         if let Some(revision) = state.revision {
             version.extensions.insert(COPY_DATA.into(), revision.into());
         }
+        if state.retain_published_stage {
+            version
+                .extensions
+                .insert(extensions::HARDLINK.into(), "1".into());
+        }
         Ok(version)
     }
 
@@ -203,12 +214,14 @@ impl wire::Handler for Wire {
                     ..Default::default()
                 },
             }),
-            SOURCE | WIN32_SOURCE => {
+            SOURCE | WIN32_SOURCE if !state.source_removed => {
                 state.cancel_at(Boundary::SourceLookup);
                 Ok(state.attributes(id, true))
             }
             EMPTY_FILE if state.published => Ok(state.attributes(id, false)),
-            FINAL | WIN32_FINAL | EMPTY_FILE => Err(StatusCode::NoSuchFile.into()),
+            SOURCE | WIN32_SOURCE | FINAL | WIN32_FINAL | EMPTY_FILE => {
+                Err(StatusCode::NoSuchFile.into())
+            }
             _ if state.stage.as_ref() == Some(&path) => state.stage_lookup(id),
             _ => panic!("unexpected LSTAT path: {path:?}"),
         }
@@ -229,6 +242,14 @@ impl wire::Handler for Wire {
 
     async fn remove(&mut self, id: u32, path: SftpString) -> Result<Status, Self::Error> {
         let mut state = self.0.lock().unwrap();
+        if path.as_bytes() == SOURCE && state.lose_source_remove_reply {
+            assert!(!std::mem::replace(&mut state.source_removed, true));
+            return Err(StatusCode::ConnectionLost.into());
+        }
+        if state.retain_published_stage && state.published {
+            assert_eq!(state.stage.as_ref(), Some(&path));
+            return Err(StatusCode::ConnectionLost.into());
+        }
         assert_eq!(state.stage.take().as_ref(), Some(&path));
         assert!(state.removed_stage.replace(path).is_none());
         assert!(
@@ -400,6 +421,16 @@ impl wire::Handler for Wire {
         match extension.as_str() {
             extensions::LIMITS => return self.0.lock().unwrap().limits(id, &data),
             extensions::FSYNC => return self.0.lock().unwrap().sync(id, data),
+            extensions::HARDLINK => {
+                let link =
+                    de::from_bytes::<extensions::HardlinkExtension>(&mut data.into()).unwrap();
+                let mut state = self.0.lock().unwrap();
+                assert!(state.retain_published_stage);
+                assert_eq!(state.stage.as_ref(), Some(&link.oldpath));
+                assert_eq!(link.newpath.as_bytes(), EMPTY_FILE);
+                assert!(!std::mem::replace(&mut state.published, true));
+                return Ok(ok(id).into());
+            }
             _ => assert_eq!(extension, COPY_DATA),
         }
         let request = de::from_bytes::<CopyRequest>(&mut data.into()).unwrap();

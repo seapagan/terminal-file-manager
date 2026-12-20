@@ -80,15 +80,19 @@ fn sftp_exit(app: &App) -> Vec<Row> {
         ));
     }
     for entry in app.operations.sftp_recovery_entries() {
-        if let Some(crate::operations::Recovery::Sftp(evidence)) = entry.recovery.as_ref() {
+        rows.push(Row::plain(format!("Source: {}", entry.source)));
+        if let Some(destination) = &entry.destination {
+            rows.push(Row::plain(format!("Destination: {destination}")));
+        }
+        for evidence in entry
+            .recovery
+            .iter()
+            .flat_map(crate::operations::Recovery::sftp_evidence)
+        {
             rows.push(Row::styled(
                 format!("{:?} at {:?}", entry.outcome, evidence.phase),
                 Role::Warning,
             ));
-            rows.push(Row::plain(format!("Source: {}", entry.source)));
-            if let Some(destination) = &entry.destination {
-                rows.push(Row::plain(format!("Destination: {destination}")));
-            }
             if let Some(stage) = &evidence.stage {
                 rows.push(Row::plain(format!("{}: {stage}", evidence.path_label())));
             }

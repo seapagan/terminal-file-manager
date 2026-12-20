@@ -307,6 +307,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
         self.progress(source, &committed.path, Stage::Removing, result.bytes);
         let directory = source.entry.may_recurse();
+        let prior = result.recovery.take();
         let removal = match local.as_ref().map_or(Ok(()), Parents::validate) {
             Ok(()) => {
                 self.remove_source(source, committed, directory, local.as_ref(), result)
@@ -314,13 +315,20 @@ impl<T: TransferTransport> Worker<'_, T> {
             }
             Err(error) => Err(error),
         };
+        result.recovery = match (prior, result.recovery.take()) {
+            (Some(Recovery::Sftp(cleanup)), Some(removal)) => Some(Recovery::Move {
+                cleanup,
+                removal: Box::new(removal),
+            }),
+            (prior, removal) => removal.or(prior),
+        };
         if let Err(error) = removal {
             result.outcome = if error.outcome == Outcome::OutcomeUnknown {
                 Outcome::OutcomeUnknown
             } else {
                 Outcome::CopiedSourceRetained
             };
-            result.detail = error.detail;
+            payload::note(result, &error.detail);
         }
         Ok(())
     }
@@ -376,7 +384,16 @@ fn remove_native(
     let error = if directory {
         safety::acknowledged_remove(&source.entry, |path| fs::remove_dir(path))
     } else {
-        safety::acknowledged_remove(&source.entry, super::super::staging::remove_leaf)
+        safety::acknowledged_remove(&source.entry, |path| {
+            super::super::staging::remove_leaf(path)?;
+            #[cfg(test)]
+            if LOSE_NATIVE_REMOVE_REPLY.take().as_deref() == Some(path) {
+                return Err(io::Error::other(
+                    "fixture lost native removal acknowledgement",
+                ));
+            }
+            Ok(())
+        })
     };
     if error
         .as_ref()
@@ -387,6 +404,12 @@ fn remove_native(
         )));
     }
     error
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static LOSE_NATIVE_REMOVE_REPLY: std::cell::Cell<Option<std::path::PathBuf>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

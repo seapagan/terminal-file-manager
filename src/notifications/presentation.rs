@@ -48,7 +48,11 @@ fn unknown(job: &Job) -> &'static str {
         record.reconcilable()
             && record.entries.iter().all(|entry| {
                 entry.outcome != Outcome::OutcomeUnknown
-                    || matches!(entry.recovery, Some(crate::operations::Recovery::Sftp(_)))
+                    || entry
+                        .recovery
+                        .as_ref()
+                        .and_then(crate::operations::Recovery::sftp)
+                        .is_some()
             })
     });
     if sftp_only {

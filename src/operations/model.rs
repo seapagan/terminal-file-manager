@@ -220,8 +220,13 @@ impl State {
     }
     /// Ordinary uncertainty never receives the incident acknowledgement bypass.
     pub(crate) fn unknown_native(&self) -> bool {
-        self.unknown_entries()
-            .any(|entry| !super::recovery::sftp_recovery_pending(entry))
+        self.unknown_entries().any(|entry| {
+            entry
+                .recovery
+                .as_ref()
+                .and_then(super::Recovery::sftp)
+                .is_none()
+        })
     }
 
     pub(crate) fn unknown_entries(&self) -> impl Iterator<Item = &super::EntryResult> {

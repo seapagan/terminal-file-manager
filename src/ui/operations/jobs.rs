@@ -321,8 +321,8 @@ fn result(
 
 fn staging_evidence(entry: &crate::operations::EntryResult) -> Option<Row> {
     let recovery = entry.recovery.as_ref()?;
-    let text = if let crate::operations::Recovery::Sftp(evidence) = recovery {
-        let path = evidence.stage.as_ref()?;
+    let text = if let Some(evidence) = recovery.sftp_stage() {
+        let path = evidence.stage.as_ref().expect("SFTP stage");
         format!("  {}: {path}", evidence.path_label())
     } else {
         format!(

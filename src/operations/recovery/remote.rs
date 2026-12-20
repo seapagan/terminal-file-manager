@@ -177,10 +177,13 @@ fn render(history: &[Job]) -> String {
         let Some(record) = &job.record else {
             continue;
         };
-        if !record
+        if record
             .entries
             .iter()
-            .any(|entry| matches!(entry.recovery.as_ref(), Some(Recovery::Sftp(_))))
+            .filter_map(|entry| entry.recovery.as_ref())
+            .flat_map(Recovery::sftp_evidence)
+            .next()
+            .is_none()
         {
             continue;
         }
@@ -198,7 +201,7 @@ fn render_entry(text: &mut String, entry: &EntryResult) {
     if let Some(destination) = &entry.destination {
         render_path(text, "Destination", destination);
     }
-    if let Some(Recovery::Sftp(evidence)) = entry.recovery.as_ref() {
+    for evidence in entry.recovery.iter().flat_map(Recovery::sftp_evidence) {
         if let Some(stage) = &evidence.stage {
             render_path(text, evidence.path_label(), stage);
         }
@@ -232,8 +235,10 @@ fn render_path(text: &mut String, label: &str, path: &OperationPath) {
 }
 
 pub(in crate::operations) fn sftp_recovery_pending(entry: &EntryResult) -> bool {
-    matches!(entry.recovery.as_ref(), Some(Recovery::Sftp(evidence))
-        if entry.outcome == Outcome::OutcomeUnknown || evidence.stage.is_some())
+    entry.recovery.as_ref().is_some_and(|recovery| {
+        recovery.sftp_stage().is_some()
+            || entry.outcome == Outcome::OutcomeUnknown && recovery.sftp().is_some()
+    })
 }
 
 pub(in crate::operations) async fn inspect_sftp(
@@ -252,7 +257,11 @@ pub(in crate::operations) async fn inspect_sftp(
         if cancel.load(Ordering::Relaxed) || tokio::time::Instant::now() >= deadline {
             break;
         }
-        let Some(Recovery::Sftp(evidence)) = entry.recovery.as_ref() else {
+        let Some(evidence) = entry
+            .recovery
+            .as_ref()
+            .and_then(|recovery| recovery.sftp_stage().or_else(|| recovery.sftp()))
+        else {
             continue;
         };
         let observations =

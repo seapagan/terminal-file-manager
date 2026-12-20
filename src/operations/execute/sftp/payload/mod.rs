@@ -66,7 +66,7 @@ fn reading_progress<'a>(
     }
 }
 
-fn note(result: &mut EntryResult, detail: &str) {
+pub(super) fn note(result: &mut EntryResult, detail: &str) {
     if !result.detail.is_empty() {
         result.detail.push(' ');
     }

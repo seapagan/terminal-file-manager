@@ -28,7 +28,7 @@ fn unresolved_sftp_exit_requires_confirmation_and_private_report_before_save_qui
     super::super::finish_sftp_exit(&mut controller, Some(&config));
     assert!(controller.quit && controller.save_session);
     assert!(controller.app.operations.exit_snapshot.is_some());
-    assert_report(root.path(), "OutcomeUnknown");
+    assert_report(root.path(), &["OutcomeUnknown", "StageClose"]);
 }
 
 #[test]
@@ -39,52 +39,94 @@ fn cancelled_operation_with_abandoned_stage_requires_confirmed_recovery_report()
     assert!(plan.retry(&record).is_ok());
     install(&mut controller, plan, record);
 
-    key(&mut controller, KeyCode::Char('Q'));
+    confirm_save(&mut controller, root.path());
+    assert_report(root.path(), &["Cancelled", "StageClose"]);
+}
+
+#[test]
+fn unresolved_remote_move_reports_the_private_stage_and_source_removal() {
+    use crate::operations::{Recovery, SftpRecoveryPhase};
+    use crate::ssh::{SftpRequest, SftpRequestIssue};
+
+    let (root, mut controller, _queue, plan) = fixture();
+    let mut record = unknown_record(&plan);
+    let entry = &mut record.entries[0];
+    let Some(Recovery::Sftp(mut cleanup)) = entry.recovery.take() else {
+        panic!("fixture stage unavailable");
+    };
+    cleanup.phase = SftpRecoveryPhase::StageCleanup;
+    cleanup.last_acknowledged = Some(SftpRecoveryPhase::Publication);
+    cleanup.receipt.issues = vec![(SftpRequest::StageRemove, SftpRequestIssue::Unresolved)];
+    let mut removal = cleanup.clone();
+    removal.stage = None;
+    removal.phase = SftpRecoveryPhase::SourceRemoval;
+    removal.receipt.issues = vec![(SftpRequest::Remove, SftpRequestIssue::Unresolved)];
+    entry.source = remote_path(b"/remote/source");
+    entry.destination_committed = true;
+    entry.recovery = Some(Recovery::Move {
+        cleanup,
+        removal: Box::new(Recovery::Sftp(removal)),
+    });
+    install(&mut controller, plan, record);
+
+    confirm_save(&mut controller, root.path());
+    assert_report(
+        root.path(),
+        &[
+            "/remote/source",
+            "Phase: StageCleanup",
+            "Phase: SourceRemoval",
+            "Some(Publication)",
+            "(StageRemove, Unresolved)",
+            "(Remove, Unresolved)",
+        ],
+    );
+}
+
+fn confirm_save(controller: &mut Controller, root: &Path) {
+    key(controller, KeyCode::Char('Q'));
     assert!(matches!(
         controller.app.operations.dialog,
         Some(Dialog::SftpExit { save: true })
     ));
-    key(&mut controller, KeyCode::F(10));
-    super::super::finish_sftp_exit(&mut controller, Some(&root.path().join("config.toml")));
+    key(controller, KeyCode::F(10));
+    super::super::finish_sftp_exit(controller, Some(&root.join("config.toml")));
     assert!(controller.quit && controller.save_session);
-    assert_report(root.path(), "Cancelled");
+}
+
+fn remote_path(raw: &[u8]) -> crate::operations::OperationPath {
+    use crate::operations::{OperationPath, SftpPath};
+    use crate::ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint};
+    use russh::keys::ssh_key::Fingerprint;
+
+    OperationPath::Sftp(
+        SftpPath::new(
+            Endpoint::parse("user@offline").unwrap(),
+            FilesystemIdentity {
+                host_key: Fingerprint::Sha256([7; 32]),
+                authentication: Authentication::Password,
+            },
+            raw,
+        )
+        .unwrap(),
+    )
 }
 
 fn unknown_record(plan: &Plan) -> Record {
-    use crate::operations::{
-        EntryResult, OperationPath, Recovery, SftpPath, SftpRecovery, SftpRecoveryPhase,
-    };
-    use crate::ssh::{Authentication, FilesystemIdentity, SftpWriterState, endpoint::Endpoint};
-    use russh::keys::ssh_key::Fingerprint;
-
-    let path = |raw: &[u8]| {
-        OperationPath::Sftp(
-            SftpPath::new(
-                Endpoint::parse("user@offline").unwrap(),
-                FilesystemIdentity {
-                    host_key: Fingerprint::Sha256([7; 32]),
-                    authentication: Authentication::Password,
-                },
-                raw,
-            )
-            .unwrap(),
-        )
-    };
-    let OperationPath::Sftp(stage) = path(b"/remote/.tfm-\xff") else {
-        unreachable!()
-    };
+    use crate::operations::{EntryResult, Recovery, SftpRecovery, SftpRecoveryPhase};
+    use crate::ssh::SftpWriterState;
     Record {
         entries: vec![EntryResult {
             recovery: Some(Recovery::Sftp(Box::new(SftpRecovery {
                 receipt: Default::default(),
-                stage: Some(OperationPath::Sftp(stage)),
+                stage: Some(remote_path(b"/remote/.tfm-\xff")),
                 phase: SftpRecoveryPhase::Publication,
                 last_acknowledged: Some(SftpRecoveryPhase::StageClose),
                 writer: SftpWriterState::Closed,
                 acknowledged_bytes: 77,
             }))),
             source: plan.operands[0].local_path().clone().into(),
-            destination: Some(path(b"/remote/final-\xff")),
+            destination: Some(remote_path(b"/remote/final-\xff")),
             kind: crate::fs::EntryKind::File,
             outcome: Outcome::OutcomeUnknown,
             bytes: 77,
@@ -97,20 +139,21 @@ fn unknown_record(plan: &Plan) -> Record {
     }
 }
 
-fn assert_report(root: &Path, outcome: &str) {
+fn assert_report(root: &Path, expected: &[&str]) {
     let files: Vec<_> = fs::read_dir(root.join("recovery"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
     assert_eq!(files.len(), 1);
     let report = fs::read_to_string(&files[0]).unwrap();
-    for expected in [
+    for part in [
         "sftp://user@offline:22/remote/final-%FF",
         "/remote/.tfm-%FF",
-        outcome,
-        "StageClose",
-    ] {
-        assert!(report.contains(expected), "{report}");
+    ]
+    .into_iter()
+    .chain(expected.iter().copied())
+    {
+        assert!(report.contains(part), "{report}");
     }
     assert!(!report.contains("untrusted server diagnostic"));
     #[cfg(unix)]
