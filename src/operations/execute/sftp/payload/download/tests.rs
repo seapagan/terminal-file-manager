@@ -222,10 +222,10 @@ async fn download_inherits_direct_child_macos_acl() {
     );
     let ordinary = parent.join("ordinary");
     let intermediate = parent.join("intermediate");
-    fs::create_dir(&intermediate).unwrap();
+    std::fs::create_dir(&intermediate).unwrap();
     let nested = intermediate.join("nested");
-    fs::write(&ordinary, b"").unwrap();
-    fs::write(&nested, b"").unwrap();
+    std::fs::write(&ordinary, b"").unwrap();
+    std::fs::write(&nested, b"").unwrap();
     fixture
         .run(&mut Job::new(false, |_| Decision::Replace), None)
         .await
