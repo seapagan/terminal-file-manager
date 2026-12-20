@@ -131,6 +131,8 @@ that routine confirmation. In one-pane mode, edit the destination in the
 dialog. Press F3 to select the other backend and its connected host. F2 in a
 transfer dialog toggles SHA-256 verification. Matching directories merge.
 Conflict prompts default to **Skip**, including with a quick shortcut.
+If the destination cannot represent a filename, edit the suggested name,
+skip the entry or cancel the job.
 
 Within the same authenticated SSH endpoint, use **F5** to copy or **F6** to
 move. TFM uses server-side transfers where supported. If TFM offers to
@@ -145,6 +147,8 @@ client.
 In an SSH pane, you can create an empty file or directory, rename an entry
 and change permissions where the server supports it. Changing permissions on
 a symbolic link requires server support for changing the link itself.
+For Win32 OpenSSH, use a distinct intermediate name to change only the case
+of an entry's name.
 
 Press **F8** to check whether the selected SSH entries can move to the
 server’s Freedesktop Trash. When Trash is unavailable, you can open a

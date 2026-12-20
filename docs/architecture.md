@@ -333,11 +333,21 @@ requires a conflict decision. Replace requires fresh evidence matching the
 approved destination. An inconclusive check stops publication. An uncertain
 mutation keeps recovery evidence and blocks fallback and source removal.
 
-When a later operand reaches the exact path already published by the same
-SFTP job, choose Keep both, Skip or Cancel. An earlier Replace or Newer
-decision with Apply to all gives no authority to overwrite that output.
-The job retains the actual destination and whether it published the entry,
-including a directory created before a child transfer failed.
+When a later operand reaches an output already published by the same SFTP
+job, choose Keep both, Skip or Cancel. This applies to case aliases even
+after an earlier Replace or Newer decision with Apply to all. Jobs retain
+the chosen destination and publication evidence, including a directory
+created before a child transfer failed.
+
+TFM checks directory spellings when existing case variants could refer to
+the same entry. Two distinct directory entries remain eligible for normal
+conflict review, including distinct hardlink names. A same-entry case rename
+uses the server's POSIX rename when supported. TFM refuses it on Win32
+OpenSSH because some deployments can lose the original entry.
+
+When Win32 OpenSSH reports a regular read handle with mode `0666`, TFM
+compares the type, size, modification time and available ownership against
+the named entry. Named-path checks still compare the reported permissions.
 
 A server can overwrite a file created between LSTAT and rename. OpenSSH uses a
 similar stat-and-rename fallback when server-side hardlink is unavailable.
@@ -365,10 +375,12 @@ uses the same creation policy, and a directory merge keeps the existing
 directory's permissions. New directories on SSH destinations start private
 and receive their supported final modes after their children finish.
 
-If a download name cannot be represented at the native destination, edit the
-suggested destination name, skip the entry or cancel the job. TFM checks the
-chosen component and handles destination conflicts before publication. Rename
-destination keeps the original source name.
+For transfers, TFM validates names using the destination's pathname rules.
+Win32 OpenSSH uses Windows filename rules and accepts the server's
+slash-prefixed drive paths. Unix SFTP destinations retain legal raw names.
+If a name is incompatible, edit the suggested destination name, skip the
+entry or cancel the job. TFM keeps the original source name and reviews
+conflicts at the chosen destination.
 
 ## Local operations and future application contracts
 
