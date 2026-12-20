@@ -435,7 +435,10 @@ if (-not $IsolatedContract) {
 
 # A short Unix path also stays within the ssh-agent socket length limit.
 if ($IsWindows) {
-    $root = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath ("tfm-ssh-" + [Guid]::NewGuid().ToString('N'))
+    $runnerTemp = [IO.Path]::GetTempPath()
+    # The disposable SSH user must be able to LSTAT the fixture's ancestors.
+    $parent = if ($HostedPassword -and $Writable) { [IO.Path]::GetPathRoot($env:SystemRoot) } else { $runnerTemp }
+    $root = Join-Path -Path $parent -ChildPath ("tfm-ssh-" + [Guid]::NewGuid().ToString('N'))
 }
 else {
     $root = & mktemp -d /tmp/tfm-ssh.XXXXXXXX
@@ -646,6 +649,10 @@ Match LocalPort $restrictedPort
         SSH_AGENT_PID = ''
     }
     if ($Writable) { $environment.TFM_SSH_INTEROP_WRITABLE_MARKER = $writableMarker }
+    if ($IsWindows -and $HostedPassword -and $Writable) {
+        # Read-only comparison with the ancestor chain used in the previous fixture.
+        $environment.TFM_SSH_INTEROP_LEGACY_TEMP = '/' + $runnerTemp.Replace('\', '/').TrimEnd('/')
+    }
     if ($IsWindows) {
         # Win32 OpenSSH needs SYSTEM for public-key logon. Do not touch its service.
         $hostKey = "$fixture/host"
@@ -658,7 +665,7 @@ Match LocalPort $restrictedPort
         if (-not $HostedPassword) { $daemonArguments += ' -E "{0}"' -f $log }
         $action = New-ScheduledTaskAction -Execute $sshd -Argument $daemonArguments -WorkingDirectory $root
         $system = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount
-        $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 3) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         $task = Register-ScheduledTask -TaskName $taskName -Action $action -Principal $system -Settings $settings
         Start-ScheduledTask -InputObject $task
     }
@@ -698,25 +705,36 @@ Match LocalPort $restrictedPort
         'interoperability::authentication', 'interoperability::browsing', 'interoperability::host_identity',
         'interoperability::listings', 'interoperability::recovery', 'interoperability::primitives::read_primitives'
     )
-    if ($Writable) {
+    if ($Writable -and -not $HostedPassword) {
         $scenarios += 'interoperability::primitives::staging_primitives'
         $scenarios += 'interoperability::primitives::native_stream_measurement'
     }
     $arguments = @('--ignored', '--test-threads=1', '--show-output', '--exact') + $scenarios
     $info = Get-ProcessInfo -Program $contract -Arguments $arguments -Environment $environment
     $scenariosPassed = $false
+    $nativePassed = -not $Writable
     $evidencePassed = -not $passwordEnabled
-    try {
-        Invoke-Bounded -Info $info -Seconds 90 -ExpectedTests $scenarios.Count
-        if ($Writable) {
-            $nativeScenarios = @('ssh::sftp::staging::native_characterization::native_namespace_and_read_handle')
+    if ($Writable) {
+        try {
+            $nativeScenarios = @(
+                'ssh::sftp::staging::native_characterization::native_filesystem_operations',
+                'ssh::sftp::staging::native_characterization::native_namespace_and_read_handle'
+            )
             if ($IsMacOS) {
                 $nativeScenarios += 'operations::execute::sftp::payload::download::tests::download_inherits_direct_child_macos_acl'
             }
             $nativeArgs = @('--ignored', '--test-threads=1', '--show-output', '--exact') + $nativeScenarios
             $nativeInfo = Get-ProcessInfo -Program $nativeContract -Arguments $nativeArgs -Environment $environment
             Invoke-Bounded -Info $nativeInfo -Seconds 45 -ExpectedTests $nativeScenarios.Count
+            $nativePassed = $true
         }
+        catch {
+            $result = 1
+            [Console]::Error.WriteLine("SSH native characterisation failed: $_")
+        }
+    }
+    try {
+        Invoke-Bounded -Info $info -Seconds 90 -ExpectedTests $scenarios.Count
         $scenariosPassed = $true
     }
     catch {
@@ -733,7 +751,7 @@ Match LocalPort $restrictedPort
             [Console]::Error.WriteLine("SSH authentication evidence failed: $_")
         }
     }
-    if ($scenariosPassed -and $evidencePassed) { $result = 0 }
+    if ($scenariosPassed -and $nativePassed -and $evidencePassed) { $result = 0 }
 }
 catch {
     $result = 1

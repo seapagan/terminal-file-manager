@@ -89,15 +89,31 @@ async fn order_or_preflight_refusal_sends_no_mutation() {
             io::ErrorKind::PermissionDenied,
         ),
     ] {
+        let denied = match (fixture.deny_stage, fixture.deny_destination) {
+            (true, _) => Some(STAGE),
+            (_, true) => Some(FINAL),
+            _ => None,
+        };
         let (session, state, peer) = ssh(fixture, known).await;
         let Err(failure) = session.stage_sftp_link(FINAL, STAGE, TARGET, None).await else {
             panic!("SFTP link staging unexpectedly succeeded");
         };
         assert_eq!(failure.path.as_bytes(), STAGE);
         assert_eq!(failure.writer, SftpWriterState::Absent);
-        assert!(matches!(failure.error, SftpMutation::Failed(error) if error.kind() == kind));
+        assert_preflight_error(failure.error, kind, denied);
         assert!(state.lock().unwrap().writes.is_empty());
         finish(session, peer).await;
+    }
+}
+
+fn assert_preflight_error(error: SftpMutation, kind: io::ErrorKind, denied: Option<&[u8]>) {
+    let SftpMutation::Failed(error) = error else {
+        panic!("expected a definite staging failure");
+    };
+    assert_eq!(error.kind(), kind);
+    if let Some(path) = denied {
+        let lookup = format!("LSTAT {:?}", SftpString::from(path));
+        assert!(error.to_string().contains(&lookup), "{error}");
     }
 }
 

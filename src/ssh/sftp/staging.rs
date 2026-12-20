@@ -7,6 +7,7 @@ mod link;
 #[path = "mutation.rs"]
 mod mutation;
 #[cfg(test)]
+#[path = "staging/tests/native_characterization.rs"]
 mod native_characterization;
 mod publication;
 #[cfg(test)]
@@ -464,9 +465,19 @@ async fn stage_attributes(
 ) -> Result<FileAttributes, SftpMutation> {
     timeout(CONNECT_TIMEOUT, sftp.lstat(path.clone()))
         .await
-        .map_err(|_| SftpMutation::Failed(timed_out("SFTP stage validation timed out")))?
+        .map_err(|_| {
+            SftpMutation::Failed(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("SFTP stage validation LSTAT {path:?} timed out"),
+            ))
+        })?
         .map(|response| response.attrs)
-        .map_err(|error| SftpMutation::Failed(sftp_error("SFTP stage validation", error)))
+        .map_err(|error| {
+            SftpMutation::Failed(sftp_error(
+                &format!("SFTP stage validation LSTAT {path:?}"),
+                error,
+            ))
+        })
 }
 
 fn same_stage_stamp(expected: &FileAttributes, actual: &FileAttributes) -> bool {

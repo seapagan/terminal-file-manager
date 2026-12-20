@@ -4,6 +4,107 @@ use std::{env, fs, path::PathBuf};
 
 #[tokio::test]
 #[ignore = "requires the disposable writable native SSH fixture"]
+async fn native_filesystem_operations() {
+    let root = PathBuf::from(env::var_os("TFM_SSH_INTEROP_ROOT").expect("use the native launcher"));
+    let marker = env::var("TFM_SSH_INTEROP_WRITABLE_MARKER").expect("use the writable fixture");
+    let ssh = connect(&root).await;
+    let staging = staging_path(&ssh, &marker).await;
+    let (result, _) = ssh
+        .sftp_mutation(None, async |sftp, _, _, _| {
+            if let Ok(legacy) = env::var("TFM_SSH_INTEROP_LEGACY_TEMP") {
+                println!("Legacy fixture ancestry under {legacy:?}");
+                observe_ancestors(sftp, legacy.as_bytes()).await;
+            }
+            println!(
+                "Current fixture ancestry under {:?}",
+                SftpString::from(staging.as_slice())
+            );
+            let reachable = observe_ancestors(sftp, &staging).await;
+            ordinary_operations(sftp, &staging).await?;
+            assert!(
+                reachable,
+                "raw file operations worked but the guard's ancestor lookups failed"
+            );
+            Ok(())
+        })
+        .await;
+    ssh.disconnect().await.unwrap();
+    result.unwrap();
+}
+
+async fn observe_ancestors(sftp: &RawSftpSession, path: &[u8]) -> bool {
+    let mut reachable = true;
+    for end in std::iter::once(1)
+        .chain((1..path.len()).filter(|&index| path[index] == b'/'))
+        .chain([path.len()])
+    {
+        let prefix = SftpString::from(&path[..end]);
+        let observed = trace("LSTAT", &prefix, sftp.lstat(prefix.clone()).await);
+        reachable &= observed.is_ok_and(|reply| reply.attrs.file_type() == FileType::Dir);
+    }
+    reachable
+}
+
+async fn ordinary_operations(sftp: &RawSftpSession, staging: &[u8]) -> Result<(), SftpMutation> {
+    let file = SftpString::from([staging, b"/r1b-ordinary"].concat());
+    let bytes = b"ordinary SFTP data";
+    let absent = sftp.lstat(file.clone()).await;
+    println!("LSTAT before create {file:?}: {:?}", absent.as_ref().err());
+    let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
+    let writer = trace(
+        "OPEN exclusive",
+        &file,
+        sftp.open(file.clone(), flags, FileAttributes::default())
+            .await,
+    )?
+    .handle;
+    trace(
+        "WRITE",
+        &file,
+        sftp.write(writer.clone(), 0, bytes.to_vec()).await,
+    )?;
+    trace("CLOSE writer", &file, sftp.close(writer).await)?;
+    let observed = trace("LSTAT after close", &file, sftp.lstat(file.clone()).await)?.attrs;
+    assert_eq!(
+        (observed.file_type(), observed.size),
+        (FileType::File, Some(bytes.len() as u64))
+    );
+    let reader = trace(
+        "OPEN read",
+        &file,
+        sftp.open(file.clone(), OpenFlags::READ, FileAttributes::default())
+            .await,
+    )?
+    .handle;
+    let read = trace(
+        "READ",
+        &file,
+        sftp.read(reader.clone(), 0, bytes.len() as u32).await,
+    )?;
+    trace("CLOSE reader", &file, sftp.close(reader).await)?;
+    assert_eq!(read.data, bytes);
+    trace("REMOVE", &file, sftp.remove(file.clone()).await)?;
+    assert!(
+        matches!(absent, Err(Error::Status(status)) if status.status_code == StatusCode::NoSuchFile),
+        "ordinary file I/O worked but LSTAT of the absent destination did not report NotFound"
+    );
+    Ok(())
+}
+
+fn trace<T>(
+    operation: &str,
+    path: &SftpString,
+    result: Result<T, Error>,
+) -> Result<T, SftpMutation> {
+    match &result {
+        Ok(_) => println!("{operation} {path:?}: OK"),
+        Err(error) => println!("{operation} {path:?}: {error:?}"),
+    }
+    result.map_err(|error| SftpMutation::Failed(sftp_error(operation, error)))
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable writable native SSH fixture"]
 async fn native_namespace_and_read_handle() {
     let root = PathBuf::from(env::var_os("TFM_SSH_INTEROP_ROOT").expect("use the native launcher"));
     let marker = env::var("TFM_SSH_INTEROP_WRITABLE_MARKER").expect("use the writable fixture");
@@ -29,7 +130,7 @@ async fn connect(root: &std::path::Path) -> Session {
     .unwrap()
 }
 
-async fn characterize(ssh: &Session, root: &std::path::Path, marker: &str) {
+async fn staging_path(ssh: &Session, marker: &str) -> Vec<u8> {
     assert_eq!(
         ssh.read_sftp_range(b"suite/staging/writable-marker", 0, marker.len(), None)
             .await
@@ -41,10 +142,13 @@ async fn characterize(ssh: &Session, root: &std::path::Path, marker: &str) {
         .as_bytes()
         .strip_suffix(b"/")
         .unwrap_or(home.as_bytes());
-    let path = |name: &[u8]| [home, b"/suite/staging/", name].concat();
+    [home, b"/suite/staging"].concat()
+}
 
+async fn characterize(ssh: &Session, root: &std::path::Path, marker: &str) {
+    let staging = staging_path(ssh, marker).await;
     let payload = b"source payload";
-    let source = path(b"R1b-Case");
+    let source = [staging.as_slice(), b"/R1b-Case"].concat();
     ssh.stage_sftp(&source, payload, None).await.unwrap();
     let expected_insensitive = cfg!(any(target_os = "macos", windows));
     let local_root = root.join("remote/suite/staging");
@@ -54,8 +158,9 @@ async fn characterize(ssh: &Session, root: &std::path::Path, marker: &str) {
         case_insensitive, expected_insensitive,
         "unexpected volume case semantics"
     );
-    let leaf_alias = path(b"r1b-case");
-    let ancestor_alias = [home, b"/suite/Staging/R1b-Case"].concat();
+    let leaf_alias = [staging.as_slice(), b"/r1b-case"].concat();
+    let remote = staging.strip_suffix(b"/suite/staging").unwrap();
+    let ancestor_alias = [remote, b"/suite/Staging/R1b-Case"].concat();
     namespace(ssh, &source, &leaf_alias, &ancestor_alias).await;
     if case_insensitive {
         for target in [&leaf_alias, &ancestor_alias] {
