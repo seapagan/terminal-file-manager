@@ -12,7 +12,10 @@ async fn rejected_copy_data_without_a_stage_keeps_the_approved_route() {
             "copy-data unavailable",
         )),
     }));
-    let mut job = Job::new(false, |_| panic!("no stage or progress was acknowledged"));
+    let mut job = Job::new(false, |event| {
+        assert!(matches!(event, Event::ReserveDestination(_)));
+        Decision::Replace
+    });
     let error = run_copy(&mut job, &mut wire, &source, &mut result)
         .await
         .unwrap_err();
@@ -24,7 +27,7 @@ async fn rejected_copy_data_without_a_stage_keeps_the_approved_route() {
 }
 
 #[tokio::test]
-async fn refused_claim_after_stage_failure_keeps_the_exact_stage_evidence() {
+async fn failed_copy_retains_the_exact_reserved_stage() {
     let (source, mut result, _, mut wire) = regular_copy();
     wire.upload = Some(Err(SftpStageFailure {
         path: STAGE.into(),
@@ -37,13 +40,12 @@ async fn refused_claim_after_stage_failure_keeps_the_exact_stage_evidence() {
             panic!("unexpected progress after failed stage");
         };
         assert_eq!(path, OperationPath::Sftp(remote(STAGE)));
-        Decision::Skip
+        Decision::Replace
     });
     let error = run_copy(&mut job, &mut wire, &source, &mut result)
         .await
         .unwrap_err();
     assert_eq!(error.outcome, Outcome::Failed);
-    assert!(error.detail.contains("Private SFTP staging claim refused"));
     assert_eq!(result.bytes, 13);
     let receipt = evidence(&result);
     assert_eq!(receipt.stage, Some(OperationPath::Sftp(remote(STAGE))));
@@ -138,26 +140,19 @@ async fn rejected_publication_keeps_both_causes_if_stage_cleanup_loses_its_reply
 }
 
 #[tokio::test]
-async fn refused_verified_stage_claim_retains_stage_and_sends_no_publication() {
-    let (source, mut result, stage, mut wire) = regular_copy();
-    let operations = stage.operations.clone();
-    wire.upload = Some(Ok(stage));
-    let mut job = Job::new(false, |_| Decision::Skip);
-
+async fn refused_copy_stage_claim_sends_no_mutation() {
+    let (source, mut result, _, mut wire) = regular_copy();
+    let mut job = Job::new(false, |event| {
+        assert!(matches!(event, Event::ReserveDestination(path)
+            if path == OperationPath::Sftp(remote(STAGE))));
+        Decision::Skip
+    });
     let error = run_copy(&mut job, &mut wire, &source, &mut result)
         .await
         .unwrap_err();
 
     assert_eq!(error.outcome, Outcome::Changed);
-    assert!(error.detail.contains("Private SFTP staging claim refused"));
-    assert!(operations.borrow().is_empty());
+    assert_eq!(wire.remote_streamed, None);
     assert_eq!(job.parent_checks, 0);
-    let receipt = evidence(&result);
-    assert_eq!(receipt.phase, SftpRecoveryPhase::StageVerified);
-    assert_eq!(
-        receipt.last_acknowledged,
-        Some(SftpRecoveryPhase::StageVerified)
-    );
-    assert_eq!(receipt.acknowledged_bytes, 29);
-    assert_eq!(receipt.stage, Some(OperationPath::Sftp(remote(STAGE))));
+    assert!(result.recovery.is_none());
 }

@@ -97,11 +97,12 @@ async fn stage_copy<T: Transport>(
     }
     let expected = source.attributes.as_ref().expect("remote source");
     let options = upload_options(&source.entry, worker.checksum(), result);
+    let path = reserve_stage(worker, transport, destination)?;
     let stage = transport
         .stage_remote(
             from,
             expected,
-            destination,
+            (destination, &path),
             options,
             streamed,
             worker.cancel(),
@@ -117,7 +118,7 @@ async fn stage_copy<T: Transport>(
             "The server does not support the requested file metadata.",
         );
     }
-    let evidence = claim_verified_upload(worker, destination, stage.path(), result)?;
+    let evidence = verified_upload(worker, path, result);
     Ok((stage, evidence))
 }
 

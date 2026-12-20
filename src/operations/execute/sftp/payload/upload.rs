@@ -77,9 +77,7 @@ async fn stage_upload<T: Transport>(
         safety::revalidate(source, true)?;
         return stage_link_upload(worker, transport, destination, target, result).await;
     }
-    let stage = stage_regular_upload(worker, transport, source, destination, result).await?;
-    let evidence = claim_verified_upload(worker, destination, stage.path(), result)?;
-    Ok((stage, evidence))
+    stage_regular_upload(worker, transport, source, destination, result).await
 }
 
 fn approve_publication(
@@ -97,21 +95,13 @@ fn approve_publication(
     safety::revalidate(source, true)
 }
 
-pub(super) fn claim_verified_upload(
+pub(super) fn verified_upload(
     worker: &mut impl JobContext,
-    destination: &SftpPath,
-    stage: &[u8],
-    result: &mut EntryResult,
-) -> safety::Result<SftpRecovery> {
-    let path = OperationPath::Sftp(destination.raw_sibling(stage)?);
-    let mut evidence = publication_evidence(path.clone(), result.bytes);
-    if let Err(mut error) = reserve_stage(worker, path) {
-        evidence.phase = SftpRecoveryPhase::StageVerified;
-        retain_stage(&mut error, result, evidence);
-        return Err(error);
-    }
+    path: SftpPath,
+    result: &EntryResult,
+) -> SftpRecovery {
     progress(worker, result, Stage::Verified);
-    Ok(evidence)
+    publication_evidence(OperationPath::Sftp(path), result.bytes)
 }
 
 fn upload_link_target(
@@ -157,19 +147,18 @@ pub(super) async fn stage_link_upload<T: Transport>(
     target: &SftpString,
     result: &mut EntryResult,
 ) -> safety::Result<(T::Stage, SftpRecovery)> {
-    let stage_path = transport
-        .link_stage_path(destination)
-        .map_err(mutation_failure)?;
-    let path = OperationPath::Sftp(destination.raw_sibling(&stage_path)?);
-    reserve_stage(worker, path.clone())?;
-    fs::check_cancelled(worker.cancel())?;
+    let path = reserve_stage(worker, transport, destination)?;
     let stage = transport
-        .stage_link(destination, &stage_path, target.as_bytes(), worker.cancel())
+        .stage_link(
+            destination,
+            path.as_bytes(),
+            target.as_bytes(),
+            worker.cancel(),
+        )
         .await
         .map_err(|failure| record_stage_failure(worker, destination, failure, result))?;
-    let mut evidence = publication_evidence(path, 0);
+    let mut evidence = verified_upload(worker, path, result);
     evidence.writer = SftpWriterState::LinkCreated;
-    progress(worker, result, Stage::Verified);
     Ok((stage, evidence))
 }
 
@@ -179,10 +168,11 @@ async fn stage_regular_upload<T: Transport>(
     source: &Entry,
     destination: &SftpPath,
     result: &mut EntryResult,
-) -> safety::Result<T::Stage> {
+) -> safety::Result<(T::Stage, SftpRecovery)> {
     let file = open_upload(source)?;
     let size = file.metadata()?.len();
     let options = upload_options(source, worker.checksum(), result);
+    let path = reserve_stage(worker, transport, destination)?;
     let (cancel, notify) = worker.stream_context();
     let reading = reading_progress(notify, result);
     let reader = NativeReader {
@@ -192,7 +182,7 @@ async fn stage_regular_upload<T: Transport>(
         progress: reading,
     };
     let stage = transport
-        .stage(destination, reader, size, options, cancel)
+        .stage((destination, &path), reader, size, options, cancel)
         .await
         .map_err(|failure| record_stage_failure(worker, destination, failure, result))?;
     result.bytes = size;
@@ -203,7 +193,8 @@ async fn stage_regular_upload<T: Transport>(
             "The server does not support the requested file metadata.",
         );
     }
-    Ok(stage)
+    let evidence = verified_upload(worker, path, result);
+    Ok((stage, evidence))
 }
 
 pub(super) fn record_stage_failure(
@@ -232,12 +223,6 @@ pub(super) fn record_stage_failure(
     }
     match evidence {
         Ok(Some(mut evidence)) => {
-            if result.kind != EntryKind::Link
-                && let Some(path) = evidence.stage.clone()
-                && let Err(refusal) = reserve_stage(worker, path)
-            {
-                error.detail.push_str(&format!(" {}.", refusal.detail));
-            }
             if lost_write {
                 evidence.phase = SftpRecoveryPhase::StageWrite;
             }
@@ -251,15 +236,23 @@ pub(super) fn record_stage_failure(
     error
 }
 
-fn reserve_stage(worker: &mut impl JobContext, path: OperationPath) -> safety::Result<()> {
-    if !matches!(
-        worker.notify()(Event::ReserveDestination(path)),
-        Decision::Replace
-    ) {
-        fs::check_cancelled(worker.cancel())?;
+pub(super) fn reserve_stage(
+    worker: &mut impl JobContext,
+    transport: &impl Transport,
+    destination: &SftpPath,
+) -> safety::Result<SftpPath> {
+    fs::check_cancelled(worker.cancel())?;
+    let raw = transport
+        .stage_path(destination)
+        .map_err(mutation_failure)?;
+    let path = destination.raw_sibling(&raw)?;
+    let candidate = OperationPath::Sftp(path.clone());
+    let decision = worker.notify()(Event::ReserveDestination(candidate));
+    fs::check_cancelled(worker.cancel())?;
+    if !matches!(decision, Decision::Replace) {
         return Err(safety::changed("Private SFTP staging claim refused"));
     }
-    Ok(())
+    Ok(path)
 }
 
 fn open_upload(source: &Entry) -> safety::Result<File> {

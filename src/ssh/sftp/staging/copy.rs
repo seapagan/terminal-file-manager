@@ -19,7 +19,7 @@ impl Session {
         &self,
         source: &[u8],
         expected: &FileAttributes,
-        destination: &[u8],
+        (destination, path): (&[u8], &[u8]),
         options: SftpStageOptions,
         streamed: bool,
         cancelled: Option<oneshot::Receiver<()>>,
@@ -27,9 +27,9 @@ impl Session {
         self.validate_mutation_path(source)
             .and_then(|()| self.validate_mutation_path(destination))
             .map_err(|error| stage_failure(destination.into(), WriterProgress::default(), error))?;
-        let path = private_sibling(destination)
-            .map(SftpString::from)
-            .map_err(|error| stage_failure(destination.into(), WriterProgress::default(), error))?;
+        self.validate_mutation_path(path)
+            .map_err(|error| stage_failure(path.into(), WriterProgress::default(), error))?;
+        let path = SftpString::from(path);
         let source = SftpString::from(source);
         let (result, progress) = self
             .sftp_mutation(cancelled, async |sftp, version, limits, pending| {

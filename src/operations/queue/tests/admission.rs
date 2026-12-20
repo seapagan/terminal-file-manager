@@ -51,6 +51,48 @@ fn assert_full(driver: &mut Driver, replacement: &std::path::Path) {
 }
 
 #[test]
+fn blocked_native_tree_does_not_rescan_while_unrelated_work_and_cancel_are_serviced() {
+    use crate::operations::locks::DIRECTORY_SCANS;
+
+    let root = tempfile::tempdir().unwrap();
+    let tree = root.path().join("tree");
+    let held = tree.join("held");
+    let output = root.path().join("output");
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::create_dir(&output).unwrap();
+    std::fs::write(&held, b"held").unwrap();
+    let reader = Plan::paths(Operation::Copy, vec![held], Some(output)).unwrap();
+    let delete = Plan::paths(Operation::Delete, vec![tree], None).unwrap();
+    let mut driver = Driver::new();
+    assert!(driver.coordinator.acquire(99, &reader).unwrap());
+    let id = driver
+        .queue
+        .submit(delete.clone(), Options::default())
+        .unwrap();
+    let initial = DIRECTORY_SCANS.with(std::cell::Cell::get);
+
+    for _ in 0..3 {
+        driver.pump();
+        assert_eq!(driver.pending.len(), 1);
+    }
+    let mkdir = Plan::mkdir(root.path().join("independent"));
+    let next = driver.queue.submit(mkdir, Options::default()).unwrap();
+    driver.pump();
+    assert_eq!(driver.finish(next).entries[0].outcome, Outcome::Completed);
+    driver.queue.cancel(id);
+    driver.pump();
+    let Some(Update::Finished { record, .. }) = driver.queue.next(Duration::ZERO) else {
+        panic!("expected queued cancellation");
+    };
+    assert_eq!(record.entries[0].outcome, Outcome::Cancelled);
+    assert_eq!(DIRECTORY_SCANS.with(std::cell::Cell::get), initial);
+
+    driver.coordinator.release(99);
+    assert!(driver.coordinator.acquire(id, &delete).unwrap());
+    assert_eq!(DIRECTORY_SCANS.with(std::cell::Cell::get), initial + 1);
+}
+
+#[test]
 fn stopping_the_coordinator_cancels_pending_work_before_claim_acquisition() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("must-not-start");

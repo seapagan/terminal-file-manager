@@ -15,9 +15,10 @@ async fn stage_empty_file(
     destination: &SftpPath,
     result: &mut EntryResult,
 ) -> safety::Result<()> {
+    let path = reserve_stage(worker, transport, destination)?;
     let stage = transport
         .stage(
-            destination,
+            (destination, &path),
             tokio::io::empty(),
             0,
             SftpStageOptions::default(),
@@ -25,7 +26,7 @@ async fn stage_empty_file(
         )
         .await
         .map_err(|failure| record_stage_failure(worker, destination, failure, result))?;
-    let evidence = claim_verified_upload(worker, destination, stage.path(), result)?;
+    let evidence = verified_upload(worker, path, result);
     if !stage.approves(None) {
         discard_upload(stage, evidence, result).await?;
         return Err(safety::changed("SFTP destination already exists"));
@@ -51,7 +52,23 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn rejected_stage_creation_leaves_no_claim_or_recovery_evidence() {
+    async fn refused_empty_file_stage_claim_sends_no_mutation() {
+        let mut wire = Wire::default();
+        let mut job = Job::new(false, |event| {
+            assert!(matches!(event, Event::ReserveDestination(path)
+                if path == OperationPath::Sftp(remote(STAGE))));
+            Decision::Skip
+        });
+        let mut result = result(Path::new("unused"), true, EntryKind::File);
+        let error = stage_empty_file(&mut job, &mut wire, &remote(REMOTE), &mut result)
+            .await
+            .unwrap_err();
+        assert_eq!(error.outcome, Outcome::Changed);
+        assert!(result.recovery.is_none());
+    }
+
+    #[tokio::test]
+    async fn rejected_stage_creation_leaves_no_recovery_evidence() {
         let mut wire = Wire {
             upload: Some(Err(SftpStageFailure {
                 path: STAGE.into(),
@@ -61,8 +78,9 @@ mod tests {
             })),
             ..Wire::default()
         };
-        let mut job = Job::new(false, |_| {
-            panic!("a rejected stage has no claim or progress")
+        let mut job = Job::new(false, |event| {
+            assert!(matches!(event, Event::ReserveDestination(_)));
+            Decision::Replace
         });
         let mut result = result(Path::new("unused"), true, EntryKind::File);
 
@@ -89,8 +107,10 @@ mod tests {
             })),
             ..Wire::default()
         };
-        let mut job = Job::new(false, |_| {
-            panic!("the stage path is outside the approved directory")
+        let mut job = Job::new(false, |event| {
+            assert!(matches!(event, Event::ReserveDestination(path)
+                if path == OperationPath::Sftp(remote(STAGE))));
+            Decision::Replace
         });
         let mut result = result(Path::new("unused"), true, EntryKind::File);
 

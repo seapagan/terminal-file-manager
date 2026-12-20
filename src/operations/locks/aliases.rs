@@ -18,6 +18,8 @@ pub(super) fn capture(entry: &Entry) -> io::Result<HashSet<(u64, u64)>> {
 }
 
 fn directory(entry: &Entry) -> io::Result<HashSet<(u64, u64)>> {
+    #[cfg(test)]
+    DIRECTORY_SCANS.with(|count| count.set(count.get() + 1));
     let guard = safety::Parents::capture(entry.local_path())
         .map_err(|error| io::Error::other(error.detail))?;
     #[cfg(target_os = "linux")]
@@ -40,6 +42,13 @@ fn directory(entry: &Entry) -> io::Result<HashSet<(u64, u64)>> {
         return Err(invalid("Mount namespace changed during alias inventory"));
     }
     Ok(objects)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(in crate::operations) static DIRECTORY_SCANS: std::cell::Cell<usize> = const {
+        std::cell::Cell::new(0)
+    };
 }
 
 #[cfg(target_os = "linux")]

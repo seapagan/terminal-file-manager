@@ -13,7 +13,7 @@ async fn source_initialization_rejection_leaves_destination_unmutated() {
     let Err(error) = destination
         .stage_sftp_relay(
             (&source, SOURCE, &expected),
-            FINAL,
+            (FINAL, &private_sibling(FINAL).unwrap()),
             SftpStageOptions::default(),
             None,
         )

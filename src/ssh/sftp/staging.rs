@@ -176,16 +176,25 @@ impl Session {
         options: SftpStageOptions,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<SftpStage<'_>, SftpStageFailure> {
-        let path = self
-            .validate_mutation_path(destination)
-            .and_then(|()| private_sibling(destination))
-            .map_err(|error| SftpStageFailure {
-                path: SftpString::from(destination),
-                writer: SftpWriterState::Absent,
-                acknowledged_bytes: 0,
-                error,
-            })?;
-        self.stage_upload(&path, source, size, options, Some(destination), cancelled)
+        let path = private_sibling(destination).map_err(|error| {
+            copy::stage_failure(destination.into(), WriterProgress::default(), error)
+        })?;
+        self.stage_sftp_reserved(destination, &path, source, size, options, cancelled)
+            .await
+    }
+
+    pub(crate) async fn stage_sftp_reserved(
+        &self,
+        destination: &[u8],
+        path: &[u8],
+        source: impl AsyncRead + Unpin,
+        size: u64,
+        options: SftpStageOptions,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> Result<SftpStage<'_>, SftpStageFailure> {
+        self.validate_mutation_path(destination)
+            .map_err(|error| copy::stage_failure(path.into(), WriterProgress::default(), error))?;
+        self.stage_upload(path, source, size, options, Some(destination), cancelled)
             .await
     }
 

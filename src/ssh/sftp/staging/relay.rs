@@ -8,7 +8,7 @@ impl Session {
     pub(crate) async fn stage_sftp_relay(
         &self,
         source: (&Session, &[u8], &FileAttributes),
-        destination: &[u8],
+        (destination, path): (&[u8], &[u8]),
         options: SftpStageOptions,
         mut cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<SftpStage<'_>, SftpStageFailure> {
@@ -24,7 +24,8 @@ impl Session {
             })?;
         reader.validate_mutation_path(source_path).map_err(failed)?;
         self.validate_mutation_path(destination).map_err(failed)?;
-        let path = SftpString::from(private_sibling(destination).map_err(failed)?);
+        self.validate_mutation_path(path).map_err(failed)?;
+        let path = SftpString::from(path);
         let (source_channel, destination_channel) = acquire_pair(reader, self, &mut cancelled)
             .await
             .map_err(|error| failed(SftpMutation::Failed(error)))?;

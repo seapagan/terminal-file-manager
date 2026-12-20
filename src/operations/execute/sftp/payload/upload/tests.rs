@@ -131,32 +131,22 @@ async fn upload_replacement_reports_unavailable_metadata_and_modified_access_tim
 }
 
 #[tokio::test]
-async fn upload_refused_claim_retains_verified_stage_without_publishing_or_discarding() {
+async fn refused_upload_stage_claim_sends_no_mutation() {
     let mut fixture = Fixture::new();
-    let stage = fixture.stage();
-    let ops = stage.operations.clone();
-    fixture.wire.upload = Some(Ok(stage));
     let error = fixture
         .run(
             &mut Job::new(false, |event| {
-                assert!(matches!(
-                    event,
-                    Event::SftpProgress {
-                        stage: Stage::Reading,
-                        ..
-                    } | Event::ReserveDestination(_)
-                ));
-                Decision::Cancel
+                assert!(matches!(event, Event::ReserveDestination(path)
+                    if path == OperationPath::Sftp(remote(STAGE))));
+                Decision::Skip
             }),
             None,
         )
         .await
         .unwrap_err();
     assert_eq!(error.outcome, Outcome::Changed);
-    let evidence = evidence(&fixture.result);
-    assert_eq!(evidence.stage, Some(OperationPath::Sftp(remote(STAGE))));
-    assert_eq!(evidence.phase, SftpRecoveryPhase::StageVerified);
-    assert!(ops.borrow().is_empty());
+    assert!(fixture.wire.uploaded.is_empty());
+    assert!(fixture.result.recovery.is_none());
 }
 
 #[tokio::test]

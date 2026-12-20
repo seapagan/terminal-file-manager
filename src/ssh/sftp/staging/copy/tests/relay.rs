@@ -10,11 +10,22 @@ async fn reciprocal_relay_stages_use_one_channel_per_endpoint_and_verify_both_pa
     assert_eq!(left.usable_session_slots(), 1);
     assert_eq!(right.usable_session_slots(), 1);
     let expected = source_attrs(CONTENT.len() as u64);
+    let stage_path = private_sibling(FINAL).unwrap();
 
     let (left_stage, right_stage) = timeout(CONNECT_TIMEOUT, async {
         tokio::join!(
-            left.stage_sftp_relay((&right, SOURCE, &expected), FINAL, options(true), None),
-            right.stage_sftp_relay((&left, SOURCE, &expected), FINAL, options(true), None)
+            left.stage_sftp_relay(
+                (&right, SOURCE, &expected),
+                (FINAL, &stage_path),
+                options(true),
+                None
+            ),
+            right.stage_sftp_relay(
+                (&left, SOURCE, &expected),
+                (FINAL, &stage_path),
+                options(true),
+                None
+            )
         )
     })
     .await
@@ -52,7 +63,12 @@ async fn relay_read_denial_and_lost_write_keep_distinct_destination_receipts() {
         let expected = source_attrs(CONTENT.len() as u64);
 
         let Err(failure) = destination
-            .stage_sftp_relay((&source, SOURCE, &expected), FINAL, options(false), None)
+            .stage_sftp_relay(
+                (&source, SOURCE, &expected),
+                (FINAL, &private_sibling(FINAL).unwrap()),
+                options(false),
+                None,
+            )
             .await
         else {
             panic!("faulted relay returned a verified stage");
@@ -97,7 +113,12 @@ async fn relay_refuses_cancelled_and_unqualified_requests_before_creating_a_stag
         (&source, &missing_size, None, io::ErrorKind::InvalidInput),
     ] {
         let Err(failure) = destination
-            .stage_sftp_relay((reader, SOURCE, attrs), FINAL, options(false), cancellation)
+            .stage_sftp_relay(
+                (reader, SOURCE, attrs),
+                (FINAL, &private_sibling(FINAL).unwrap()),
+                options(false),
+                cancellation,
+            )
             .await
         else {
             panic!("unqualified relay created a stage");
@@ -132,7 +153,7 @@ async fn cancelling_either_relay_leg_stops_writes_and_drains_the_owned_stage() {
         let Err(failure) = destination
             .stage_sftp_relay(
                 (&source, SOURCE, &expected),
-                FINAL,
+                (FINAL, &private_sibling(FINAL).unwrap()),
                 options(false),
                 Some(stopped),
             )

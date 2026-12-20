@@ -12,7 +12,7 @@ async fn session_payload_adapter_retains_then_discards_a_rejected_link_stage() {
     let cancel = AtomicBool::new(false);
     let destination = remote_path(&session, MOVED);
     let mut transport = SessionTransport::single(&session);
-    let stage = transport.link_stage_path(&destination).unwrap();
+    let stage = transport.stage_path(&destination).unwrap();
     let owned = transport
         .stage_link(&destination, &stage, TARGET, &cancel)
         .await
@@ -28,12 +28,12 @@ async fn session_payload_adapter_retains_then_discards_a_rejected_link_stage() {
         matches!(error, SftpMutation::Failed(error) if error.kind() == io::ErrorKind::InvalidInput)
     );
     let owned = owned.expect("known rejection must return ownership");
-    assert_eq!(UploadStage::path(&owned), stage);
+    assert_eq!(owned.path(), stage);
     UploadStage::discard(owned).await.unwrap();
     let error = session.lstat_sftp(&stage).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
 
-    let stage = transport.link_stage_path(&destination).unwrap();
+    let stage = transport.stage_path(&destination).unwrap();
     let owned = transport
         .stage_link(&destination, &stage, TARGET, &cancel)
         .await

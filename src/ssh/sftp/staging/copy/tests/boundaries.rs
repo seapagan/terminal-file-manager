@@ -46,7 +46,14 @@ async fn invalid_operands_send_no_path_requests() {
     ] {
         let (session, state, peer) = start(State::default()).await;
         let Err(failure) = session
-            .stage_sftp_copy(source, expected, destination, options(false), true, None)
+            .stage_sftp_copy(
+                source,
+                expected,
+                (destination, b"/parent/.tfm-stage-boundary"),
+                options(false),
+                true,
+                None,
+            )
             .await
         else {
             panic!("invalid operands unexpectedly accepted");
@@ -426,7 +433,7 @@ async fn cancellation_at_wire_boundaries_stops_further_mutations() {
             .stage_sftp_copy(
                 SOURCE,
                 &attrs,
-                FINAL,
+                (FINAL, &private_sibling(FINAL).unwrap()),
                 options(false),
                 streamed,
                 Some(cancelled),

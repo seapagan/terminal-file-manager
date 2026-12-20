@@ -21,6 +21,8 @@ enum Claim {
 }
 
 mod aliases;
+#[cfg(test)]
+pub(super) use aliases::DIRECTORY_SCANS;
 mod trash;
 
 /// One process-wide coordinator for operation claims and active worker slots.
@@ -51,7 +53,7 @@ impl Coordinator {
         if self.claims.contains_key(&job) {
             return Err(invalid("Job already holds claims"));
         }
-        if self.active() >= self.limit.get() {
+        if self.active() >= self.limit.get() || self.blocked_native_tree(plan) {
             return Ok(false);
         }
         let claims = footprint(plan)?;
@@ -65,6 +67,27 @@ impl Coordinator {
         }
         self.claims.insert(job, (claims, true));
         Ok(true)
+    }
+
+    fn blocked_native_tree(&self, plan: &Plan) -> bool {
+        if self.claims.is_empty() {
+            return false;
+        }
+        let write = plan.operation != Operation::Copy;
+        plan.operands
+            .iter()
+            .filter(|entry| entry.may_recurse())
+            .filter_map(crate::fs::Entry::native_path)
+            .filter_map(|path| namespace(path).ok())
+            .any(|path| {
+                self.claims
+                    .values()
+                    .flat_map(|(claims, _)| claims)
+                    .any(|held| {
+                        matches!(held, Claim::Native(held) if (write || held.write)
+                        && (path.starts_with(&held.path) || held.path.starts_with(&path)))
+                    })
+            })
     }
 
     /// Release only after acknowledged completion/cancellation or reconciliation.

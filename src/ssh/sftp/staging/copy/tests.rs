@@ -21,7 +21,7 @@ async fn stage(
         .stage_sftp_copy(
             SOURCE,
             &source_attrs(CONTENT.len() as u64),
-            FINAL,
+            (FINAL, &private_sibling(FINAL).unwrap()),
             options(checksum),
             streamed,
             None,
@@ -90,7 +90,7 @@ async fn win32_read_handle_mode_does_not_block_streamed_copy() {
         .stage_sftp_copy(
             WIN32_SOURCE,
             &source_attrs(CONTENT.len() as u64),
-            WIN32_FINAL,
+            (WIN32_FINAL, &private_sibling(WIN32_FINAL).unwrap()),
             options(true),
             true,
             None,
@@ -289,7 +289,7 @@ async fn cancellation_drains_the_copy_block_without_sending_another() {
         .stage_sftp_copy(
             SOURCE,
             &source_attrs(COPY_BLOCK + 1),
-            FINAL,
+            (FINAL, &private_sibling(FINAL).unwrap()),
             options(false),
             false,
             Some(cancelled),
@@ -314,7 +314,14 @@ async fn empty_server_copy_does_not_send_the_to_eof_command() {
     };
     let (session, state, peer) = start(fixture).await;
     let stage = session
-        .stage_sftp_copy(SOURCE, &source_attrs(0), FINAL, options(false), false, None)
+        .stage_sftp_copy(
+            SOURCE,
+            &source_attrs(0),
+            (FINAL, &private_sibling(FINAL).unwrap()),
+            options(false),
+            false,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(stage.attributes().size, Some(0));

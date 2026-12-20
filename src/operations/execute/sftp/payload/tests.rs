@@ -162,7 +162,7 @@ impl Transport for Wire {
         self.links.pop_front().expect("unexpected readlink")
     }
 
-    fn link_stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation> {
+    fn stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation> {
         assert_eq!(destination.as_bytes(), REMOTE);
         Ok(STAGE.into())
     }
@@ -187,13 +187,14 @@ impl Transport for Wire {
         &mut self,
         source: &SftpPath,
         expected: &FileAttributes,
-        destination: &SftpPath,
+        (destination, stage): (&SftpPath, &SftpPath),
         options: SftpStageOptions,
         streamed: bool,
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure> {
         assert_eq!(source.as_bytes(), SAME_SOURCE);
         assert_eq!(destination.as_bytes(), REMOTE);
+        assert_eq!(stage.as_bytes(), STAGE);
         assert_eq!(expected.file_type(), FileType::File);
         assert!(!cancel.load(Ordering::Relaxed));
         assert!(self.remote_streamed.replace(streamed).is_none());
@@ -222,13 +223,14 @@ impl Transport for Wire {
 
     async fn stage(
         &mut self,
-        path: &SftpPath,
+        (destination, path): (&SftpPath, &SftpPath),
         mut reader: impl AsyncRead + Unpin,
         size: u64,
         options: SftpStageOptions,
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure> {
-        assert_eq!(path.as_bytes(), REMOTE);
+        assert_eq!(destination.as_bytes(), REMOTE);
+        assert_eq!(path.as_bytes(), STAGE);
         self.options = Some(options);
         let stage = self.upload.take().expect("unexpected upload")?;
         let mut buffer = vec![0; CHUNK * 2];
@@ -283,10 +285,6 @@ impl StageHandle {
 }
 
 impl UploadStage for StageHandle {
-    fn path(&self) -> &[u8] {
-        STAGE
-    }
-
     fn attributes(&self) -> &FileAttributes {
         &self.attributes
     }

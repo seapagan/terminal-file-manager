@@ -12,7 +12,7 @@ pub(in crate::operations::execute::sftp) trait Transport {
 
     async fn stat(&mut self, path: &SftpPath) -> io::Result<FileAttributes>;
     async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString>;
-    fn link_stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation>;
+    fn stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation>;
     async fn stage_link(
         &mut self,
         destination: &SftpPath,
@@ -24,7 +24,7 @@ pub(in crate::operations::execute::sftp) trait Transport {
         &mut self,
         source: &SftpPath,
         expected: &FileAttributes,
-        destination: &SftpPath,
+        destination: (&SftpPath, &SftpPath),
         options: SftpStageOptions,
         streamed: bool,
         cancel: &AtomicBool,
@@ -38,7 +38,7 @@ pub(in crate::operations::execute::sftp) trait Transport {
     ) -> io::Result<()>;
     async fn stage(
         &mut self,
-        path: &SftpPath,
+        destination: (&SftpPath, &SftpPath),
         reader: impl AsyncRead + Unpin,
         size: u64,
         options: SftpStageOptions,
@@ -52,7 +52,6 @@ pub(in crate::operations::execute::sftp) type Publication<T> =
 pub(in crate::operations::execute::sftp) trait UploadStage:
     Sized
 {
-    fn path(&self) -> &[u8];
     fn attributes(&self) -> &FileAttributes;
     fn verification(&self) -> SftpVerification;
     fn approves(&self, previous: Option<&FileAttributes>) -> bool;
@@ -135,7 +134,7 @@ impl<'session> Transport for SessionTransport<'session> {
         self.session_for(path).read_link_sftp(path.as_bytes()).await
     }
 
-    fn link_stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation> {
+    fn stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation> {
         crate::ssh::private_sibling(destination.as_bytes())
     }
 
@@ -157,7 +156,7 @@ impl<'session> Transport for SessionTransport<'session> {
         &mut self,
         source: &SftpPath,
         expected: &FileAttributes,
-        destination: &SftpPath,
+        (destination, stage): (&SftpPath, &SftpPath),
         options: SftpStageOptions,
         streamed: bool,
         cancel: &AtomicBool,
@@ -167,7 +166,7 @@ impl<'session> Transport for SessionTransport<'session> {
             return cancellable(cancel, |cancelled| {
                 session.stage_sftp_relay(
                     (self.source, source.as_bytes(), expected),
-                    destination.as_bytes(),
+                    (destination.as_bytes(), stage.as_bytes()),
                     options,
                     cancelled,
                 )
@@ -178,7 +177,7 @@ impl<'session> Transport for SessionTransport<'session> {
             session.stage_sftp_copy(
                 source.as_bytes(),
                 expected,
-                destination.as_bytes(),
+                (destination.as_bytes(), stage.as_bytes()),
                 options,
                 streamed,
                 cancelled,
@@ -203,25 +202,28 @@ impl<'session> Transport for SessionTransport<'session> {
 
     async fn stage(
         &mut self,
-        path: &SftpPath,
+        (destination, stage): (&SftpPath, &SftpPath),
         reader: impl AsyncRead + Unpin,
         size: u64,
         options: SftpStageOptions,
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure> {
-        let session = self.session_for(path);
+        let session = self.session_for(destination);
         cancellable(cancel, |cancelled| {
-            session.stage_sftp_destination(path.as_bytes(), reader, size, options, cancelled)
+            session.stage_sftp_reserved(
+                destination.as_bytes(),
+                stage.as_bytes(),
+                reader,
+                size,
+                options,
+                cancelled,
+            )
         })
         .await
     }
 }
 
 impl UploadStage for SftpStage<'_> {
-    fn path(&self) -> &[u8] {
-        self.path()
-    }
-
     fn attributes(&self) -> &FileAttributes {
         self.attributes()
     }

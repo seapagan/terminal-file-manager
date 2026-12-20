@@ -49,6 +49,8 @@ fn private_sibling_claim_is_conflict_checked_and_retained_on_quarantine() {
     assert!(!coordinator.reserve_destination(1, private.clone()).unwrap());
     coordinator.release(2);
     assert!(coordinator.reserve_destination(1, private).unwrap());
+    assert_eq!(coordinator.active(), 1);
+    assert!(!coordinator.acquire(2, &contender).unwrap());
     coordinator.quarantine(1);
     assert_eq!(coordinator.active(), 0);
     assert!(!coordinator.acquire(2, &contender).unwrap());

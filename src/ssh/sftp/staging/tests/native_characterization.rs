@@ -306,7 +306,7 @@ async fn verify_streamed_copy(
         .stage_sftp_copy(
             source,
             named,
-            &destination,
+            (&destination, &private_sibling(&destination).unwrap()),
             SftpStageOptions::default(),
             true,
             None,

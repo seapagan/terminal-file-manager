@@ -10,10 +10,13 @@ async fn session_payload_adapter_stages_the_selected_remote_route() {
         let destination = remote_path(&session, FINAL);
         let cancel = AtomicBool::new(false);
         let mut transport = SessionTransport::single(&session);
+        let stage = destination
+            .raw_sibling(&transport.stage_path(&destination).unwrap())
+            .unwrap();
         let staged = Box::pin(transport.stage_remote(
             &source,
             &copy_peer::source_attrs(CONTENT.len() as u64),
-            &destination,
+            (&destination, &stage),
             SftpStageOptions {
                 checksum: true,
                 ..Default::default()
@@ -29,7 +32,7 @@ async fn session_payload_adapter_stages_the_selected_remote_route() {
             UploadStage::attributes(&staged).size,
             Some(CONTENT.len() as u64)
         );
-        assert!(UploadStage::path(&staged).starts_with(b"/parent/.tfm-stage-"));
+        assert_eq!(staged.path(), stage.as_bytes());
         {
             let state = state.lock().unwrap();
             assert_eq!(state.bytes, CONTENT);
@@ -51,8 +54,12 @@ async fn stage_regular_file() {
     let (wire, state) = copy_peer::adapter_peer(copy_peer::State::default());
     let (session, peer) = test_sftp::connect(wire).await;
     let destination = remote_path(&session, FINAL);
-    let staged = Box::pin(SessionTransport::single(&session).stage(
-        &destination,
+    let mut transport = SessionTransport::single(&session);
+    let stage = destination
+        .raw_sibling(&transport.stage_path(&destination).unwrap())
+        .unwrap();
+    let staged = Box::pin(transport.stage(
+        (&destination, &stage),
         CONTENT,
         CONTENT.len() as u64,
         SftpStageOptions::default(),
@@ -124,10 +131,11 @@ async fn relay_adapter_uses_both_sessions_for_regular_file_verification() {
         source: &source,
         destination: Some((&destination, &to)),
     };
+    let owned = to.raw_sibling(&transport.stage_path(&to).unwrap()).unwrap();
     let stage = Box::pin(transport.stage_remote(
         &from,
         &copy_peer::source_attrs(CONTENT.len() as u64),
-        &to,
+        (&to, &owned),
         SftpStageOptions {
             checksum: true,
             ..Default::default()
