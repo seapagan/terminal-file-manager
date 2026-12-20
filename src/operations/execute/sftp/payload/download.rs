@@ -159,6 +159,7 @@ fn finish_download(
     stage.finish(committed).inspect_err(|error| {
         if error.outcome == Outcome::OutcomeUnknown {
             result.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+                receipt: Default::default(),
                 stage: Some(path),
                 phase,
                 last_acknowledged,

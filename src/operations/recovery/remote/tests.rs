@@ -3,7 +3,7 @@ use crate::{
     fs::EntryKind,
     operations::Record,
     ssh::{
-        Authentication, FilesystemIdentity, SftpMutation, SftpPublicationFailure, SftpStageFailure,
+        Authentication, FilesystemIdentity, SftpMutation, SftpRequestIssue, SftpStageFailure,
         endpoint::Endpoint,
     },
 };
@@ -23,7 +23,26 @@ fn remote(raw: &[u8]) -> SftpPath {
 }
 
 fn stage_failure(writer: SftpWriterState, bytes: u64, path: &[u8]) -> SftpStageFailure {
+    use SftpRequest::{Close, Open, Symlink, Write};
+    use SftpWriterState as W;
+    let last_acknowledged = match writer {
+        W::Absent | W::CreateUnconfirmed => None,
+        W::Open | W::CloseUnconfirmed if bytes > 0 => Some(Write),
+        W::Open | W::CloseUnconfirmed => Some(Open),
+        W::Closed => Some(Close),
+        W::LinkCreated => Some(Symlink),
+    };
+    let issues = match writer {
+        W::CreateUnconfirmed => vec![(Open, SftpRequestIssue::Unresolved)],
+        W::Open => vec![(Write, SftpRequestIssue::Rejected)],
+        W::CloseUnconfirmed => vec![(Close, SftpRequestIssue::Unresolved)],
+        _ => Vec::new(),
+    };
     SftpStageFailure {
+        receipt: SftpReceipt {
+            last_acknowledged,
+            issues,
+        },
         path: path.into(),
         writer,
         acknowledged_bytes: bytes,
@@ -74,48 +93,6 @@ fn stage_failure_retains_only_the_acknowledged_progress_of_its_sibling() {
     );
 }
 
-#[test]
-fn publication_evidence_requires_matching_operands_and_an_uncertain_reply() {
-    use SftpRecoveryPhase::{Publication, StageVerified};
-
-    let target = remote(b"/target/file");
-    let mut failure = SftpPublicationFailure {
-        stage: b"/target/.tfm-stage-\xff".as_slice().into(),
-        destination: b"/other/file".as_slice().into(),
-        verified_bytes: 29,
-        error: SftpMutation::OutcomeUnknown {
-            operation: "rename",
-            error: io::Error::new(io::ErrorKind::BrokenPipe, "fixture lost reply"),
-        },
-    };
-    assert!(SftpRecovery::from_publication_failure(&target, &failure).is_err());
-    failure.destination = target.as_bytes().into();
-    let receipt = SftpRecovery::from_publication_failure(&target, &failure)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        receipt.stage,
-        Some(OperationPath::Sftp(remote(failure.stage.as_bytes())))
-    );
-    assert_eq!(
-        (receipt.phase, receipt.last_acknowledged),
-        (Publication, Some(StageVerified))
-    );
-    assert_eq!(
-        (receipt.writer, receipt.acknowledged_bytes),
-        (SftpWriterState::Closed, 29)
-    );
-    failure.stage = target.as_bytes().into();
-    assert!(SftpRecovery::from_publication_failure(&target, &failure).is_err());
-    failure.error =
-        SftpMutation::Failed(io::Error::new(io::ErrorKind::PermissionDenied, "rejected"));
-    assert!(
-        SftpRecovery::from_publication_failure(&target, &failure)
-            .unwrap()
-            .is_none()
-    );
-}
-
 fn unresolved(
     source: PathBuf,
     destination: Option<OperationPath>,
@@ -132,6 +109,7 @@ fn unresolved(
         checksum_verified: false,
         detail: "Publication reply lost".into(),
         recovery: Some(Recovery::Sftp(Box::new(SftpRecovery {
+            receipt: Default::default(),
             stage,
             phase: SftpRecoveryPhase::Publication,
             last_acknowledged: Some(SftpRecoveryPhase::StageVerified),
@@ -194,6 +172,7 @@ async fn native_rename_inspection_without_trusted_access_keeps_ack_and_both_path
         checksum_verified: false,
         detail: "SFTP rename acknowledged but result not verified".into(),
         recovery: Some(Recovery::Sftp(Box::new(SftpRecovery {
+            receipt: Default::default(),
             stage: None,
             phase: SftpRecoveryPhase::NativeRename,
             last_acknowledged: Some(SftpRecoveryPhase::NativeRename),
@@ -332,6 +311,7 @@ fn exit_report_records_exact_deletion_uncertainty_and_omits_unrelated_jobs() {
     unknown.kind = EntryKind::Link;
     unknown.bytes = 0;
     unknown.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+        receipt: Default::default(),
         stage: None,
         phase: SftpRecoveryPhase::PermanentDeletion,
         last_acknowledged: None,

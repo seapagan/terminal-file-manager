@@ -213,7 +213,7 @@ impl Plan {
             if record
                 .entries
                 .iter()
-                .any(|entry| entry.outcome.successful())
+                .any(|entry| entry.destination_committed || entry.outcome.successful())
             {
                 return Err(invalid("No incomplete creation to retry"));
             }

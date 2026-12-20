@@ -179,15 +179,14 @@ async fn run(
     let version = sftp.init().await.unwrap();
     let mut pending = Pending {
         stopping: &peer.stopping,
-        operation: None,
         stage_to_close: None,
         progress: WriterProgress::default(),
     };
     let result = rename.execute(&sftp, &version, &mut pending).await;
     if let Err(SftpMutation::OutcomeUnknown { operation, .. }) = &result {
-        assert_eq!(pending.operation, Some(*operation));
+        assert_eq!(pending.progress.receipt.unresolved(), Some(*operation));
     } else {
-        assert_eq!(pending.operation, None);
+        assert_eq!(pending.progress.receipt.unresolved(), None);
     }
     sftp.close_session().unwrap();
     assert!(
@@ -384,9 +383,9 @@ async fn server_refusal_or_lost_reply_never_retries_either_mutation() {
             let result = run(rename, steps, false, true).await;
             if status == StatusCode::ConnectionLost {
                 let name = if posix {
-                    "SFTP POSIX rename"
+                    SftpRequest::PosixRename
                 } else {
-                    "SFTP standard rename"
+                    SftpRequest::Rename
                 };
                 assert!(
                     matches!(result, Err(SftpMutation::OutcomeUnknown { operation, error })

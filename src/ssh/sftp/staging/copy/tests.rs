@@ -260,7 +260,7 @@ async fn unexpected_copy_reply_preserves_unknown_outcome_without_retrying() {
     assert!(matches!(
         failure.error,
         SftpMutation::OutcomeUnknown {
-            operation: "SFTP copy-data",
+            operation: SftpRequest::CopyData,
             ..
         }
     ));

@@ -12,7 +12,7 @@ use crate::{
         queue,
         safety::{self, Failure, Parents, Result},
     },
-    ssh::{Session, SftpMutation, SftpWriterState},
+    ssh::{Session, SftpMutation, SftpReceipt, SftpRequest, SftpWriterState},
     workers::Connection,
 };
 use russh_sftp::protocol::{FileAttributes, FileType, SftpString};
@@ -453,17 +453,20 @@ impl<T: TransferTransport> Worker<'_, T> {
     }
 
     fn remote_error(&mut self, error: io::Error) -> Failure {
-        if matches!(
-            error.kind(),
-            io::ErrorKind::BrokenPipe
-                | io::ErrorKind::TimedOut
-                | io::ErrorKind::ConnectionReset
-                | io::ErrorKind::NotConnected
-        ) {
-            self.halted = true;
-        }
+        self.halted |= connection_failed(&error);
         error.into()
     }
+}
+
+fn connection_failed(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::NotConnected
+    )
 }
 
 fn native_parents(source: &OperationPath, destination: &OperationPath) -> Result<Option<Parents>> {

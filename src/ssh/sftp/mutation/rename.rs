@@ -192,7 +192,7 @@ impl<'a> Rename<'a> {
     ) -> Result<(), SftpMutation> {
         pending
             .request(
-                "SFTP POSIX rename",
+                SftpRequest::PosixRename,
                 sftp.posix_rename(self.source.clone(), self.destination.clone()),
             )
             .await?;
@@ -206,7 +206,7 @@ impl<'a> Rename<'a> {
     ) -> Result<(), SftpMutation> {
         let result = pending
             .request(
-                "SFTP standard rename",
+                SftpRequest::Rename,
                 sftp.rename(self.source.clone(), self.destination.clone()),
             )
             .await;

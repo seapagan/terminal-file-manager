@@ -11,7 +11,8 @@ use crate::{
         staging::{self, OwnedStage},
     },
     ssh::{
-        SftpCommit, SftpMutation, SftpStage, SftpStageFailure, SftpStageOptions, SftpWriterState,
+        SftpCommit, SftpMutation, SftpReceipt, SftpStage, SftpStageFailure, SftpStageOptions,
+        SftpWriterState,
     },
 };
 use russh_sftp::protocol::{FileAttributes, FileType};
@@ -72,7 +73,10 @@ fn note(result: &mut EntryResult, detail: &str) {
     result.detail.push_str(detail);
 }
 
-fn classify_remote_mutation(worker: &mut impl JobContext, error: SftpMutation) -> Failure {
+pub(super) fn classify_remote_mutation(
+    worker: &mut impl JobContext,
+    error: SftpMutation,
+) -> Failure {
     match error {
         SftpMutation::Failed(error)
             if matches!(
@@ -125,3 +129,6 @@ fn require_link_checksum_supported(worker: &impl JobContext) -> safety::Result<(
     }
     Ok(())
 }
+
+#[cfg(test)]
+use crate::ssh::SftpRequest;

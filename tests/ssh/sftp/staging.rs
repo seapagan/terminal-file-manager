@@ -15,7 +15,7 @@ use russh_sftp::{
     ser,
 };
 use std::sync::{Arc, Mutex};
-use terminal_file_manager::ssh::{SftpCommit, SftpMutation};
+use terminal_file_manager::ssh::{SftpCommit, SftpMutation, SftpRequest, SftpRequestIssue};
 
 const MAX_READ_LEN: u32 = 5;
 const STAGE: &[u8] = b"/staging/raw-\xff";
@@ -468,7 +468,7 @@ async fn interrupted_write(disconnect: bool) {
     assert!(matches!(
         result,
         Err(SftpMutation::OutcomeUnknown {
-            operation: "SFTP write",
+            operation: SftpRequest::Write,
             ..
         })
     ));

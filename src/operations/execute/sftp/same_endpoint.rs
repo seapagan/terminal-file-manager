@@ -183,6 +183,7 @@ fn standalone_rename(source: &Item, previous: Option<&Item>) -> Result<bool> {
 
 fn uncertain_rename(result: &mut EntryResult, detail: &str) -> Failure {
     result.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+        receipt: Default::default(),
         stage: None,
         phase: SftpRecoveryPhase::NativeRename,
         last_acknowledged: Some(SftpRecoveryPhase::NativeRename),

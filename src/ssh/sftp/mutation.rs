@@ -62,7 +62,7 @@ async fn create_directory(
     parents.validate(sftp).await?;
     guards::require_absent(sftp, &path).await?;
     pending
-        .request("SFTP MKDIR", sftp.mkdir(path, attrs))
+        .request(SftpRequest::Mkdir, sftp.mkdir(path, attrs))
         .await?;
     Ok(())
 }
@@ -84,9 +84,13 @@ async fn remove_source(
     }
     verify_removal_link(sftp, &path, &actual, link_target).await?;
     if directory {
-        pending.request("SFTP RMDIR", sftp.rmdir(path)).await?;
+        pending
+            .request(SftpRequest::Rmdir, sftp.rmdir(path))
+            .await?;
     } else {
-        pending.request("SFTP REMOVE", sftp.remove(path)).await?;
+        pending
+            .request(SftpRequest::Remove, sftp.remove(path))
+            .await?;
     }
     Ok(())
 }
@@ -260,7 +264,7 @@ mod tests {
             }
             let mutation = expected_error.is_none().then_some("MKDIR");
             assert_requests(mutation, &requests.lock().unwrap());
-            assert_eq!(pending.operation, None);
+            assert_eq!(pending.progress.receipt.unresolved(), None);
             sftp.close_session().unwrap();
         }
     }
@@ -288,7 +292,7 @@ mod tests {
             let result =
                 remove_source(&sftp, SOURCE, &expected, None, directory, &mut pending).await;
             assert_removal(mutation, result, &requests.lock().unwrap());
-            assert_eq!(pending.operation, None);
+            assert_eq!(pending.progress.receipt.unresolved(), None);
             sftp.close_session().unwrap();
         }
     }
@@ -316,7 +320,7 @@ mod tests {
                 remove_source(&sftp, SOURCE, &attrs, target.as_ref(), false, &mut pending).await;
 
             assert_eq!(result.is_ok(), accepted);
-            assert_eq!(pending.operation, None);
+            assert_eq!(pending.progress.receipt.unresolved(), None);
             let commands = requests.lock().unwrap();
             assert_eq!(
                 commands.iter().filter(|(op, _)| *op == "READLINK").count(),
@@ -333,7 +337,6 @@ mod tests {
     fn pending_request(stopping: &AtomicBool) -> Pending<'_> {
         Pending {
             stopping,
-            operation: None,
             stage_to_close: None,
             progress: WriterProgress::default(),
         }

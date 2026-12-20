@@ -190,12 +190,12 @@ async fn preview_freezes_exact_roots_and_rejects_changed_link_or_membership() {
     let tree = parent.child(b"tree").unwrap();
     assert_inventory(&preview, &tree, &parent);
     preview
-        .validate_sftp_root(&tree, &session, &cancel)
+        .validate_sftp_root(&tree, &session, &cancel, Into::into)
         .await
         .unwrap();
     wire.insert(LINK, 0o120777, None, Some(b"../dangling-\xfe"));
     let changed = preview
-        .validate_sftp_root(&tree, &session, &cancel)
+        .validate_sftp_root(&tree, &session, &cancel, Into::into)
         .await
         .unwrap_err();
     assert_eq!(changed.outcome, Outcome::Changed);
@@ -204,7 +204,7 @@ async fn preview_freezes_exact_roots_and_rejects_changed_link_or_membership() {
     wire.insert(b"/parent/tree/new", 0o100644, Some(9), None);
     assert_eq!(
         preview
-            .validate_sftp_root(&tree, &session, &cancel)
+            .validate_sftp_root(&tree, &session, &cancel, Into::into)
             .await
             .unwrap_err()
             .outcome,
@@ -347,7 +347,8 @@ async fn preview_depth_limit_refuses_a_nonempty_directory_at_the_boundary() {
     let (_, parent) = roots(&wire, &session, &[TREE]);
     let tree = parent.child(b"tree").unwrap();
     let cancel = AtomicBool::new(false);
-    let scan = Scan {
+    let mut scan = Scan {
+        classify: safety::Failure::from,
         session: &session,
         cancel: &cancel,
     };

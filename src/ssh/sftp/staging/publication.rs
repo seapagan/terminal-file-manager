@@ -9,6 +9,7 @@ pub struct SftpPublication<'a> {
 /// Exact publication operands survive rejected and unacknowledged requests.
 #[derive(Debug)]
 pub struct SftpPublicationFailure {
+    pub receipt: SftpReceipt,
     pub stage: SftpString,
     pub destination: SftpString,
     pub verified_bytes: u64,
@@ -81,7 +82,7 @@ impl<'a> SftpStage<'a> {
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<SftpPublication<'a>, Box<(SftpPublicationFailure, Option<Self>)>> {
         let path = SftpString::from(destination);
-        let result = match self
+        let (result, progress) = match self
             .session
             .validate_mutation_path(destination)
             .and_then(|()| self.approves(destination, mode))
@@ -93,15 +94,15 @@ impl<'a> SftpStage<'a> {
                             .await
                     })
                     .await
-                    .0
             }
-            Err(error) => Err(error),
+            Err(error) => (Err(error), WriterProgress::default()),
         };
         let stage_remains = match result {
             Ok(stage_remains) => stage_remains,
             Err(error) => {
                 let known = matches!(error, SftpMutation::Failed(_));
                 let failure = SftpPublicationFailure {
+                    receipt: publication_receipt(progress.receipt, mode),
                     stage: self.path.clone(),
                     destination: path,
                     verified_bytes: if self.link_target.is_some() {
@@ -137,7 +138,7 @@ impl<'a> SftpStage<'a> {
                 guards.validate_parent(sftp).await?;
                 self.validate_stage(sftp).await?;
                 pending
-                    .request("SFTP remove owned stage", sftp.remove(self.path.clone()))
+                    .request(SftpRequest::StageRemove, sftp.remove(self.path.clone()))
                     .await?;
                 Ok(())
             })
@@ -192,7 +193,7 @@ impl<'a> SftpStage<'a> {
         self.validate_publication(sftp, destination, mode).await?;
         pending
             .request(
-                "SFTP standard rename",
+                SftpRequest::Rename,
                 sftp.rename(self.path.clone(), destination.clone()),
             )
             .await?;
@@ -211,13 +212,13 @@ impl<'a> SftpStage<'a> {
         match mode {
             SftpCommit::Publish => {
                 pending
-                    .request("SFTP publish", sftp.hardlink(source, destination))
+                    .request(SftpRequest::Publish, sftp.hardlink(source, destination))
                     .await?;
                 Ok(true)
             }
             SftpCommit::Replace => {
                 pending
-                    .request("SFTP replace", sftp.posix_rename(source, destination))
+                    .request(SftpRequest::Replace, sftp.posix_rename(source, destination))
                     .await?;
                 Ok(false)
             }
@@ -251,4 +252,17 @@ impl<'a> SftpStage<'a> {
         }
         Ok(())
     }
+}
+
+fn publication_receipt(mut receipt: SftpReceipt, mode: SftpCommit) -> SftpReceipt {
+    if receipt.issues.is_empty() {
+        let purpose = match mode {
+            SftpCommit::Publish => SftpRequest::Publish,
+            SftpCommit::Replace => SftpRequest::Replace,
+        };
+        receipt
+            .issues
+            .push((purpose, SftpRequestIssue::NotSubmitted));
+    }
+    receipt
 }

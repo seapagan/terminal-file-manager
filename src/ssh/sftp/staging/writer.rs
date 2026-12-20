@@ -10,7 +10,7 @@ pub(super) async fn write_owned_stage(
     pending.progress.state = SftpWriterState::CreateUnconfirmed;
     let opened = pending
         .request(
-            "SFTP exclusive open",
+            SftpRequest::Open,
             sftp.open(
                 path.clone(),
                 OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
@@ -48,12 +48,14 @@ pub(super) async fn seal_writer(
 ) -> Result<Seal, SftpMutation> {
     let metadata_supported = apply_attributes(sftp, handle, write.options, pending).await?;
     if write.sync {
-        pending.request("SFTP fsync", sftp.fsync(handle)).await?;
+        pending
+            .request(SftpRequest::Fsync, sftp.fsync(handle))
+            .await?;
     }
     let attributes = if write.verify_handle {
         Some(
             pending
-                .request("SFTP stage FSTAT", sftp.fstat(handle))
+                .request(SftpRequest::StageFstat, sftp.fstat(handle))
                 .await?
                 .attrs,
         )
@@ -87,7 +89,7 @@ async fn apply_attributes(
         ..Default::default()
     };
     match pending
-        .request("SFTP stage metadata", sftp.fsetstat(handle, attrs))
+        .request(SftpRequest::StageMetadata, sftp.fsetstat(handle, attrs))
         .await
     {
         Ok(_) => Ok(true),

@@ -205,29 +205,9 @@ pub(super) fn record_stage_failure(
 ) -> Failure {
     result.bytes = failure.acknowledged_bytes;
     let evidence = SftpRecovery::from_stage_failure(destination, &failure);
-    let lost_write = matches!(
-        &failure.error,
-        SftpMutation::OutcomeUnknown {
-            operation: "SFTP write" | "SFTP copy-data",
-            ..
-        }
-    );
     let mut error = classify_remote_mutation(worker, failure.error);
-    if failure.writer == SftpWriterState::CloseUnconfirmed
-        && error.outcome != Outcome::OutcomeUnknown
-    {
-        error = unknown(format!(
-            "SFTP stage close was not acknowledged after failure. {}",
-            error.detail
-        ));
-    }
     match evidence {
-        Ok(Some(mut evidence)) => {
-            if lost_write {
-                evidence.phase = SftpRecoveryPhase::StageWrite;
-            }
-            retain_stage(&mut error, result, evidence);
-        }
+        Ok(Some(evidence)) => retain_stage(&mut error, result, evidence),
         Ok(None) => {}
         Err(invalid) => error
             .detail
@@ -320,6 +300,7 @@ fn sftp_time(time: SystemTime) -> Option<u32> {
 
 fn publication_evidence(path: OperationPath, bytes: u64) -> SftpRecovery {
     SftpRecovery {
+        receipt: Default::default(),
         stage: Some(path),
         phase: SftpRecoveryPhase::Publication,
         last_acknowledged: Some(SftpRecoveryPhase::StageVerified),
@@ -342,7 +323,8 @@ pub(super) async fn publish_upload(
     let publication = match publication {
         Ok(publication) => publication,
         Err(rejection) => {
-            let (error, stage) = *rejection;
+            let (error, receipt, stage) = *rejection;
+            evidence.receipt = receipt;
             return publication_failure(
                 worker,
                 transport,
@@ -380,10 +362,12 @@ async fn publication_failure(
     result: &mut EntryResult,
     new_name: bool,
 ) -> safety::Result<FileAttributes> {
+    let admission_refused = matches!(&cause, SftpMutation::Failed(error)
+        if error.kind() == io::ErrorKind::ResourceBusy);
     let check_collision = new_name
         && matches!(&cause, SftpMutation::Failed(error) if error.kind() == io::ErrorKind::Other);
     let mut error = classify_remote_mutation(worker, cause);
-    if let Some(stage) = stage {
+    if let Some(stage) = stage.filter(|_| !admission_refused) {
         discard_upload(stage, evidence, result)
             .await
             .map_err(|mut cleanup| {

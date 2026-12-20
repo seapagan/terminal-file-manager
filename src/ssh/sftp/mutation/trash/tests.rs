@@ -22,6 +22,7 @@ enum Fault {
     CancelAfterPlacement,
     DeniedOpen,
     DeniedWrite,
+    DeniedWriteLostClose,
     LostOpen,
     LostWrite,
     LostClose,
@@ -133,7 +134,10 @@ impl server::Handler for Peer {
         assert_eq!(offset, 0);
         assert_eq!(bytes, CONTENT);
         state.commands.push("write");
-        if state.fault == Fault::DeniedWrite {
+        if matches!(
+            state.fault,
+            Fault::DeniedWrite | Fault::DeniedWriteLostClose
+        ) {
             return Err(StatusCode::PermissionDenied.into());
         }
         state.metadata = Some(bytes);
@@ -155,7 +159,7 @@ impl server::Handler for Peer {
         let mut state = self.0.lock().unwrap();
         if handle.as_bytes() == b"writer" {
             state.commands.push("writer-close");
-            if state.fault == Fault::LostClose {
+            if matches!(state.fault, Fault::LostClose | Fault::DeniedWriteLostClose) {
                 return Err(StatusCode::ConnectionLost.into());
             }
         }
@@ -317,7 +321,6 @@ async fn run(fault: Fault) -> (Result<(), SftpTrashFailure>, State) {
     let stopping = AtomicBool::new(false);
     let mut pending = Pending {
         stopping: &stopping,
-        operation: None,
         stage_to_close: None,
         progress: WriterProgress::default(),
     };

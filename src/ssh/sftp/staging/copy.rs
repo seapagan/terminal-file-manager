@@ -70,6 +70,7 @@ pub(super) fn stage_failure(
     error: SftpMutation,
 ) -> SftpStageFailure {
     SftpStageFailure {
+        receipt: progress.receipt,
         path,
         writer: progress.state,
         acknowledged_bytes: progress.bytes,
@@ -297,7 +298,7 @@ async fn stream_bytes(
         let data = read_block(reader, source, offset, count).await?;
         let acknowledged = data.len() as u64;
         pending
-            .request("SFTP write", sftp.write(stage, offset, data))
+            .request(SftpRequest::Write, sftp.write(stage, offset, data))
             .await?;
         pending.progress.bytes += acknowledged;
     }
@@ -361,7 +362,7 @@ async fn copy_data(
         let payload = ser::to_bytes(&request)
             .map_err(|error| SftpMutation::Failed(io::Error::other(error)))?;
         pending
-            .request("SFTP copy-data", async {
+            .request(SftpRequest::CopyData, async {
                 match sftp.extended(COPY_DATA, payload.to_vec()).await? {
                     Packet::Status(status) if status.status_code == StatusCode::Ok => Ok(()),
                     Packet::Status(status) => Err(status.into()),

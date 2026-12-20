@@ -155,6 +155,41 @@ async fn deletion_refuses_a_changed_inventory_and_a_missing_preview() {
 }
 
 #[tokio::test]
+async fn destructive_preview_stops_on_connection_loss_and_continues_after_isolated_denial() {
+    for (kind, continues) in [
+        (io::ErrorKind::BrokenPipe, false),
+        (io::ErrorKind::PermissionDenied, true),
+    ] {
+        let remote = remote_tree();
+        remote.put(b"/source/first", attributes(0o100644, 3));
+        remote.put(b"/source/second", attributes(0o100644, 6));
+        let mut plan = fixture::same_endpoint(
+            &remote,
+            &[b"first", b"second"],
+            Operation::Delete,
+            SftpRoute::Standalone,
+        );
+        plan.sftp.as_mut().unwrap().destination = None;
+        let cancel = AtomicBool::new(false);
+        plan.preview = Some(
+            crate::operations::Preview::capture_sftp(&plan, &remote, &cancel)
+                .await
+                .unwrap(),
+        );
+        remote
+            .stat_faults
+            .borrow_mut()
+            .insert(b"/source/first".to_vec(), kind);
+
+        let record = run(&plan, &remote, &cancel, no_conflict).await;
+        assert_eq!(record.entries[0].outcome, Outcome::Failed);
+        assert_eq!(record.completed_files(), usize::from(continues));
+        assert!(remote.contains(b"/source/first"));
+        assert_eq!(remote.contains(b"/source/second"), !continues);
+    }
+}
+
+#[tokio::test]
 async fn deletion_preserves_the_parent_and_exact_child_recovery_after_a_lost_reply() {
     let remote = remote_tree();
     let cancel = AtomicBool::new(false);
@@ -298,9 +333,9 @@ async fn mkdir_reports_acknowledged_creation_with_unverified_directory() {
 
     let record = run(&plan, &remote, &AtomicBool::new(false), no_conflict).await;
 
-    assert_eq!(outcomes(&record), [Outcome::OutcomeUnknown]);
+    assert_eq!(outcomes(&record), [Outcome::Changed]);
     let entry = &record.entries[0];
-    assert!(!entry.created_directory);
+    assert!(entry.created_directory && entry.destination_committed);
     let Some(Recovery::Sftp(evidence)) = &entry.recovery else {
         panic!("Expected recovery evidence after acknowledged MKDIR");
     };
@@ -312,15 +347,24 @@ async fn mkdir_reports_acknowledged_creation_with_unverified_directory() {
         remote.entries.borrow()[b"/target/new".as_slice()].size,
         Some(31)
     );
+    assert_eq!(evidence.receipt.last_acknowledged, Some(SftpRequest::Mkdir));
+    assert_eq!(
+        evidence.receipt.issues,
+        [(
+            SftpRequest::InspectDirectory,
+            crate::ssh::SftpRequestIssue::ObservationFailed
+        ),]
+    );
+    assert!(plan.retry_eligibility(&record).is_err());
     assert!(remote.removals.borrow().is_empty());
 }
 
 #[tokio::test]
 async fn chmod_recovery_distinguishes_a_lost_reply_from_failed_readback() {
     for (operation, acknowledged) in [
-        ("SFTP FSETSTAT", None),
+        (SftpRequest::Fsetstat, None),
         (
-            "SFTP chmod verification",
+            SftpRequest::InspectPermissions,
             Some(SftpRecoveryPhase::PermissionChange),
         ),
     ] {

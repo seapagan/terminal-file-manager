@@ -15,6 +15,17 @@ impl<T: TransferTransport> Worker<'_, T> {
             SftpMutation::Failed(error) => self.remote_error(error),
             SftpMutation::OutcomeUnknown { operation, error } => {
                 result.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+                    receipt: SftpReceipt {
+                        last_acknowledged: None,
+                        issues: vec![(
+                            operation,
+                            if operation.observes() {
+                                crate::ssh::SftpRequestIssue::ObservationFailed
+                            } else {
+                                crate::ssh::SftpRequestIssue::Unresolved
+                            },
+                        )],
+                    },
                     stage: None,
                     phase,
                     last_acknowledged: last,

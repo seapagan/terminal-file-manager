@@ -374,6 +374,7 @@ fn unavailable_sftp_fixture() -> (tempfile::TempDir, Plan, Record) {
     );
     record.entries[0].destination = Some(OperationPath::Sftp(remote_path(b"/destination/source")));
     record.entries[0].recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+        receipt: Default::default(),
         stage: Some(OperationPath::Sftp(remote_path(
             b"/destination/.tfm-stage-test",
         ))),

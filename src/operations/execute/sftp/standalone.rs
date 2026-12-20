@@ -35,38 +35,21 @@ impl<T: TransferTransport> Worker<'_, T> {
         if self.plan.operation == Operation::CreateFile {
             return T::create_empty(self, &target, result).await;
         }
-        self.create_standalone_directory(&target, &path, result)
+        self.create_remote_directory(&path, None, result)
             .await
+            .map(|_| ())
     }
 
-    async fn create_standalone_directory(
+    pub(super) async fn validate_destructive_preview(
         &mut self,
-        target: &SftpPath,
-        path: &OperationPath,
-        result: &mut EntryResult,
+        preview: &crate::operations::Preview,
+        root: &SftpPath,
     ) -> Result<()> {
-        cancellable(self.cancel, |cancelled| {
-            self.session.mkdir(target.as_bytes(), None, cancelled)
-        })
-        .await
-        .map_err(|error| {
-            self.mutation_failure(error, SftpRecoveryPhase::DirectoryCreation, None, result)
-        })?;
-        if !matches!(self.inspect(path).await, Ok(Some(item)) if item.entry.may_recurse()) {
-            return Err(self.mutation_failure(
-                SftpMutation::OutcomeUnknown {
-                    operation: "SFTP MKDIR verification",
-                    error: io::Error::other(
-                        "Creation acknowledged but the directory could not be verified",
-                    ),
-                },
-                SftpRecoveryPhase::DirectoryCreation,
-                Some(SftpRecoveryPhase::DirectoryCreation),
-                result,
-            ));
-        }
-        result.created_directory = true;
-        Ok(())
+        preview
+            .validate_sftp_root(root, self.session, self.cancel, |error| {
+                self.remote_error(error)
+            })
+            .await
     }
 
     pub(super) async fn mutate_operand(
@@ -135,9 +118,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         let entries = preview
             .sftp_entries(root)
             .ok_or_else(|| safety::changed("SFTP deletion root is absent from the preview"))?;
-        preview
-            .validate_sftp_root(root, self.session, self.cancel)
-            .await?;
+        self.validate_destructive_preview(preview, root).await?;
         let (root_entry, children) = entries.split_last().expect("approved preview root");
         for entry in children {
             self.delete_child(entry).await?;
@@ -219,7 +200,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             let acknowledged = matches!(
                 &error,
                 SftpMutation::OutcomeUnknown {
-                    operation: "SFTP chmod verification",
+                    operation: SftpRequest::InspectPermissions,
                     ..
                 }
             );

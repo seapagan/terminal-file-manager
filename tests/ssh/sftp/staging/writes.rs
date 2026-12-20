@@ -116,7 +116,7 @@ async fn unacknowledged_write_closes_the_handle_and_keeps_the_outcome_unknown() 
     assert!(matches!(
         result,
         Err(SftpMutation::OutcomeUnknown {
-            operation: "SFTP write",
+            operation: SftpRequest::Write,
             error,
         }) if error.kind() == ErrorKind::TimedOut
     ));
@@ -141,14 +141,31 @@ async fn cancellation_during_handle_cleanup_preserves_the_write_error() {
     let (peer, state, _events) = start([Some(Failure::WriteAndHoldClose(started, held))]).await;
     let ssh = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
     let (result, ()) = timeout(LIMIT, async {
-        tokio::join!(ssh.stage_sftp(STAGE, b"rejected", Some(cancelled)), async {
-            entered.await.expect("rejected write must send CLOSE");
-            cancel.send(()).unwrap();
-        })
+        tokio::join!(
+            ssh.stage_sftp_reader(STAGE, &b"rejected"[..], 8, Some(cancelled)),
+            async {
+                entered.await.expect("rejected write must send CLOSE");
+                cancel.send(()).unwrap();
+            }
+        )
     })
     .await
     .unwrap();
-    assert_write_rejected(result);
+    let failure = result.err().expect("write rejection");
+    assert!(matches!(failure.error, SftpMutation::Failed(error)
+        if error.kind() == ErrorKind::PermissionDenied));
+    assert_eq!(
+        failure.writer,
+        terminal_file_manager::ssh::SftpWriterState::CloseUnconfirmed
+    );
+    assert_eq!(failure.receipt.last_acknowledged, Some(SftpRequest::Open));
+    assert_eq!(
+        failure.receipt.issues,
+        [
+            (SftpRequest::Write, SftpRequestIssue::Rejected),
+            (SftpRequest::Close, SftpRequestIssue::Unresolved),
+        ]
+    );
     {
         let state = state.lock().unwrap();
         assert_eq!(state.write_requests, 1);

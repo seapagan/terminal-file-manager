@@ -271,6 +271,7 @@ fn unknown_sftp_exit_guidance_preserves_native_exit_block() {
         });
     record.entries[0].outcome = Outcome::OutcomeUnknown;
     record.entries[0].recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+        receipt: Default::default(),
         stage: None,
         phase: SftpRecoveryPhase::SourceRemoval,
         last_acknowledged: Some(SftpRecoveryPhase::Publication),

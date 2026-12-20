@@ -130,7 +130,7 @@ async fn creation_receipt_distinguishes_rejection_uncertainty_and_failed_verific
             Some(StatusCode::ConnectionLost),
             false,
             SftpWriterState::CreateUnconfirmed,
-            Some("SFTP SYMLINK"),
+            Some(SftpRequest::Symlink),
         ),
         (None, true, SftpWriterState::LinkCreated, None),
     ] {
@@ -257,7 +257,7 @@ async fn acknowledged_and_uncertain_discard_only_touch_the_stage() {
             assert!(matches!(
                 result,
                 Err(SftpMutation::OutcomeUnknown {
-                    operation: "SFTP remove owned stage",
+                    operation: SftpRequest::StageRemove,
                     ..
                 })
             ));
@@ -306,7 +306,7 @@ async fn uncertain_link_rename_keeps_exact_operands_without_cleanup_authority() 
     assert!(matches!(
         failure.error,
         SftpMutation::OutcomeUnknown {
-            operation: "SFTP standard rename",
+            operation: SftpRequest::Rename,
             ..
         }
     ));

@@ -4,7 +4,7 @@ use russh_sftp::{protocol::Packet, ser};
 use serde::Serialize;
 
 const LSETSTAT: &str = "lsetstat@openssh.com";
-const VERIFY: &str = "SFTP chmod verification";
+const VERIFY: SftpRequest = SftpRequest::InspectPermissions;
 
 impl Session {
     /// Change the mode of an approved entry and confirm it with fresh no-follow evidence.
@@ -19,13 +19,27 @@ impl Session {
         self.validate_mutation_path(path)?;
         let mut change = PermissionChange::new(path, expected, link_target, mode)?;
         change.win32 = self.is_win32_openssh();
-        self.sftp_mutation(cancelled, async |sftp, version, _, pending| {
-            change
-                .apply(sftp, advertised(version, LSETSTAT), pending)
-                .await
-        })
-        .await
-        .0
+        let (result, progress) = self
+            .sftp_mutation(cancelled, async |sftp, version, _, pending| {
+                change
+                    .apply(sftp, advertised(version, LSETSTAT), pending)
+                    .await
+            })
+            .await;
+        match result {
+            Err(SftpMutation::Failed(error))
+                if matches!(
+                    progress.receipt.last_acknowledged,
+                    Some(SftpRequest::Fsetstat | SftpRequest::Setstat | SftpRequest::Lsetstat)
+                ) =>
+            {
+                Err(SftpMutation::OutcomeUnknown {
+                    operation: VERIFY,
+                    error,
+                })
+            }
+            result => result,
+        }
     }
 }
 
@@ -108,10 +122,7 @@ impl<'a> PermissionChange<'a> {
         }
         let parents = guards::Parents::capture(sftp, self.path.as_bytes()).await?;
         self.update(sftp, &parents, no_follow, pending).await?;
-        pending.operation = Some(VERIFY);
-        self.verify_applied(sftp, &parents).await?;
-        pending.operation = None;
-        Ok(())
+        self.verify_applied(sftp, &parents).await
     }
 
     async fn update(
@@ -152,7 +163,7 @@ impl<'a> PermissionChange<'a> {
         self.validate(sftp, parents).await?;
         pending
             .request(
-                "SFTP SETSTAT",
+                SftpRequest::Setstat,
                 sftp.setstat(self.path.clone(), self.attributes()),
             )
             .await
@@ -171,7 +182,7 @@ impl<'a> PermissionChange<'a> {
         })
         .map_err(|error| SftpMutation::Failed(io::Error::other(error)))?;
         pending
-            .request("SFTP LSETSTAT", async {
+            .request(SftpRequest::Lsetstat, async {
                 match sftp.extended(LSETSTAT, payload.to_vec()).await? {
                     Packet::Status(status) if status.status_code == StatusCode::Ok => Ok(()),
                     Packet::Status(status) => Err(status.into()),
@@ -203,17 +214,13 @@ impl<'a> PermissionChange<'a> {
             self.validate(sftp, parents).await?;
             pending
                 .request(
-                    "SFTP FSETSTAT",
+                    SftpRequest::Fsetstat,
                     sftp.fsetstat(handle.clone(), self.attributes()),
                 )
                 .await
                 .map(|_| ())
         }
         .await;
-        if outcome.is_ok() {
-            // A transport interruption during CLOSE still leaves an applied but unverified chmod.
-            pending.operation = Some(VERIFY);
-        }
         // Closing a read-only handle cannot undo a permission acknowledgement.
         let _ = timeout(DISCONNECT_TIMEOUT, sftp.close(handle)).await;
         outcome
@@ -247,28 +254,19 @@ impl<'a> PermissionChange<'a> {
         sftp: &RawSftpSession,
         parents: &guards::Parents,
     ) -> Result<(), SftpMutation> {
-        let verification = async {
-            parents.validate(sftp).await?;
-            let actual = stage_attributes(sftp, &self.path).await?;
-            let mut updated = self.expected.clone();
-            updated.permissions = updated.permissions.map(|mode| mode & !0o7777 | self.mode);
-            if !same_stage(&updated, &actual) {
-                return Err(invalid(
-                    "Updated mode or target evidence differs from approval",
-                ));
-            }
-            if let Some(target) = self.link_target {
-                link::verify_target(sftp, &self.path, &actual, target).await?;
-            }
-            Ok(())
+        parents.validate(sftp).await?;
+        let actual = stage_attributes(sftp, &self.path).await?;
+        let mut updated = self.expected.clone();
+        updated.permissions = updated.permissions.map(|mode| mode & !0o7777 | self.mode);
+        if !same_stage(&updated, &actual) {
+            return Err(invalid(
+                "Updated mode or target evidence differs from approval",
+            ));
         }
-        .await;
-        verification.map_err(|error: SftpMutation| SftpMutation::OutcomeUnknown {
-            operation: VERIFY,
-            error: io::Error::other(format!(
-                "Permission update acknowledged, but verification failed: {error:?}"
-            )),
-        })
+        if let Some(target) = self.link_target {
+            link::verify_target(sftp, &self.path, &actual, target).await?;
+        }
+        Ok(())
     }
 }
 

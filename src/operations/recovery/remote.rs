@@ -1,6 +1,6 @@
 //! Secret-free SFTP exit reports and read-only reconciliation evidence.
 use crate::operations::{EntryResult, Job, OperationPath, Outcome, Recovery, SftpPath};
-use crate::ssh::SftpWriterState;
+use crate::ssh::{SftpReceipt, SftpRequest, SftpWriterState};
 use std::{
     fmt::Write as _,
     fs, io,
@@ -14,6 +14,9 @@ pub enum SftpRecoveryPhase {
     StageCreation,
     StageWrite,
     StageClose,
+    StageMetadata,
+    StageSync,
+    StageInspection,
     StageVerified,
     StageCleanup,
     Publication,
@@ -31,6 +34,7 @@ pub enum SftpRecoveryPhase {
 /// Exact stage evidence for an unresolved operation. It confers no permission to delete.
 #[derive(Clone, Debug)]
 pub struct SftpRecovery {
+    pub receipt: SftpReceipt,
     pub stage: Option<OperationPath>,
     pub phase: SftpRecoveryPhase,
     pub last_acknowledged: Option<SftpRecoveryPhase>,
@@ -57,60 +61,55 @@ impl SftpRecovery {
         destination: &SftpPath,
         failure: &crate::ssh::SftpStageFailure,
     ) -> io::Result<Option<Self>> {
-        use SftpRecoveryPhase::{StageClose, StageCreation, StageWrite};
-        let last_write_or_create = if failure.acknowledged_bytes == 0 {
-            StageCreation
-        } else {
-            StageWrite
-        };
-        let (phase, last_acknowledged) = match failure.writer {
-            SftpWriterState::Absent => return Ok(None),
-            SftpWriterState::CreateUnconfirmed => (StageCreation, None),
-            SftpWriterState::Open => (StageWrite, Some(last_write_or_create)),
-            SftpWriterState::CloseUnconfirmed => (StageClose, Some(last_write_or_create)),
-            SftpWriterState::Closed => (StageClose, Some(StageClose)),
-            SftpWriterState::LinkCreated => (StageCreation, Some(StageCreation)),
-        };
-        Ok(Some(Self {
-            stage: Some(OperationPath::Sftp(
-                destination.raw_sibling(failure.path.as_bytes())?,
-            )),
-            phase,
-            last_acknowledged,
-            writer: failure.writer,
-            acknowledged_bytes: failure.acknowledged_bytes,
-        }))
-    }
-
-    /// Retain a lost publication acknowledgement under the original destination claim.
-    ///
-    /// # Errors
-    /// Rejects a mismatched destination or stage path.
-    pub fn from_publication_failure(
-        destination: &SftpPath,
-        failure: &crate::ssh::SftpPublicationFailure,
-    ) -> io::Result<Option<Self>> {
-        if failure.destination.as_bytes() != destination.as_bytes() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "SFTP publication evidence belongs to a different destination",
-            ));
-        }
-        if !matches!(
-            failure.error,
-            crate::ssh::SftpMutation::OutcomeUnknown { .. }
-        ) {
+        if failure.writer == SftpWriterState::Absent {
             return Ok(None);
         }
-        Ok(Some(Self {
-            stage: Some(OperationPath::Sftp(
-                destination.raw_sibling(failure.stage.as_bytes())?,
-            )),
-            phase: SftpRecoveryPhase::Publication,
-            last_acknowledged: Some(SftpRecoveryPhase::StageVerified),
-            writer: SftpWriterState::Closed,
-            acknowledged_bytes: failure.verified_bytes,
-        }))
+        let path = destination.raw_sibling(failure.path.as_bytes())?;
+        let phase = failure
+            .receipt
+            .unresolved()
+            .or_else(|| failure.receipt.issues.first().map(|&(purpose, _)| purpose))
+            .or(failure.receipt.last_acknowledged)
+            .map_or(SftpRecoveryPhase::StageCreation, stage_phase);
+        Ok(Some(Self::writer_failure(
+            path,
+            phase,
+            failure.writer,
+            failure.acknowledged_bytes,
+            failure.receipt.clone(),
+        )))
+    }
+
+    pub(in crate::operations) fn writer_failure(
+        path: SftpPath,
+        phase: SftpRecoveryPhase,
+        writer: SftpWriterState,
+        acknowledged_bytes: u64,
+        receipt: SftpReceipt,
+    ) -> Self {
+        Self {
+            stage: Some(OperationPath::Sftp(path)),
+            phase,
+            last_acknowledged: receipt.last_acknowledged.map(stage_phase),
+            writer,
+            acknowledged_bytes,
+            receipt,
+        }
+    }
+}
+
+fn stage_phase(request: SftpRequest) -> SftpRecoveryPhase {
+    use SftpRecoveryPhase as P;
+    match request {
+        SftpRequest::Open | SftpRequest::Symlink => P::StageCreation,
+        SftpRequest::Write | SftpRequest::CopyData => P::StageWrite,
+        SftpRequest::StageMetadata => P::StageMetadata,
+        SftpRequest::Fsync => P::StageSync,
+        SftpRequest::StageFstat => P::StageInspection,
+        SftpRequest::Close => P::StageClose,
+        SftpRequest::TrashMetadataRemove => P::TrashCleanup,
+        SftpRequest::Rename | SftpRequest::InspectTrash => P::TrashRename,
+        _ => P::StageInspection,
     }
 }
 
@@ -193,6 +192,10 @@ fn render_entry(text: &mut String, entry: &EntryResult) {
             evidence.acknowledged_bytes
         )
         .expect("format evidence");
+        if !evidence.receipt.issues.is_empty() {
+            writeln!(text, "  Requests: {:?}", evidence.receipt.issues)
+                .expect("format request receipts");
+        }
     }
 }
 

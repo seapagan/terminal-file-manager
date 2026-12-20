@@ -6,8 +6,9 @@ pub use primitives::SftpMetadata;
 #[cfg(test)]
 pub(crate) use staging::copy_peer;
 pub use staging::{
-    SftpCommit, SftpMutation, SftpPublication, SftpPublicationFailure, SftpStage, SftpStageFailure,
-    SftpStageOptions, SftpVerification, SftpWriterState,
+    SftpCommit, SftpMutation, SftpPublication, SftpPublicationFailure, SftpReceipt, SftpRequest,
+    SftpRequestIssue, SftpStage, SftpStageFailure, SftpStageOptions, SftpVerification,
+    SftpWriterState,
 };
 pub(crate) use staging::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
 pub(crate) use staging::{private_sibling, private_sibling_name};
@@ -35,7 +36,7 @@ use self::handoff::Subsystem;
 use super::{
     CONNECT_TIMEOUT, DISCONNECT_TIMEOUT, Session,
     capabilities::Work,
-    channels::{OpenedSession, Priority, SessionChannel, UNCONFIRMED_RELEASE},
+    channels::{OpenedSession, Priority, SessionChannel, UNCONFIRMED_RELEASE, channel_open_error},
     timed_out, timeout,
 };
 
@@ -173,13 +174,14 @@ impl Session {
             biased;
             () = cancellation(cancelled) => Err(interrupted()),
             () = self.capacity.wait_for_unconfirmed_release(kind) => {
-                Err(timed_out(UNCONFIRMED_RELEASE))
+                Err(io::Error::new(io::ErrorKind::ResourceBusy, UNCONFIRMED_RELEASE))
             }
             () = self.capacity.wait_for_overdue_measurement() => {
-                Err(timed_out(MEASUREMENT_PENDING))
+                Err(io::Error::new(io::ErrorKind::ResourceBusy, MEASUREMENT_PENDING))
             }
             opened = timeout(CONNECT_TIMEOUT, self.open_sftp(kind)) => {
-                opened.map_err(|_| timed_out("Opening the SSH channel for SFTP timed out"))?
+                let error = || timed_out("Opening the SSH channel for SFTP timed out");
+                opened.map_err(|_| error())?
             }
         }
     }
@@ -392,7 +394,8 @@ impl Session {
             biased;
             () = self.capacity.yield_to_browsing(kind) => Err(yielded()),
             result = opening => result.map_err(|error| {
-                io::Error::other(format!("Could not open SSH channel for SFTP: {error}"))
+                let error = channel_open_error(error);
+                io::Error::new(error.kind(), format!("Could not open SSH channel for SFTP: {error}"))
             }),
         }
     }
@@ -436,7 +439,7 @@ async fn request_sftp(
     channel
         .request_subsystem(true, "sftp")
         .await
-        .map_err(|error| io::Error::other(format!("Could not request SFTP: {error}")))?;
+        .map_err(|error| io::Error::new(io::ErrorKind::BrokenPipe, error))?;
     Subsystem::set_needs_close(&mut subsystem, true);
     loop {
         match channel.wait().await {
@@ -502,6 +505,8 @@ async fn directory_target(sftp: &SftpSession, path: &SftpString) -> io::Result<b
 pub(super) fn sftp_error(operation: &str, error: Error) -> io::Error {
     let kind = match &error {
         Error::Timeout => io::ErrorKind::TimedOut,
+        Error::IO(_) | Error::UnexpectedBehavior(_) => io::ErrorKind::BrokenPipe,
+        Error::UnexpectedPacket => io::ErrorKind::InvalidData,
         Error::Status(status) => match status.status_code {
             StatusCode::PermissionDenied => io::ErrorKind::PermissionDenied,
             StatusCode::NoSuchFile => io::ErrorKind::NotFound,

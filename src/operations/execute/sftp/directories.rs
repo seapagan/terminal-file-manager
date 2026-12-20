@@ -162,34 +162,18 @@ impl<T: TransferTransport> Worker<'_, T> {
         result: &mut EntryResult,
     ) -> Result<Item> {
         self.check_cancel()?;
-        match path {
-            OperationPath::Local(path) => fs::create_dir(path)?,
-            OperationPath::Sftp(path) => {
-                cancellable(self.cancel, |cancelled| {
-                    self.session_for(path)
-                        .mkdir(path.as_bytes(), Some(PRIVATE_MODE), cancelled)
-                })
-                .await
-                .map_err(|error| {
-                    self.mutation_failure(error, SftpRecoveryPhase::DirectoryCreation, None, result)
-                })?;
+        let mut target = match path {
+            OperationPath::Local(local) => {
+                fs::create_dir(local)?;
+                result.destination_committed = true;
+                result.created_directory = true;
+                self.inspect_directory(path).await?
             }
-        }
-        result.destination_committed = true;
-        result.created_directory = true;
-        self.inspect_created_directory(path, result).await
-    }
-
-    async fn inspect_created_directory(
-        &mut self,
-        path: &OperationPath,
-        result: &mut EntryResult,
-    ) -> Result<Item> {
-        let mut target = self
-            .inspect(path)
-            .await?
-            .filter(|entry| entry.entry.may_recurse())
-            .ok_or_else(|| safety::changed("Created directory changed before traversal"))?;
+            OperationPath::Sftp(_) => {
+                self.create_remote_directory(path, Some(PRIVATE_MODE), result)
+                    .await?
+            }
+        };
         if matches!(path, OperationPath::Sftp(_))
             && target.entry.mode.is_some_and(|mode| mode & 0o077 != 0)
         {
@@ -199,6 +183,49 @@ impl<T: TransferTransport> Worker<'_, T> {
                 .await?;
         }
         Ok(target)
+    }
+
+    pub(super) async fn create_remote_directory(
+        &mut self,
+        path: &OperationPath,
+        mode: Option<u32>,
+        result: &mut EntryResult,
+    ) -> Result<Item> {
+        let OperationPath::Sftp(remote) = path else {
+            return Err(invalid("Remote directory creation needs an SFTP path").into());
+        };
+        let phase = SftpRecoveryPhase::DirectoryCreation;
+        cancellable(self.cancel, |cancelled| {
+            self.session_for(remote)
+                .mkdir(remote.as_bytes(), mode, cancelled)
+        })
+        .await
+        .map_err(|error| self.mutation_failure(error, phase, None, result))?;
+        result.destination_committed = true;
+        result.created_directory = true;
+        self.inspect_directory(path).await.inspect_err(|_| {
+            result.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+                stage: None,
+                phase,
+                last_acknowledged: Some(phase),
+                writer: SftpWriterState::Absent,
+                acknowledged_bytes: 0,
+                receipt: SftpReceipt {
+                    last_acknowledged: Some(SftpRequest::Mkdir),
+                    issues: vec![(
+                        SftpRequest::InspectDirectory,
+                        crate::ssh::SftpRequestIssue::ObservationFailed,
+                    )],
+                },
+            })));
+        })
+    }
+
+    async fn inspect_directory(&mut self, path: &OperationPath) -> Result<Item> {
+        self.inspect(path)
+            .await?
+            .filter(|item| item.entry.may_recurse())
+            .ok_or_else(|| safety::changed("Created directory could not be verified"))
     }
 
     async fn finish_directory(
@@ -345,6 +372,7 @@ fn remove_native(source: &Item, directory: bool, result: &mut EntryResult) -> Re
         .is_err_and(|error| error.outcome == Outcome::OutcomeUnknown)
     {
         result.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+            receipt: Default::default(),
             stage: None,
             phase: SftpRecoveryPhase::SourceRemoval,
             last_acknowledged: Some(SftpRecoveryPhase::Publication),

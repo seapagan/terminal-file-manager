@@ -244,6 +244,7 @@ impl Transport for Wire {
             if cancel.load(Ordering::Relaxed) {
                 let error = reader.read(&mut buffer).await.unwrap_err();
                 return Err(SftpStageFailure {
+                    receipt: Default::default(),
                     path: STAGE.into(),
                     writer: SftpWriterState::Closed,
                     acknowledged_bytes: self.uploaded.len() as u64,
@@ -315,7 +316,11 @@ impl UploadStage for StageHandle {
         });
         match std::mem::replace(&mut self.publication, Ok(false)) {
             Ok(remaining) => Ok(remaining.then_some(self)),
-            Err((error, remaining)) => Err(Box::new((error, remaining.then_some(self)))),
+            Err((error, remaining)) => Err(Box::new((
+                error,
+                SftpReceipt::default(),
+                remaining.then_some(self),
+            ))),
         }
     }
 

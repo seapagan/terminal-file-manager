@@ -213,7 +213,7 @@ async fn upload_lost_publication_retains_stage_and_unverified_cleanup_retains_ac
         } else {
             stage.publication = Err((
                 SftpMutation::OutcomeUnknown {
-                    operation: "SFTP rename",
+                    operation: SftpRequest::Rename,
                     error: io::ErrorKind::TimedOut.into(),
                 },
                 false,
@@ -285,50 +285,76 @@ async fn upload_observation_failure_distinguishes_changed_from_unknown_publicati
 
 #[tokio::test]
 async fn upload_close_and_write_failures_record_exact_acknowledged_state() {
-    for (error, phase) in [
+    use crate::ssh::SftpRequestIssue::{Rejected, Unresolved};
+    for (error, issue, outcome) in [
         (
             SftpMutation::Failed(io::ErrorKind::PermissionDenied.into()),
-            SftpRecoveryPhase::StageClose,
+            Rejected,
+            Outcome::Failed,
         ),
         (
             SftpMutation::OutcomeUnknown {
-                operation: "SFTP write",
+                operation: SftpRequest::Write,
                 error: io::ErrorKind::TimedOut.into(),
             },
-            SftpRecoveryPhase::StageWrite,
+            Unresolved,
+            Outcome::OutcomeUnknown,
         ),
     ] {
-        let mut fixture = Fixture::new();
-        fixture.wire.upload = Some(Err(SftpStageFailure {
-            path: STAGE.into(),
-            writer: SftpWriterState::CloseUnconfirmed,
-            acknowledged_bytes: 14,
-            error,
-        }));
-        let reserved = RefCell::new(Vec::new());
-        let error = fixture
-            .run(
-                &mut Job::new(false, |event| {
-                    if let Event::ReserveDestination(path) = event {
-                        reserved.borrow_mut().push(path);
-                    }
-                    Decision::Replace
-                }),
-                None,
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.outcome, Outcome::OutcomeUnknown);
-        assert_eq!(fixture.result.bytes, 14);
-        let evidence = evidence(&fixture.result);
-        assert_eq!(evidence.phase, phase);
-        assert_eq!(evidence.writer, SftpWriterState::CloseUnconfirmed);
-        assert_eq!(
-            evidence.last_acknowledged,
-            Some(SftpRecoveryPhase::StageWrite)
-        );
-        assert_eq!(*reserved.borrow(), [OperationPath::Sftp(remote(STAGE))]);
+        assert_close_failure_receipt(error, issue, outcome).await;
     }
+}
+
+async fn assert_close_failure_receipt(
+    error: SftpMutation,
+    issue: crate::ssh::SftpRequestIssue,
+    outcome: Outcome,
+) {
+    use crate::ssh::SftpRequestIssue::Unresolved;
+    let mut fixture = Fixture::new();
+    fixture.wire.upload = Some(Err(SftpStageFailure {
+        receipt: SftpReceipt {
+            last_acknowledged: Some(SftpRequest::Write),
+            issues: vec![
+                (SftpRequest::Write, issue),
+                (SftpRequest::Close, Unresolved),
+            ],
+        },
+        path: STAGE.into(),
+        writer: SftpWriterState::CloseUnconfirmed,
+        acknowledged_bytes: 14,
+        error,
+    }));
+    let reserved = RefCell::new(Vec::new());
+    let error = fixture
+        .run(
+            &mut Job::new(false, |event| {
+                if let Event::ReserveDestination(path) = event {
+                    reserved.borrow_mut().push(path);
+                }
+                Decision::Replace
+            }),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.outcome, outcome);
+    assert_eq!(fixture.result.bytes, 14);
+    let evidence = evidence(&fixture.result);
+    assert_eq!(evidence.phase, SftpRecoveryPhase::StageClose);
+    assert_eq!(
+        evidence.receipt.issues,
+        [
+            (SftpRequest::Write, issue),
+            (SftpRequest::Close, Unresolved)
+        ]
+    );
+    assert_eq!(evidence.writer, SftpWriterState::CloseUnconfirmed);
+    assert_eq!(
+        evidence.last_acknowledged,
+        Some(SftpRecoveryPhase::StageWrite)
+    );
+    assert_eq!(*reserved.borrow(), [OperationPath::Sftp(remote(STAGE))]);
 }
 
 #[tokio::test]

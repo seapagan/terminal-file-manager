@@ -1,9 +1,36 @@
 use super::*;
 
 #[tokio::test]
+async fn publication_admission_refusal_keeps_a_verified_stage_without_cleanup_or_retry() {
+    let (source, mut result, mut stage, mut wire) = regular_copy();
+    stage.publication = Err((
+        SftpMutation::Failed(io::ErrorKind::ResourceBusy.into()),
+        true,
+    ));
+    let operations = stage.operations.clone();
+    wire.stats.push_back(Ok(source.attributes.clone().unwrap()));
+    wire.upload = Some(Ok(stage));
+    let mut job = Job::new(false, |_| Decision::Replace);
+    let error = run_copy(&mut job, &mut wire, &source, &mut result)
+        .await
+        .unwrap_err();
+    assert_eq!(error.outcome, Outcome::Failed);
+    assert_eq!(job.errors, [io::ErrorKind::ResourceBusy]);
+    assert_eq!(*operations.borrow(), ["publish"]);
+    let evidence = evidence(&result);
+    assert_eq!(evidence.stage, Some(OperationPath::Sftp(remote(STAGE))));
+    assert_eq!(
+        evidence.last_acknowledged,
+        Some(SftpRecoveryPhase::StageVerified)
+    );
+    assert!(!result.destination_committed);
+}
+
+#[tokio::test]
 async fn rejected_copy_data_without_a_stage_keeps_the_approved_route() {
     let (source, mut result, _, mut wire) = regular_copy();
     wire.upload = Some(Err(SftpStageFailure {
+        receipt: Default::default(),
         path: REMOTE.into(),
         writer: SftpWriterState::Absent,
         acknowledged_bytes: 0,
@@ -30,6 +57,13 @@ async fn rejected_copy_data_without_a_stage_keeps_the_approved_route() {
 async fn failed_copy_retains_the_exact_reserved_stage() {
     let (source, mut result, _, mut wire) = regular_copy();
     wire.upload = Some(Err(SftpStageFailure {
+        receipt: SftpReceipt {
+            last_acknowledged: Some(SftpRequest::Close),
+            issues: vec![(
+                SftpRequest::CopyData,
+                crate::ssh::SftpRequestIssue::Rejected,
+            )],
+        },
         path: STAGE.into(),
         writer: SftpWriterState::Closed,
         acknowledged_bytes: 13,
@@ -115,7 +149,7 @@ async fn rejected_publication_keeps_both_causes_if_stage_cleanup_loses_its_reply
         true,
     ));
     stage.cleanup = Err(SftpMutation::OutcomeUnknown {
-        operation: "SFTP remove owned stage",
+        operation: SftpRequest::StageRemove,
         error: io::ErrorKind::ConnectionReset.into(),
     });
     let operations = stage.operations.clone();

@@ -73,13 +73,14 @@ async fn trash_worker_keeps_metadata_evidence_without_reporting_an_unverified_re
         let (remote, source, payload, metadata) = worker_fixture(&plan);
         let error = if uncertain {
             SftpMutation::OutcomeUnknown {
-                operation: "SFTP rename",
+                operation: SftpRequest::Rename,
                 error: io::ErrorKind::ConnectionReset.into(),
             }
         } else {
             SftpMutation::Failed(io::ErrorKind::PermissionDenied.into())
         };
         remote.trash_failure.replace(Some(SftpTrashFailure {
+            receipt: Default::default(),
             error,
             phase: SftpTrashPhase::Rename,
             writer: SftpWriterState::Closed,

@@ -16,7 +16,12 @@ fn rejected(failure: &SftpStageFailure, kind: io::ErrorKind, writer: SftpWriterS
     assert_eq!(failure.acknowledged_bytes, bytes);
 }
 
-fn uncertain(failure: &SftpStageFailure, expected: &str, writer: SftpWriterState, bytes: u64) {
+fn uncertain(
+    failure: &SftpStageFailure,
+    expected: SftpRequest,
+    writer: SftpWriterState,
+    bytes: u64,
+) {
     assert!(
         matches!(&failure.error, SftpMutation::OutcomeUnknown { operation, .. }
         if *operation == expected),
@@ -170,13 +175,8 @@ async fn empty_overlong_or_rejected_read_never_reaches_the_writer() {
 async fn resolved_and_uncertain_payload_failures_keep_exact_writer_evidence() {
     for (fault, operation, retained, sent) in [
         (Fault::WriteDenied, None, false, true),
-        (Fault::WriteLost, Some("SFTP write"), true, true),
-        (
-            Fault::StageOpenLost,
-            Some("SFTP exclusive open"),
-            false,
-            false,
-        ),
+        (Fault::WriteLost, Some(SftpRequest::Write), true, true),
+        (Fault::StageOpenLost, Some(SftpRequest::Open), false, false),
     ] {
         let (session, state, peer) = start(State {
             fault,
@@ -216,14 +216,14 @@ async fn close_fstat_and_metadata_errors_keep_acknowledged_payload_counts() {
         ),
         (
             Fault::StageCloseLost,
-            Some("SFTP file close"),
+            Some(SftpRequest::Close),
             SftpWriterState::CloseUnconfirmed,
         ),
         (Fault::StageFstatDenied, None, SftpWriterState::Closed),
         (Fault::MetadataDenied, None, SftpWriterState::Closed),
         (
             Fault::MetadataLost,
-            Some("SFTP stage metadata"),
+            Some(SftpRequest::StageMetadata),
             SftpWriterState::Closed,
         ),
     ] {
@@ -251,11 +251,7 @@ async fn close_fstat_and_metadata_errors_keep_acknowledged_payload_counts() {
 
 #[tokio::test]
 async fn fsync_is_verified_only_after_acknowledgement() {
-    for (fault, operation) in [
-        (Fault::None, None),
-        (Fault::SyncDenied, Some("denied")),
-        (Fault::SyncLost, Some("SFTP fsync")),
-    ] {
+    for fault in [Fault::None, Fault::SyncDenied, Fault::SyncLost] {
         let (session, state, peer) = start(State {
             fault,
             advertise_sync: true,
@@ -264,16 +260,16 @@ async fn fsync_is_verified_only_after_acknowledgement() {
         .await;
         let result = stage(&session, false, false).await;
         let bytes = CONTENT.len() as u64;
-        match (operation, result) {
-            (None, Ok(staged)) => assert!(staged.verification().file_synced),
-            (Some("denied"), Err(failure)) => rejected(
+        match (fault, result) {
+            (Fault::None, Ok(staged)) => assert!(staged.verification().file_synced),
+            (Fault::SyncDenied, Err(failure)) => rejected(
                 &failure,
                 io::ErrorKind::PermissionDenied,
                 SftpWriterState::Closed,
                 bytes,
             ),
-            (Some(operation), Err(failure)) => {
-                uncertain(&failure, operation, SftpWriterState::Closed, bytes)
+            (Fault::SyncLost, Err(failure)) => {
+                uncertain(&failure, SftpRequest::Fsync, SftpWriterState::Closed, bytes)
             }
             _ => panic!("unexpected fsync outcome"),
         }

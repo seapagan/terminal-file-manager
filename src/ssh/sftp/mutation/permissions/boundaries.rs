@@ -66,7 +66,7 @@ async fn regular_handle_falls_back_only_after_definite_unsupported_response() {
         match status {
             StatusCode::OpUnsupported => result.unwrap(),
             StatusCode::PermissionDenied => assert_failed(result, ErrorKind::PermissionDenied),
-            StatusCode::ConnectionLost => assert_unknown(result, "SFTP FSETSTAT"),
+            StatusCode::ConnectionLost => assert_unknown(result, SftpRequest::Fsetstat),
             _ => unreachable!(),
         }
         assert_requests(&fixture, requests);
@@ -116,7 +116,7 @@ async fn unexpected_nofollow_reply_is_unknown_even_when_the_mode_changed() {
     let mut fixture = Peer::new(0o040700);
     fixture.extension = Some("1");
     fixture.observation = Observation::UnexpectedReply;
-    assert_unknown(run(&fixture, None).await, "SFTP LSETSTAT");
+    assert_unknown(run(&fixture, None).await, SftpRequest::Lsetstat);
     assert_requests(&fixture, &["nofollow"]);
     assert_eq!(fixture.actual.lock().unwrap().permissions, Some(0o040750));
 }
@@ -168,7 +168,7 @@ async fn path_fallback_requires_definite_nofollow_unsupported_and_fresh_ancestry
         match status {
             StatusCode::OpUnsupported => assert_failed(result, ErrorKind::InvalidInput),
             StatusCode::PermissionDenied => assert_failed(result, ErrorKind::PermissionDenied),
-            StatusCode::ConnectionLost => assert_unknown(result, "SFTP LSETSTAT"),
+            StatusCode::ConnectionLost => assert_unknown(result, SftpRequest::Lsetstat),
             _ => unreachable!(),
         }
         assert_requests(&fixture, &["nofollow"]);
@@ -285,7 +285,7 @@ async fn lost_nofollow_reply_reports_unknown_and_never_retries() {
     })
     .await
     .unwrap();
-    assert_unknown(result, "SFTP LSETSTAT");
+    assert_unknown(result, SftpRequest::Lsetstat);
     assert_requests(&fixture, &["readlink", "nofollow"]);
     assert_eq!(fixture.actual.lock().unwrap().permissions, Some(0o120750));
     test_sftp::finish(session, server).await;
@@ -313,7 +313,7 @@ fn assert_failed(result: Result<(), SftpMutation>, expected: ErrorKind) {
     );
 }
 
-fn assert_unknown(result: Result<(), SftpMutation>, phase: &str) {
+fn assert_unknown(result: Result<(), SftpMutation>, phase: SftpRequest) {
     assert!(
         matches!(&result, Err(SftpMutation::OutcomeUnknown { operation, .. }) if *operation == phase),
         "{result:?}"

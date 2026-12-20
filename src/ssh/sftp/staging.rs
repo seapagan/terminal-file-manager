@@ -22,6 +22,7 @@ use super::{
 };
 use crate::fs::remote::same_named_entry as same_stage;
 use receipt::{Pending, WriterProgress};
+pub use receipt::{SftpReceipt, SftpRequest, SftpRequestIssue};
 use russh_sftp::{
     client::{Config, RawSftpSession, error::Error, rawsession::Limits},
     extensions,
@@ -86,7 +87,7 @@ pub enum SftpMutation {
     /// A request could have executed without an acknowledgement. Reconcile
     /// the named paths before attempting another operation.
     OutcomeUnknown {
-        operation: &'static str,
+        operation: SftpRequest,
         error: io::Error,
     },
 }
@@ -107,6 +108,7 @@ pub enum SftpWriterState {
 /// Failure information retained even when an exclusive upload did not finish.
 #[derive(Debug)]
 pub struct SftpStageFailure {
+    pub receipt: SftpReceipt,
     pub path: SftpString,
     pub writer: SftpWriterState,
     pub acknowledged_bytes: u64,
@@ -232,12 +234,8 @@ impl Session {
             })
             .await
         };
-        let (attributes, verification, guards) = result.map_err(|error| SftpStageFailure {
-            path: path.clone(),
-            writer: progress.state,
-            acknowledged_bytes: progress.bytes,
-            error,
-        })?;
+        let (attributes, verification, guards) =
+            result.map_err(|error| copy::stage_failure(path.clone(), progress, error))?;
         Ok(SftpStage {
             session: self,
             path,
@@ -279,7 +277,6 @@ impl Session {
         let stopping = AtomicBool::new(false);
         let mut pending = Pending {
             stopping: &stopping,
-            operation: None,
             stage_to_close: None,
             progress: WriterProgress::default(),
         };
@@ -391,7 +388,10 @@ async fn write_stage(
         let chunk = &mut buffer[..count];
         source_request(source.read_exact(chunk)).await?;
         pending
-            .request("SFTP write", sftp.write(handle, offset, chunk.to_vec()))
+            .request(
+                SftpRequest::Write,
+                sftp.write(handle, offset, chunk.to_vec()),
+            )
             .await?;
         pending.progress.bytes += count as u64;
         if let Some(digest) = &mut digest {

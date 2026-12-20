@@ -44,7 +44,11 @@ impl Preview {
         let roots = destructive_roots(plan)?;
         let mut inventory = Inventory::new();
         let mut counts = Counts::default();
-        let scan = Scan { session, cancel };
+        let mut scan = Scan {
+            session,
+            cancel,
+            classify: safety::Failure::from,
+        };
         for (root, approved) in roots {
             let entries = scan.root(&root, Some((approved, plan.retrying))).await?;
             reject_reused_retry_paths(plan, &entries)?;
@@ -80,13 +84,20 @@ impl Preview {
         root: &SftpPath,
         session: &impl SftpPreviewSource,
         cancel: &AtomicBool,
+        classify: impl FnMut(io::Error) -> safety::Failure,
     ) -> Result<()> {
         let approved = self.sftp_entries(root).ok_or_else(|| {
             safety::changed(
                 "SFTP root is missing from the approved preview; review a fresh preview",
             )
         })?;
-        let fresh = Scan { session, cancel }.root(root, None).await?;
+        let fresh = Scan {
+            session,
+            cancel,
+            classify,
+        }
+        .root(root, None)
+        .await?;
         if approved.len() != fresh.len()
             || !approved.iter().zip(&fresh).all(|(a, b)| {
                 a.path == b.path
@@ -159,14 +170,15 @@ fn verify_approved(
     Ok(())
 }
 
-struct Scan<'a, T> {
+struct Scan<'a, T, F> {
     session: &'a T,
     cancel: &'a AtomicBool,
+    classify: F,
 }
 
-impl<T: SftpPreviewSource> Scan<'_, T> {
+impl<T: SftpPreviewSource, F: FnMut(io::Error) -> safety::Failure> Scan<'_, T, F> {
     async fn root(
-        &self,
+        &mut self,
         root: &SftpPath,
         approved: Option<(&Entry, bool)>,
     ) -> Result<Vec<SftpPreviewEntry>> {
@@ -181,7 +193,7 @@ impl<T: SftpPreviewSource> Scan<'_, T> {
         Ok(entries)
     }
 
-    async fn check_ancestors(&self, root: &SftpPath) -> Result<()> {
+    async fn check_ancestors(&mut self, root: &SftpPath) -> Result<()> {
         let mut ancestors = Vec::new();
         let mut parent = root.parent();
         while let Some(path) = parent {
@@ -198,13 +210,13 @@ impl<T: SftpPreviewSource> Scan<'_, T> {
         Ok(())
     }
 
-    async fn stat(&self, path: &SftpPath) -> Result<FileAttributes> {
+    async fn stat(&mut self, path: &SftpPath) -> Result<FileAttributes> {
         crate::fs::check_cancelled(self.cancel)?;
         let attrs = self.session.lstat(path.as_bytes()).await.map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 safety::changed("SFTP preview entry disappeared")
             } else {
-                error.into()
+                (self.classify)(error)
             }
         })?;
         crate::fs::check_cancelled(self.cancel)?;
@@ -212,7 +224,7 @@ impl<T: SftpPreviewSource> Scan<'_, T> {
     }
 
     async fn walk(
-        &self,
+        &mut self,
         path: &SftpPath,
         attributes: FileAttributes,
         depth: usize,
@@ -223,7 +235,12 @@ impl<T: SftpPreviewSource> Scan<'_, T> {
                 self.walk_children(path, depth, entries).await?;
                 None
             }
-            FileType::Symlink => Some(self.session.readlink(path.as_bytes()).await?),
+            FileType::Symlink => Some(
+                self.session
+                    .readlink(path.as_bytes())
+                    .await
+                    .map_err(&mut self.classify)?,
+            ),
             FileType::File => None,
             FileType::Other => {
                 return Err(invalid("Unsupported or unclassified SFTP preview entry").into());
@@ -243,7 +260,7 @@ impl<T: SftpPreviewSource> Scan<'_, T> {
     }
 
     async fn walk_children(
-        &self,
+        &mut self,
         path: &SftpPath,
         depth: usize,
         entries: &mut Vec<SftpPreviewEntry>,
@@ -257,7 +274,8 @@ impl<T: SftpPreviewSource> Scan<'_, T> {
                 let _ = send.send(());
                 listing.await
             }
-        }?;
+        }
+        .map_err(&mut self.classify)?;
         crate::fs::check_cancelled(self.cancel)?;
         let children = child_paths(path, children)?;
         if !children.is_empty() && depth >= MAX_DEPTH {

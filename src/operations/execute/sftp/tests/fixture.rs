@@ -18,7 +18,7 @@ pub(super) struct Remote {
     pub(super) lose_remove_reply: Cell<bool>,
     pub(super) lose_mkdir_reply: Cell<bool>,
     pub(super) replace_created_dir: Cell<bool>,
-    pub(super) lose_chmod_evidence: Cell<Option<&'static str>>,
+    pub(super) lose_chmod_evidence: Cell<Option<SftpRequest>>,
     pub(super) cancel_at_remove: Option<Arc<AtomicBool>>,
     pub(super) renames: RefCell<Vec<(Vec<u8>, Vec<u8>)>>,
     pub(super) rename_fault: Cell<Option<RenameFault>>,
@@ -133,7 +133,7 @@ impl TransferTransport for Remote {
         }
         if self.lose_mkdir_reply.replace(false) {
             return Err(SftpMutation::OutcomeUnknown {
-                operation: "SFTP MKDIR",
+                operation: SftpRequest::Mkdir,
                 error: io::ErrorKind::ConnectionReset.into(),
             });
         }
@@ -169,7 +169,7 @@ impl TransferTransport for Remote {
         }
         if self.lose_remove_reply.replace(false) {
             return Err(SftpMutation::OutcomeUnknown {
-                operation: "SFTP REMOVE",
+                operation: SftpRequest::Remove,
                 error: io::Error::from(io::ErrorKind::ConnectionReset),
             });
         }
@@ -278,7 +278,7 @@ impl TransferTransport for Remote {
         rename_tree(&mut self.links.borrow_mut(), source, destination);
         if matches!(fault, Some(RenameFault::LostReply)) {
             return Err(SftpMutation::OutcomeUnknown {
-                operation: "SFTP rename",
+                operation: SftpRequest::Rename,
                 error: io::ErrorKind::ConnectionReset.into(),
             });
         }

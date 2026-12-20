@@ -26,7 +26,7 @@ async fn cancelled_rename_is_unknown_even_if_the_server_already_published() {
     assert!(matches!(
         result,
         Err(SftpMutation::OutcomeUnknown {
-            operation: "SFTP replace",
+            operation: SftpRequest::Replace,
             ..
         })
     ));

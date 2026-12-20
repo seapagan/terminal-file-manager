@@ -1,6 +1,39 @@
 use super::*;
 
 #[tokio::test]
+async fn single_session_publication_refusal_preserves_the_verified_stage() {
+    let (session, state, peer) = start(State::default()).await;
+    let stage = session
+        .stage_sftp_destination(FINAL, CONTENT, CONTENT.len() as u64, options(true), None)
+        .await
+        .unwrap();
+    assert!(stage.verification().checksum_verified);
+    let path = stage.path().to_vec();
+    let Err(rejection) = stage
+        .publish_with_stage(FINAL, SftpCommit::Publish, None)
+        .await
+    else {
+        panic!("fixture only admits the staging channel");
+    };
+    let (failure, stage) = *rejection;
+    assert!(matches!(failure.error, SftpMutation::Failed(error)
+        if error.kind() == io::ErrorKind::ResourceBusy));
+    assert_eq!(
+        failure.receipt.issues,
+        [(SftpRequest::Publish, SftpRequestIssue::NotSubmitted)]
+    );
+    assert_eq!(stage.unwrap().path(), path);
+    {
+        let state = state.lock().unwrap();
+        assert_eq!(state.subsystems, 1);
+        assert_eq!(state.stage.as_ref().unwrap().as_bytes(), path);
+        assert_eq!(state.bytes, CONTENT);
+        assert!(!state.published);
+    }
+    finish(session, peer).await;
+}
+
+#[tokio::test]
 async fn copy_request_exceeding_packet_limit_is_unsent() {
     let (session, state, peer) = start(State {
         packet_limit: Some(128),

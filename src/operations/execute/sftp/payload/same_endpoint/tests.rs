@@ -67,11 +67,18 @@ async fn source_changed_after_staging_discards_the_stage_before_publication() {
 async fn lost_copy_data_reply_is_recorded_as_an_unresolved_stage_write() {
     let (source, mut result, _, mut wire) = regular_copy();
     wire.upload = Some(Err(SftpStageFailure {
+        receipt: SftpReceipt {
+            last_acknowledged: Some(SftpRequest::Close),
+            issues: vec![(
+                SftpRequest::CopyData,
+                crate::ssh::SftpRequestIssue::Unresolved,
+            )],
+        },
         path: STAGE.into(),
         writer: SftpWriterState::Closed,
         acknowledged_bytes: 13,
         error: SftpMutation::OutcomeUnknown {
-            operation: "SFTP copy-data",
+            operation: SftpRequest::CopyData,
             error: io::ErrorKind::ConnectionReset.into(),
         },
     }));
@@ -285,7 +292,7 @@ async fn cancellation_after_stage_verification_cleans_the_owned_stage() {
 async fn changed_source_parent_blocks_publication_and_cleanup_loses_acknowledgement() {
     let (source, mut result, mut stage, mut wire) = regular_copy();
     stage.cleanup = Err(SftpMutation::OutcomeUnknown {
-        operation: "SFTP remove owned stage",
+        operation: SftpRequest::StageRemove,
         error: io::ErrorKind::ConnectionReset.into(),
     });
     let operations = stage.operations.clone();

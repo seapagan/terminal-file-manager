@@ -22,6 +22,7 @@ impl Session {
             .and_then(|()| self.validate_mutation_path(stage))
             .and_then(|()| validate_operands(destination, stage, target.as_bytes()))
             .map_err(|error| SftpStageFailure {
+                receipt: Default::default(),
                 path: path.clone(),
                 writer: SftpWriterState::Absent,
                 acknowledged_bytes: 0,
@@ -37,6 +38,7 @@ impl Session {
             })
             .await;
         let (attributes, guards) = result.map_err(|error| SftpStageFailure {
+            receipt: progress.receipt,
             path: path.clone(),
             writer: progress.state,
             acknowledged_bytes: 0,
@@ -97,7 +99,10 @@ async fn create_link(
     };
     pending.progress.state = SftpWriterState::CreateUnconfirmed;
     let result = pending
-        .request("SFTP SYMLINK", sftp.symlink(first.clone(), second.clone()))
+        .request(
+            SftpRequest::Symlink,
+            sftp.symlink(first.clone(), second.clone()),
+        )
         .await;
     match &result {
         Ok(_) => pending.progress.state = SftpWriterState::LinkCreated,

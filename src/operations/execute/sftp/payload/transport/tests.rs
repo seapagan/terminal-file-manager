@@ -23,7 +23,7 @@ async fn session_payload_adapter_retains_then_discards_a_rejected_link_stage() {
     else {
         panic!("link stage was published to an unapproved destination");
     };
-    let (error, owned) = *rejection;
+    let (error, _, owned) = *rejection;
     assert!(
         matches!(error, SftpMutation::Failed(error) if error.kind() == io::ErrorKind::InvalidInput)
     );

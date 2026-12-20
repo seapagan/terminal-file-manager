@@ -26,8 +26,9 @@ pub(crate) use sftp::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
 pub(crate) use sftp::{private_sibling, private_sibling_name};
 mod symlink;
 pub use sftp::{
-    SftpCommit, SftpMetadata, SftpMutation, SftpPublication, SftpPublicationFailure, SftpStage,
-    SftpStageFailure, SftpStageOptions, SftpVerification, SftpWriterState,
+    SftpCommit, SftpMetadata, SftpMutation, SftpPublication, SftpPublicationFailure, SftpReceipt,
+    SftpRequest, SftpRequestIssue, SftpStage, SftpStageFailure, SftpStageOptions, SftpVerification,
+    SftpWriterState,
 };
 pub(in crate::ssh) use symlink::SymlinkOrder;
 pub(crate) mod trust;

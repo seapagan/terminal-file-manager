@@ -163,7 +163,7 @@ async fn unanswered_listing(
     let error = listing
         .err()
         .expect("foreground reservation remains uncertain");
-    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(error.kind(), std::io::ErrorKind::ResourceBusy);
     assert!(error.to_string().contains("disconnect and reconnect"));
     assert!(
         opens.try_recv().is_err(),

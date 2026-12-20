@@ -26,6 +26,7 @@ pub(crate) enum SftpTrashPhase {
 
 #[derive(Debug)]
 pub(crate) struct SftpTrashFailure {
+    pub(crate) receipt: SftpReceipt,
     pub(crate) error: SftpMutation,
     pub(crate) phase: SftpTrashPhase,
     pub(crate) writer: SftpWriterState,
@@ -40,15 +41,22 @@ struct TransactionProgress {
 }
 
 impl TransactionProgress {
-    fn failure(self, error: SftpMutation, writer: WriterProgress) -> SftpTrashFailure {
+    fn failure(self, error: SftpMutation, mut writer: WriterProgress) -> SftpTrashFailure {
         let error = match (self.phase, error) {
-            (SftpTrashPhase::Verify, SftpMutation::Failed(error)) => SftpMutation::OutcomeUnknown {
-                operation: "SFTP Trash pair verification after rename",
-                error,
-            },
+            (SftpTrashPhase::Verify, SftpMutation::Failed(error)) => {
+                writer.receipt.issues.push((
+                    SftpRequest::InspectTrash,
+                    SftpRequestIssue::ObservationFailed,
+                ));
+                SftpMutation::OutcomeUnknown {
+                    operation: SftpRequest::InspectTrash,
+                    error,
+                }
+            }
             (_, error) => error,
         };
         SftpTrashFailure {
+            receipt: writer.receipt,
             phase: self.phase,
             writer: writer.state,
             acknowledged_bytes: writer.bytes,
@@ -245,7 +253,7 @@ impl<'a> Trash<'a> {
         self.require_owned(sftp, owned).await?;
         pending
             .request(
-                "SFTP Trash metadata remove",
+                SftpRequest::TrashMetadataRemove,
                 sftp.remove(self.metadata.clone()),
             )
             .await?;

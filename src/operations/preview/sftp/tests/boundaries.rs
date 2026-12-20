@@ -14,7 +14,7 @@ async fn preview_rejects_unapproved_and_differently_authenticated_roots() {
     assert!(preview.sftp_entries(&other_host).is_none());
     for root in [parent.child(b"sibling").unwrap(), other_host] {
         let error = preview
-            .validate_sftp_root(&root, &session, &cancel)
+            .validate_sftp_root(&root, &session, &cancel, Into::into)
             .await
             .unwrap_err();
         assert_eq!(error.outcome, Outcome::Changed);
@@ -96,7 +96,8 @@ async fn preview_rejects_an_overflowing_server_size_total() {
 async fn stat_failure_preserves_the_server_error_instead_of_marking_an_entry_missing() {
     let cancel = AtomicBool::new(false);
     let session = Probe::new(&cancel, Scenario::Denied);
-    let scan = Scan {
+    let mut scan = Scan {
+        classify: safety::Failure::from,
         session: &session,
         cancel: &cancel,
     };
@@ -109,7 +110,8 @@ async fn stat_failure_preserves_the_server_error_instead_of_marking_an_entry_mis
 async fn preview_rejects_a_link_whose_metadata_changes_during_readlink() {
     let cancel = AtomicBool::new(false);
     let session = Probe::new(&cancel, Scenario::ChangedLink);
-    let scan = Scan {
+    let mut scan = Scan {
+        classify: safety::Failure::from,
         session: &session,
         cancel: &cancel,
     };
@@ -122,7 +124,8 @@ async fn preview_rejects_a_link_whose_metadata_changes_during_readlink() {
 async fn preview_forwards_cancellation_to_an_inflight_directory_listing() {
     let cancel = AtomicBool::new(false);
     let session = Probe::new(&cancel, Scenario::CancelListing);
-    let scan = Scan {
+    let mut scan = Scan {
+        classify: safety::Failure::from,
         session: &session,
         cancel: &cancel,
     };
@@ -138,7 +141,8 @@ async fn preview_forwards_cancellation_to_an_inflight_directory_listing() {
 async fn listing_denial_fails_the_subtree_instead_of_approving_an_empty_directory() {
     let cancel = AtomicBool::new(false);
     let session = Probe::new(&cancel, Scenario::ListDenied);
-    let scan = Scan {
+    let mut scan = Scan {
+        classify: safety::Failure::from,
         session: &session,
         cancel: &cancel,
     };

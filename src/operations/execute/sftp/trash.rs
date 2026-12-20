@@ -22,9 +22,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         let entries = preview
             .sftp_entries(root)
             .ok_or_else(|| safety::changed("SFTP Trash root is absent from the preview"))?;
-        preview
-            .validate_sftp_root(root, self.session, self.cancel)
-            .await?;
+        self.validate_destructive_preview(preview, root).await?;
         result.destination = Some(OperationPath::Sftp(approved.payload.clone()));
         let source = entries.last().expect("approved preview root");
         T::trash(self, source, approved, result).await?;
@@ -52,49 +50,32 @@ impl<T: TransferTransport> Worker<'_, T> {
         info: &SftpPath,
         result: &mut EntryResult,
     ) -> Failure {
-        let (phase, last_acknowledged) = trash_progress(&failure);
-        let mut error = self.mutation_failure(failure.error, phase, last_acknowledged, result);
-        if failure.metadata_may_remain {
-            use std::fmt::Write as _;
-            write!(error.detail, " Inspect Trash recovery metadata at {info}.")
-                .expect("writing to a String");
-            result.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
-                stage: Some(OperationPath::Sftp(info.clone())),
-                phase,
-                last_acknowledged,
-                writer: failure.writer,
-                acknowledged_bytes: failure.acknowledged_bytes,
-            })));
+        use crate::ssh::SftpTrashPhase;
+        let phase = match failure.phase {
+            SftpTrashPhase::Metadata => SftpRecoveryPhase::TrashMetadata,
+            SftpTrashPhase::Rename | SftpTrashPhase::Verify => SftpRecoveryPhase::TrashRename,
+            SftpTrashPhase::Cleanup => SftpRecoveryPhase::TrashCleanup,
+        };
+        if !failure.metadata_may_remain {
+            return self.mutation_failure(failure.error, phase, None, result);
         }
-        error
-    }
-}
 
-fn trash_progress(
-    failure: &crate::ssh::SftpTrashFailure,
-) -> (SftpRecoveryPhase, Option<SftpRecoveryPhase>) {
-    use crate::ssh::SftpTrashPhase;
-    use SftpRecoveryPhase::{
-        StageClose, StageCreation, StageWrite, TrashCleanup, TrashMetadata, TrashRename,
-    };
-    match failure.phase {
-        SftpTrashPhase::Metadata => (
-            TrashMetadata,
-            match failure.writer {
-                SftpWriterState::Closed => Some(StageClose),
-                SftpWriterState::Open | SftpWriterState::CloseUnconfirmed => {
-                    Some(if failure.acknowledged_bytes == 0 {
-                        StageCreation
-                    } else {
-                        StageWrite
-                    })
-                }
-                _ => None,
-            },
-        ),
-        SftpTrashPhase::Rename => (TrashRename, Some(TrashMetadata)),
-        SftpTrashPhase::Verify => (TrashRename, Some(TrashRename)),
-        SftpTrashPhase::Cleanup => (TrashCleanup, Some(TrashMetadata)),
+        let mut error = payload::classify_remote_mutation(self, failure.error);
+        use std::fmt::Write as _;
+        write!(error.detail, " Inspect Trash recovery metadata at {info}.")
+            .expect("writing to a String");
+        let mut evidence = SftpRecovery::writer_failure(
+            info.clone(),
+            phase,
+            failure.writer,
+            failure.acknowledged_bytes,
+            failure.receipt,
+        );
+        if failure.phase == SftpTrashPhase::Rename && evidence.last_acknowledged != Some(phase) {
+            evidence.last_acknowledged = Some(SftpRecoveryPhase::TrashMetadata);
+        }
+        result.recovery = Some(Recovery::Sftp(Box::new(evidence)));
+        error
     }
 }
 
@@ -141,7 +122,8 @@ impl Worker<'_> {
         let store = approved
             .store
             .revalidate(self.session, &approved.source, self.cancel)
-            .await?;
+            .await
+            .map_err(|error| self.remote_error(error))?;
         let mut acknowledged = None;
         for directory in store.missing {
             self.check_cancel()?;
@@ -165,54 +147,5 @@ impl Worker<'_> {
             acknowledged = Some(SftpRecoveryPhase::TrashStore);
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ssh::{SftpTrashFailure, SftpTrashPhase};
-
-    #[test]
-    fn trash_metadata_records_only_acknowledged_writer_progress() {
-        use SftpRecoveryPhase::{StageClose, StageCreation, StageWrite, TrashMetadata};
-        use SftpWriterState::{Absent, CloseUnconfirmed, Closed, CreateUnconfirmed, Open};
-        for (writer, bytes, acknowledged) in [
-            (Absent, 0, None),
-            (CreateUnconfirmed, 0, None),
-            (Open, 0, Some(StageCreation)),
-            (CloseUnconfirmed, 7, Some(StageWrite)),
-            (Closed, 7, Some(StageClose)),
-        ] {
-            let failure = failure(SftpTrashPhase::Metadata, writer, bytes);
-            assert_eq!(trash_progress(&failure), (TrashMetadata, acknowledged));
-        }
-    }
-
-    #[test]
-    fn trash_recovery_distinguishes_rename_verification_and_cleanup() {
-        use SftpRecoveryPhase::{TrashCleanup, TrashMetadata, TrashRename};
-        use SftpTrashPhase::{Cleanup, Rename, Verify};
-        for (phase, attempted, acknowledged) in [
-            (Rename, TrashRename, TrashMetadata),
-            (Verify, TrashRename, TrashRename),
-            (Cleanup, TrashCleanup, TrashMetadata),
-        ] {
-            let failure = failure(phase, SftpWriterState::Closed, 7);
-            assert_eq!(trash_progress(&failure), (attempted, Some(acknowledged)));
-        }
-    }
-
-    fn failure(phase: SftpTrashPhase, writer: SftpWriterState, bytes: u64) -> SftpTrashFailure {
-        SftpTrashFailure {
-            error: SftpMutation::OutcomeUnknown {
-                operation: "SFTP Trash",
-                error: io::ErrorKind::ConnectionReset.into(),
-            },
-            phase,
-            writer,
-            acknowledged_bytes: bytes,
-            metadata_may_remain: writer != SftpWriterState::Absent,
-        }
     }
 }

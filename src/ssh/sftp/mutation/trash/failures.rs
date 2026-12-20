@@ -1,20 +1,46 @@
 use super::*;
 
 #[tokio::test]
+async fn rejected_trash_write_and_lost_close_are_independent() {
+    let (result, state) = run(Fault::DeniedWriteLostClose).await;
+    let failure = result.unwrap_err();
+    assert!(matches!(failure.error, SftpMutation::Failed(error)
+        if error.kind() == io::ErrorKind::PermissionDenied));
+    assert!(failure.metadata_may_remain);
+    assert_eq!(failure.writer, SftpWriterState::CloseUnconfirmed);
+    assert_eq!(failure.receipt.last_acknowledged, Some(SftpRequest::Open));
+    assert_eq!(
+        failure.receipt.issues,
+        [
+            (SftpRequest::Write, SftpRequestIssue::Rejected),
+            (SftpRequest::Close, SftpRequestIssue::Unresolved),
+        ]
+    );
+    assert!(state.metadata.is_some());
+    assert!(!state.commands.contains(&"rename"));
+    assert!(!state.commands.contains(&"remove"));
+}
+
+#[tokio::test]
 async fn trash_holds_metadata_evidence_for_unacknowledged_writer_requests() {
     for (fault, writer, bytes, operation) in [
         (
             Fault::LostOpen,
             SftpWriterState::CreateUnconfirmed,
             0,
-            "SFTP exclusive open",
+            SftpRequest::Open,
         ),
-        (Fault::LostWrite, SftpWriterState::Closed, 0, "SFTP write"),
+        (
+            Fault::LostWrite,
+            SftpWriterState::Closed,
+            0,
+            SftpRequest::Write,
+        ),
         (
             Fault::LostClose,
             SftpWriterState::CloseUnconfirmed,
             CONTENT.len() as u64,
-            "SFTP file close",
+            SftpRequest::Close,
         ),
     ] {
         let (result, state) = run(fault).await;

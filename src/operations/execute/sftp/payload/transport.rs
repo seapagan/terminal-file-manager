@@ -47,7 +47,7 @@ pub(in crate::operations::execute::sftp) trait Transport {
 }
 
 pub(in crate::operations::execute::sftp) type Publication<T> =
-    Result<Option<T>, Box<(SftpMutation, Option<T>)>>;
+    Result<Option<T>, Box<(SftpMutation, SftpReceipt, Option<T>)>>;
 
 pub(in crate::operations::execute::sftp) trait UploadStage:
     Sized
@@ -249,7 +249,7 @@ impl UploadStage for SftpStage<'_> {
         .map(|publication| publication.remaining_stage)
         .map_err(|rejection| {
             let (failure, stage) = *rejection;
-            Box::new((failure.error, stage))
+            Box::new((failure.error, failure.receipt, stage))
         })
     }
 
