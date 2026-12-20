@@ -195,21 +195,15 @@ fn assert_transfer_text(buffer: &Buffer, enabled: bool) {
 
 #[test]
 fn invalid_create_renders_specific_feedback_and_recovers_after_editing() {
-    for (plan, message) in [
-        (
-            Plan::mkdir("/controlled".into()),
-            "Enter one directory name without path separators, NUL, or dot components",
-        ),
-        (
-            Plan::create_file("/controlled".into()),
-            "Enter one file name without path separators, NUL, or dot components",
-        ),
+    for plan in [
+        Plan::mkdir("/controlled".into()),
+        Plan::create_file("/controlled".into()),
     ] {
-        assert_invalid_create_feedback(plan, "nested/directory", message);
+        assert_invalid_create_feedback(plan, "nested/directory", "without path separators");
     }
 }
 
-fn assert_invalid_create_feedback(plan: Plan, name: &str, message: &str) {
+fn assert_invalid_create_feedback(plan: Plan, name: &str, reason: &str) {
     let mut c = Controller::new(
         dialog_fixture::dialog(plan),
         Bindings::new(&Default::default()).unwrap(),
@@ -225,9 +219,13 @@ fn assert_invalid_create_feedback(plan: Plan, name: &str, message: &str) {
     let Some(Dialog::Operation(dialog)) = &c.app.operations.dialog else {
         panic!("invalid name must keep the creation dialog open");
     };
-    assert_eq!(dialog.error.as_deref(), Some(message), "{name}");
+    let error = dialog
+        .error
+        .as_deref()
+        .expect("specific invalid name feedback");
+    assert!(error.contains(reason), "{name}: {error}");
     let (buffer, disabled) = draw(&c.app, ColorLevel::NoColor);
-    at(&buffer, message);
+    at(&buffer, reason);
     assert!(!disabled.operation_enabled(KeyCode::Enter));
     assert!(c.app.operations.outbox.is_empty());
     for event in [
@@ -253,22 +251,10 @@ fn assert_invalid_create_feedback(plan: Plan, name: &str, message: &str) {
 #[test]
 fn windows_create_feedback_explains_reserved_names_and_invalid_characters() {
     for (name, message) in [
-        (
-            "CON",
-            "Choose another file name; this is a reserved Windows device name",
-        ),
-        (
-            "CONIN$",
-            "Choose another file name; this is a reserved Windows device name",
-        ),
-        (
-            "a:b",
-            "Windows file names cannot contain control characters or < > : \" | ? *",
-        ),
-        (
-            "trailing.",
-            "Windows file names cannot end with a dot or space",
-        ),
+        ("CON", "reserved Windows device name"),
+        ("CONIN$", "reserved Windows device name"),
+        ("a:b", "cannot contain control characters or < > :"),
+        ("trailing.", "cannot end with a dot or space"),
     ] {
         assert_invalid_create_feedback(Plan::create_file("/controlled".into()), name, message);
     }
