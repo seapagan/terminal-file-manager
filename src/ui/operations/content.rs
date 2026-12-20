@@ -2,7 +2,7 @@ use crate::{
     app::App,
     color::Role,
     fs::{Entry, EntryKind},
-    operations::{Dialog, Operation, OperationDialog},
+    operations::{Dialog, Operation, OperationDialog, Recovery},
 };
 
 pub(super) type Row = crate::ui::modal::Row<usize>;
@@ -84,11 +84,7 @@ fn sftp_exit(app: &App) -> Vec<Row> {
         if let Some(destination) = &entry.destination {
             rows.push(Row::plain(format!("Destination: {destination}")));
         }
-        for evidence in entry
-            .recovery
-            .iter()
-            .flat_map(crate::operations::Recovery::sftp_evidence)
-        {
+        for evidence in entry.recovery.iter().flat_map(Recovery::sftp_evidence) {
             rows.push(Row::styled(
                 format!("{:?} at {:?}", entry.outcome, evidence.phase),
                 Role::Warning,

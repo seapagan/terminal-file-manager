@@ -1,6 +1,6 @@
 use super::*;
 use crate::operations::execute::sftp::payload::tests::*;
-use std::{cell::RefCell, rc::Rc, sync::atomic::Ordering};
+use std::{rc::Rc, sync::atomic::Ordering};
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -323,27 +323,28 @@ async fn assert_close_failure_receipt(
     outcome: Outcome,
 ) {
     use crate::ssh::SftpRequestIssue::Unresolved;
+    let expected_issues = [
+        (SftpRequest::Write, issue),
+        (SftpRequest::Close, Unresolved),
+    ];
     let mut fixture = Fixture::new();
     fixture.wire.upload = Some(Err(SftpStageFailure {
         stage_removed: false,
         receipt: SftpReceipt {
             last_acknowledged: Some(SftpRequest::Write),
-            issues: vec![
-                (SftpRequest::Write, issue),
-                (SftpRequest::Close, Unresolved),
-            ],
+            issues: expected_issues.to_vec(),
         },
         path: STAGE.into(),
         writer: SftpWriterState::CloseUnconfirmed,
         acknowledged_bytes: 14,
         error,
     }));
-    let reserved = RefCell::new(Vec::new());
+    let mut reserved = Vec::new();
     let error = fixture
         .run(
             &mut Job::new(false, |event| {
                 if let Event::ReserveDestination(path) = event {
-                    reserved.borrow_mut().push(path);
+                    reserved.push(path);
                 }
                 Decision::Replace
             }),
@@ -355,19 +356,13 @@ async fn assert_close_failure_receipt(
     assert_eq!(fixture.result.bytes, 14);
     let evidence = evidence(&fixture.result);
     assert_eq!(evidence.phase, SftpRecoveryPhase::StageClose);
-    assert_eq!(
-        evidence.receipt.issues,
-        [
-            (SftpRequest::Write, issue),
-            (SftpRequest::Close, Unresolved)
-        ]
-    );
+    assert_eq!(evidence.receipt.issues, expected_issues);
     assert_eq!(evidence.writer, SftpWriterState::CloseUnconfirmed);
     assert_eq!(
         evidence.last_acknowledged,
         Some(SftpRecoveryPhase::StageWrite)
     );
-    assert_eq!(*reserved.borrow(), [OperationPath::Sftp(remote(STAGE))]);
+    assert_eq!(reserved, [OperationPath::Sftp(remote(STAGE))]);
 }
 
 #[tokio::test]

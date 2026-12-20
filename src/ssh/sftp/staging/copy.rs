@@ -123,16 +123,31 @@ impl CopySource<'_> {
         let seal = self
             .copy_payload(sftp, path, &guards, &parents, write, pending)
             .await?;
-        pending.check_stopping()?;
-        self.validate_source_path(sftp, &parents).await?;
-        let verified = verify_stage(sftp, path, write, seal).await;
-        let (attrs, verification) = pending.observed(SftpRequest::StageInspection, verified)?;
-        if write.options.checksum {
-            self.validate_source_path(sftp, &parents).await?;
-        }
+        let (attrs, verification) = self
+            .verify_copy(sftp, path, &parents, write, seal, pending)
+            .await?;
         guards.validate_parent(sftp).await?;
         pending.check_stopping()?;
         Ok((attrs, verification, guards))
+    }
+
+    async fn verify_copy(
+        &self,
+        sftp: &RawSftpSession,
+        path: &SftpString,
+        parents: &guards::Parents,
+        write: StageWrite,
+        seal: Seal,
+        pending: &mut Pending<'_>,
+    ) -> Result<(FileAttributes, SftpVerification), SftpMutation> {
+        pending.check_stopping()?;
+        self.validate_source_path(sftp, parents).await?;
+        let verified = verify_stage(sftp, path, write, seal).await;
+        let evidence = pending.observed(SftpRequest::StageInspection, verified)?;
+        if write.options.checksum {
+            self.validate_source_path(sftp, parents).await?;
+        }
+        Ok(evidence)
     }
 
     async fn copy_payload(

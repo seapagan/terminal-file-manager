@@ -155,19 +155,22 @@ impl NativeRecovery {
     }
 
     fn inspect(&self, operation: Operation) -> Result<(Outcome, &'static str)> {
-        for guard in &self.guards {
-            guard.validate()?;
+        match (&self.destination, &self.staging) {
+            (None, _) => {
+                self.validate_parents()?;
+                Ok((
+                    self.committed_outcome(operation)?,
+                    "Inspected the native source after acknowledged remote publication",
+                ))
+            }
+            (Some(_), None) => self.directory_outcome(),
+            (Some(_), Some(_)) => self.inspect_staged(operation),
         }
-        if self.destination.is_none() {
-            return Ok((
-                self.committed_outcome(operation)?,
-                "Inspected the native source after acknowledged remote publication",
-            ));
-        }
+    }
+
+    fn inspect_staged(&self, operation: Operation) -> Result<(Outcome, &'static str)> {
+        self.validate_parents()?;
         let destination = self.destination_evidence()?;
-        if self.staging.is_none() {
-            return self.directory_outcome();
-        }
         if safety::revalidate(&destination, true).is_ok() {
             let outcome = self.committed_outcome(operation)?;
             self.cleanup()?;
@@ -188,10 +191,12 @@ impl NativeRecovery {
         ))
     }
 
+    fn validate_parents(&self) -> Result<()> {
+        self.guards.iter().try_for_each(Parents::validate)
+    }
+
     pub(super) fn validate_directory(&self) -> Result<()> {
-        for guard in &self.guards {
-            guard.validate()?;
-        }
+        self.validate_parents()?;
         safety::revalidate(
             self.source.as_ref().expect("native directory source"),
             false,
