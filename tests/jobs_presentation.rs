@@ -27,26 +27,7 @@ fn fixture() -> (tempfile::TempDir, App) {
             .operands
             .iter()
             .enumerate()
-            .map(|(i, e)| EntryResult {
-                source: e.local_path().clone().into(),
-                destination: Some(root.path().join(format!("unique-trash-{i}")).into()),
-                kind: e.kind,
-                outcome: Outcome::Completed,
-                bytes: e.size.unwrap(),
-                checksum_verified: false,
-                destination_committed: false,
-                created_directory: false,
-                recovery: None,
-                detail: format!("native validation record {i}"),
-                trash: Some(TrashResult {
-                    receipt: Receipt::Linux(LinuxReceipt {
-                        path: root.path().join(format!("unique-trash-{i}")),
-                        info: root.path().join(format!("unique-info-{i}.trashinfo")),
-                    }),
-                    validated_files: 1,
-                    validated_directories: 0,
-                }),
-            })
+            .map(|(i, entry)| trash_entry(root.path(), i, entry))
             .collect(),
     };
     let mut app = App::new(root.path().into());
@@ -65,6 +46,33 @@ fn fixture() -> (tempfile::TempDir, App) {
     });
     app.operations.show_history = true;
     (root, app)
+}
+
+fn trash_entry(
+    root: &std::path::Path,
+    i: usize,
+    e: &terminal_file_manager::fs::Entry,
+) -> EntryResult {
+    EntryResult {
+        source: e.local_path().clone().into(),
+        destination: Some(root.join(format!("unique-trash-{i}")).into()),
+        kind: e.kind,
+        outcome: Outcome::Completed,
+        bytes: e.size.unwrap(),
+        checksum_verified: false,
+        destination_committed: false,
+        created_directory: false,
+        recovery: None,
+        detail: format!("native validation record {i}"),
+        trash: Some(TrashResult {
+            receipt: Receipt::Linux(LinuxReceipt {
+                path: root.join(format!("unique-trash-{i}")),
+                info: root.join(format!("unique-info-{i}.trashinfo")),
+            }),
+            validated_files: 1,
+            validated_directories: 0,
+        }),
+    }
 }
 
 fn draw(app: &App, width: u16, height: u16) -> (String, ui::Geometry) {

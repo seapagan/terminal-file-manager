@@ -4,6 +4,7 @@ use crossterm::event::{KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
 mod destination_name;
+mod protected;
 
 #[test]
 fn standalone_directory_rename_keeps_skip_and_keep_both_available() {
