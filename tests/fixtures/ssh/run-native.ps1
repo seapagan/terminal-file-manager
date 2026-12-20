@@ -3,6 +3,7 @@ param(
     [switch] $IsolatedPassword,
     [switch] $HostedPassword,
     [switch] $Writable,
+    [switch] $CompareWindowsProfile,
     [Parameter(DontShow)] [string] $IsolatedContract
 )
 
@@ -19,6 +20,9 @@ if ($HostedPassword -and ($IsolatedPassword -or $IsolatedContract -or
         -not ($IsMacOS -or $IsWindows) -or $env:GITHUB_ACTIONS -cne 'true' -or
         $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch')) {
     throw 'Hosted password testing requires an explicit dispatch on a disposable GitHub-hosted macOS or Windows runner.'
+}
+if ($CompareWindowsProfile -and (-not $IsWindows -or -not $HostedPassword -or -not $Writable)) {
+    throw 'Windows profile comparison requires the writable disposable Windows fixture.'
 }
 
 function Get-CargoExecutable {
@@ -223,15 +227,45 @@ function Set-FixtureMacSshMembership {
     throw "Expected $Name to be $expected of $group."
 }
 
-function Get-MacFixtureSftpProbe {
-    param([string] $Name, [int] $Port, [string] $Root)
+function Get-FixtureSftpProbe {
+    param([string] $Name, [int] $Port, [string] $Root, [string] $Program = '/usr/bin/sftp',
+        [string] $Config = '/dev/null', [string] $Batch = '/dev/null', [string[]] $Options = @())
     $pin = "$Root/known-hosts-probe"
-    Get-ProcessInfo -Program /usr/bin/sftp -Arguments @(
-        '-F', '/dev/null', '-b', '/dev/null', '-P', "$Port", '-i', "$Root/client",
-        '-o', "UserKnownHostsFile=$pin", '-o', 'GlobalKnownHostsFile=/dev/null',
+    $arguments = @(
+        '-F', $Config, '-b', $Batch, '-P', "$Port", '-i', "$Root/client",
+        '-o', "UserKnownHostsFile=$pin", '-o', "GlobalKnownHostsFile=$Config",
         '-o', 'StrictHostKeyChecking=yes', '-o', 'IdentityAgent=none', '-o', 'IdentitiesOnly=yes',
-        '-o', 'PreferredAuthentications=publickey', '-o', 'ConnectTimeout=5', "$Name@127.0.0.1"
+        '-o', 'PreferredAuthentications=publickey', '-o', 'ConnectTimeout=5'
     )
+    Get-ProcessInfo -Program $Program -Arguments ($arguments + $Options + "$Name@127.0.0.1")
+}
+
+function Initialize-WindowsFixtureSftp {
+    param($Scope, [int] $Port, [string] $Root, [string] $ClientDirectory, [string] $Marker, [switch] $Compare)
+    $config = "$Root/probe-config"
+    [IO.File]::WriteAllText($config, '')
+    $options = @('-S', "$ClientDirectory/ssh.exe")
+    $phases = @('cold')
+    if ($Compare) {
+        $options += '-v'
+        $phases += 'initialized'
+    }
+    foreach ($phase in $phases) {
+        $download = "$Root/probe-marker-$phase"
+        $batch = "$Root/probe-batch"
+        [IO.File]::WriteAllText($batch, "get suite/staging/writable-marker `"$download`"`n")
+        $probe = Get-FixtureSftpProbe -Name $Scope.Name -Port $Port -Root $Root -Program "$ClientDirectory/sftp.exe" -Config $config -Batch $batch -Options $options
+        Write-Output "Stock OpenSSH SFTP starting on the $phase Windows profile."
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        Invoke-Bounded -Info $probe -Seconds 45
+        Write-Output ("Stock OpenSSH SFTP completed on the {0} profile in {1:F2} s." -f $phase, $watch.Elapsed.TotalSeconds)
+        if ([IO.File]::ReadAllText($download) -cne $Marker) { throw 'Stock OpenSSH read an unexpected fixture marker.' }
+        $userProfile = Get-CimInstance -ClassName Win32_UserProfile -Filter "SID = '$($Scope.Sid)'" -OperationTimeoutSec 5
+        if (-not $userProfile -or $userProfile.Special -or $userProfile.LocalPath -ine $Scope.Path) {
+            throw 'Stock OpenSSH did not initialize the registered disposable Windows profile.'
+        }
+        Wait-FixtureWindowsProfileRelease -Scope $Scope
+    }
 }
 
 function Confirm-MacFixtureAuthorization {
@@ -695,11 +729,17 @@ Match LocalPort $restrictedPort
         throw "Unexpected Win32 OpenSSH preview banner: $banner"
     }
     Wait-OpenSsh -Port $restrictedPort -Server $daemon | Out-Null
-    if ($IsMacOS -and $HostedPassword) {
+    if ($HostedPassword -and ($IsMacOS -or ($IsWindows -and $Writable))) {
         $hostKey = [IO.File]::ReadAllText("$fixture/host.pub").Trim()
         [IO.File]::WriteAllText("$rootPath/known-hosts-probe", "[127.0.0.1]:$port $hostKey`n")
-        $probe = Get-MacFixtureSftpProbe -Name $user -Port $port -Root $rootPath
+    }
+    if ($IsMacOS -and $HostedPassword) {
+        $probe = Get-FixtureSftpProbe -Name $user -Port $port -Root $rootPath
         Confirm-MacFixtureAuthorization -Name $user -Probe $probe -Log $log -MembershipOwned ([ref] $macMembershipOwned)
+    }
+    if ($IsWindows -and $HostedPassword -and $Writable) {
+        # Finish first-logon profile creation before the TFM connection tests.
+        Initialize-WindowsFixtureSftp -Scope $windowsProfileScope -Port $port -Root $rootPath -ClientDirectory $windowsPreview -Marker $writableMarker -Compare:$CompareWindowsProfile
     }
     $scenarios = @(
         'interoperability::authentication', 'interoperability::browsing', 'interoperability::host_identity',
