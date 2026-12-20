@@ -16,7 +16,8 @@ impl Session {
         mode: u32,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<(), SftpMutation> {
-        let change = PermissionChange::new(path, expected, link_target, mode)?;
+        let mut change = PermissionChange::new(path, expected, link_target, mode)?;
+        change.win32 = self.is_win32_openssh();
         self.sftp_mutation(cancelled, async |sftp, version, _, pending| {
             change
                 .apply(sftp, advertised(version, LSETSTAT), pending)
@@ -38,6 +39,7 @@ struct PermissionChange<'a> {
     expected: &'a FileAttributes,
     link_target: Option<&'a SftpString>,
     mode: u32,
+    win32: bool,
 }
 
 impl<'a> PermissionChange<'a> {
@@ -66,6 +68,7 @@ impl<'a> PermissionChange<'a> {
             expected,
             link_target,
             mode,
+            win32: false,
         })
     }
 
@@ -191,7 +194,7 @@ impl<'a> PermissionChange<'a> {
                 .fstat(handle.clone())
                 .await
                 .map_err(|error| SftpMutation::Failed(sftp_error("SFTP chmod FSTAT", error)))?;
-            if !same_stage(self.expected, &actual.attrs) {
+            if !same_read_handle(self.expected, &actual.attrs, self.win32) {
                 return Err(invalid(
                     "SFTP chmod handle differs from the approved target",
                 ));

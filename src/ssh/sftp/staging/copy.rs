@@ -43,6 +43,7 @@ impl Session {
                     expected,
                     streamed,
                     reader: None,
+                    win32: self.is_win32_openssh(),
                 };
                 copy.stage(sftp, destination, &path, write, pending).await
             })
@@ -100,6 +101,7 @@ pub(super) struct CopySource<'a> {
     pub(super) expected: &'a FileAttributes,
     pub(super) streamed: bool,
     pub(super) reader: Option<(&'a RawSftpSession, Limits)>,
+    pub(super) win32: bool,
 }
 
 impl CopySource<'_> {
@@ -234,7 +236,8 @@ impl CopySource<'_> {
     }
 
     async fn verify_path(&self, sftp: &RawSftpSession) -> Result<(), SftpMutation> {
-        self.verify_stamp(&stage_attributes(sftp, self.path).await?)
+        let actual = stage_attributes(sftp, self.path).await?;
+        self.verify_stamp(same_stage(self.expected, &actual))
     }
 
     async fn verify_handle(
@@ -243,11 +246,11 @@ impl CopySource<'_> {
         handle: &SftpHandle,
     ) -> Result<(), SftpMutation> {
         let observed = source_request("SFTP copy source FSTAT", sftp.fstat(handle)).await?;
-        self.verify_stamp(&observed.attrs)
+        self.verify_stamp(same_read_handle(self.expected, &observed.attrs, self.win32))
     }
 
-    fn verify_stamp(&self, attrs: &FileAttributes) -> Result<(), SftpMutation> {
-        if same_stage(self.expected, attrs) {
+    fn verify_stamp(&self, matches: bool) -> Result<(), SftpMutation> {
+        if matches {
             Ok(())
         } else {
             Err(invalid("SFTP copy source changed since approval"))

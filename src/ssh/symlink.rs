@@ -76,9 +76,7 @@ fn known_order(software: &str) -> Option<SymlinkOrder> {
         || software
             .strip_prefix("mod_sftp/")
             .is_some_and(version_token)
-        || software
-            .strip_prefix("OpenSSH_for_Windows_")
-            .is_some_and(version_token)
+        || win32_openssh(software)
     {
         return Some(SymlinkOrder::TargetFirst);
     }
@@ -92,6 +90,12 @@ fn known_order(software: &str) -> Option<SymlinkOrder> {
         "AsyncSSH" => Some(SymlinkOrder::LinkFirst),
         _ => None,
     }
+}
+
+pub(super) fn win32_openssh(software: &str) -> bool {
+    software
+        .strip_prefix("OpenSSH_for_Windows_")
+        .is_some_and(version_token)
 }
 
 fn version_token(version: &str) -> bool {

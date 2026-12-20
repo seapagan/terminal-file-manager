@@ -12,6 +12,8 @@ pub(super) use ssh::{finish, start};
 
 pub(crate) const SOURCE: &[u8] = b"/parent/source-\xff";
 pub(crate) const FINAL: &[u8] = b"/parent/destination-\xfe";
+pub(super) const WIN32_SOURCE: &[u8] = b"/parent/source";
+pub(super) const WIN32_FINAL: &[u8] = b"/parent/destination";
 pub(super) const SOURCE_HANDLE: &[u8] = b"src-\xff";
 pub(super) const STAGE_HANDLE: &[u8] = b"stage-\xfe";
 pub(crate) const CONTENT: &[u8] = b"remote payload";
@@ -54,6 +56,7 @@ pub(crate) enum Fault {
     InitDenied,
     LimitsDenied,
     StageHandleMode,
+    SourceHandleMode,
 }
 
 pub(crate) struct State {
@@ -198,12 +201,12 @@ impl wire::Handler for Wire {
                     ..Default::default()
                 },
             }),
-            SOURCE => {
+            SOURCE | WIN32_SOURCE => {
                 state.cancel_at(Boundary::SourceLookup);
                 Ok(state.attributes(id, true))
             }
             EMPTY_FILE if state.published => Ok(state.attributes(id, false)),
-            FINAL | EMPTY_FILE => Err(StatusCode::NoSuchFile.into()),
+            FINAL | WIN32_FINAL | EMPTY_FILE => Err(StatusCode::NoSuchFile.into()),
             _ if state.stage.as_ref() == Some(&path) => state.stage_lookup(id),
             _ => panic!("unexpected LSTAT path: {path:?}"),
         }
@@ -232,7 +235,7 @@ impl wire::Handler for Wire {
         let mut state = self.0.lock().unwrap();
         state.opens += 1;
         let handle = if flags.bits() == OpenFlags::READ.bits() {
-            if path.as_bytes() == SOURCE {
+            if matches!(path.as_bytes(), SOURCE | WIN32_SOURCE) {
                 if matches!(state.fault, Fault::SourceOpenDenied) {
                     return Err(StatusCode::PermissionDenied.into());
                 }
@@ -306,6 +309,9 @@ impl wire::Handler for Wire {
         }
         let mut response = state.attributes(id, source);
         if !source && matches!(state.fault, Fault::StageHandleMode) {
+            response.attrs.permissions = Some(0o100666);
+        }
+        if source && matches!(state.fault, Fault::SourceHandleMode) {
             response.attrs.permissions = Some(0o100666);
         }
         Ok(response)

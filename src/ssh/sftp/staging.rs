@@ -489,6 +489,12 @@ fn same_stage_stamp(expected: &FileAttributes, actual: &FileAttributes) -> bool 
         && expected.gid == actual.gid
 }
 
+fn same_read_handle(named: &FileAttributes, handle: &FileAttributes, win32: bool) -> bool {
+    same_stage(named, handle)
+        // Win32 OpenSSH's read FSTAT projects a regular file as 0666.
+        || (win32 && handle.permissions == Some(0o100666) && same_stage_stamp(named, handle))
+}
+
 fn parent(path: &[u8]) -> Result<&[u8], SftpMutation> {
     let Some(parent_end) = path.iter().rposition(|&byte| byte == b'/') else {
         return Err(invalid("SFTP staging requires an absolute file path"));

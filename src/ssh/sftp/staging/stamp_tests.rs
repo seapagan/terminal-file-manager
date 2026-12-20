@@ -20,6 +20,32 @@ fn accepts_different_permission_views_only_across_close() {
     };
     assert!(same_stage_stamp(&handle, &path));
     assert!(!same_stage(&path, &handle));
+    assert!(!same_read_handle(&path, &handle, false));
+    assert!(same_read_handle(&path, &handle, true));
+    for handle in [
+        FileAttributes {
+            size: Some(1),
+            ..handle.clone()
+        },
+        FileAttributes {
+            mtime: Some(8),
+            ..handle.clone()
+        },
+        FileAttributes {
+            uid: Some(0),
+            ..handle.clone()
+        },
+        FileAttributes {
+            gid: Some(0),
+            ..handle.clone()
+        },
+        FileAttributes {
+            permissions: Some(0o100644),
+            ..handle
+        },
+    ] {
+        assert!(!same_read_handle(&path, &handle, true), "{handle:?}");
+    }
 }
 
 #[test]

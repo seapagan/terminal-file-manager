@@ -256,6 +256,7 @@ async fn characterize_handle(ssh: &Session, source: &[u8], payload: &[u8]) {
         .await;
     let (named, opened) = result.unwrap();
     println!("Native read LSTAT {named:?}; FSTAT {opened:?}");
+    verify_streamed_copy(ssh, source, &named, payload).await;
     let mode = named.permissions.expect("named file mode");
     let requested = if mode & 0o200 == 0 { 0o600 } else { 0o400 };
     let change = ssh
@@ -263,15 +264,41 @@ async fn characterize_handle(ssh: &Session, source: &[u8], payload: &[u8]) {
         .await;
     let after = ssh.lstat_sftp(source).await.unwrap();
     println!("Native guarded chmod to {requested:04o}: {change:?}; LSTAT {after:?}");
-    if change.is_ok() {
-        assert_eq!(after.permissions.unwrap() & 0o7777, requested);
-    }
+    change.unwrap();
+    assert_eq!(after.permissions.unwrap() & 0o7777, requested);
     assert_eq!(
         ssh.read_sftp_range(source, 0, payload.len(), None)
             .await
             .unwrap(),
         payload
     );
+}
+
+async fn verify_streamed_copy(
+    ssh: &Session,
+    source: &[u8],
+    named: &FileAttributes,
+    payload: &[u8],
+) {
+    let destination = [source, b"-copy"].concat();
+    let stage = ssh
+        .stage_sftp_copy(
+            source,
+            named,
+            &destination,
+            SftpStageOptions::default(),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        ssh.read_sftp_range(stage.path(), 0, payload.len(), None)
+            .await
+            .unwrap(),
+        payload,
+    );
+    stage.discard(None).await.unwrap();
 }
 
 async fn characterize_rename(

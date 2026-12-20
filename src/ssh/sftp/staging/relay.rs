@@ -93,7 +93,16 @@ impl RelayStage<'_> {
                     let opened = destination_channel
                         .take()
                         .expect("relay destination channel");
-                    receipt = Some(self.copy((&sftp, limits), writer, opened, cancelled).await);
+                    receipt = Some(
+                        self.copy(
+                            (&sftp, limits),
+                            writer,
+                            opened,
+                            cancelled,
+                            reader.is_win32_openssh(),
+                        )
+                        .await,
+                    );
                     sftp.close_session()
                         .map_err(|error| sftp_error("SFTP relay source close", error))
                 },
@@ -116,12 +125,14 @@ impl RelayStage<'_> {
         writer: &Session,
         opened: OpenedSession,
         cancelled: Option<oneshot::Receiver<()>>,
+        win32: bool,
     ) -> (Result<StageResult, SftpMutation>, WriterProgress) {
         let copy = CopySource {
             path: &self.source,
             expected: self.expected,
             streamed: true,
             reader: Some(reader),
+            win32,
         };
         writer
             .sftp_mutation_on(opened, cancelled, async |sftp, version, limits, pending| {

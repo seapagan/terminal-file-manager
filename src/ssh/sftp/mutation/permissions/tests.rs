@@ -10,12 +10,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 const TARGET: &[u8] = b"/home/item-\xff";
+const WIN32_TARGET: &[u8] = b"/home/item";
 const RAW_LINK: &[u8] = b"../dangling-\xfe";
 
 mod boundaries;
 
 #[derive(Clone)]
 struct Peer {
+    target: &'static [u8],
     actual: Arc<Mutex<FileAttributes>>,
     open_error: Option<StatusCode>,
     requests: Arc<Mutex<Vec<&'static str>>>,
@@ -31,6 +33,7 @@ enum Observation {
     Stable,
     StaleMode,
     ChangedHandle,
+    Win32HandleMode,
     ChangedLink,
     RetargetedLink,
     ChangedParent,
@@ -56,7 +59,7 @@ impl Handler for Peer {
     }
 
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
-        if path.as_bytes() == TARGET
+        if path.as_bytes() == self.target
             && matches!(self.observation, Observation::WithheldReadback)
             && self.sent_mutation()
         {
@@ -77,14 +80,14 @@ impl Handler for Peer {
                 ),
                 ..Default::default()
             },
-            TARGET => self.actual.lock().unwrap().clone(),
+            path if path == self.target => self.actual.lock().unwrap().clone(),
             _ => panic!("unexpected permission operand"),
         };
         Ok(Attrs { id, attrs })
     }
 
     async fn readlink(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
-        assert_eq!(path.as_bytes(), TARGET);
+        assert_eq!(path.as_bytes(), self.target);
         let changed = matches!(self.observation, Observation::ChangedLink)
             || matches!(self.observation, Observation::RetargetedLink) && self.sent_mutation();
         self.requests.lock().unwrap().push("readlink");
@@ -105,7 +108,7 @@ impl Handler for Peer {
         flags: OpenFlags,
         _: FileAttributes,
     ) -> Result<Handle, Self::Error> {
-        assert_eq!(path.as_bytes(), TARGET);
+        assert_eq!(path.as_bytes(), self.target);
         assert_eq!(flags.bits(), OpenFlags::READ.bits());
         self.requests.lock().unwrap().push("open");
         if let Some(error) = self.open_error {
@@ -125,6 +128,9 @@ impl Handler for Peer {
         let mut attrs = self.actual.lock().unwrap().clone();
         if matches!(self.observation, Observation::ChangedHandle) {
             attrs.uid = Some(123);
+        }
+        if matches!(self.observation, Observation::Win32HandleMode) {
+            attrs.permissions = Some(0o100666);
         }
         Ok(Attrs { id, attrs })
     }
@@ -151,7 +157,7 @@ impl Handler for Peer {
         path: SftpString,
         attrs: FileAttributes,
     ) -> Result<Status, Self::Error> {
-        assert_eq!(path.as_bytes(), TARGET);
+        assert_eq!(path.as_bytes(), self.target);
         self.change(id, attrs, "path").await
     }
 
@@ -168,7 +174,7 @@ impl Handler for Peer {
             attrs: FileAttributes,
         }
         let request: Request = de::from_bytes(&mut data.into()).unwrap();
-        assert_eq!(request.path.as_bytes(), TARGET);
+        assert_eq!(request.path.as_bytes(), self.target);
         let response = self.change(id, request.attrs, "nofollow").await?;
         Ok(
             if matches!(self.observation, Observation::UnexpectedReply) {
@@ -186,6 +192,7 @@ impl Handler for Peer {
 impl Peer {
     fn new(mode: u32) -> Self {
         Self {
+            target: TARGET,
             actual: Arc::new(Mutex::new(FileAttributes {
                 permissions: Some(mode),
                 ..Default::default()
@@ -277,6 +284,28 @@ async fn extension_free_chmod_restores_unreadable_files_and_supports_directories
         );
         test_sftp::finish(session, server).await;
     }
+}
+
+#[tokio::test]
+async fn win32_read_handle_mode_does_not_block_guarded_chmod() {
+    let mut fixture = Peer::new(0o100600);
+    fixture.target = WIN32_TARGET;
+    fixture.observation = Observation::Win32HandleMode;
+    let expected = fixture.actual.lock().unwrap().clone();
+    let (mut session, server) = test_sftp::connect(fixture.clone()).await;
+    session.server_software = Arc::new(std::sync::OnceLock::from(Some(
+        "OpenSSH_for_Windows_10.4".into(),
+    )));
+    session
+        .chmod_sftp_operation(WIN32_TARGET, &expected, None, 0o400, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        *fixture.requests.lock().unwrap(),
+        ["open", "handle", "close"]
+    );
+    assert_eq!(fixture.actual.lock().unwrap().permissions, Some(0o100400));
+    test_sftp::finish(session, server).await;
 }
 
 #[tokio::test]

@@ -98,6 +98,13 @@ pub(crate) struct FilesystemIdentity {
 }
 
 impl Session {
+    pub(crate) fn is_win32_openssh(&self) -> bool {
+        self.server_software
+            .get()
+            .and_then(Option::as_deref)
+            .is_some_and(symlink::win32_openssh)
+    }
+
     /// Connect to the explicit endpoint, verify the server key and authenticate.
     ///
     /// The caller must obtain the trusted host public key independently.

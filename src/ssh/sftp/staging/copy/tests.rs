@@ -77,6 +77,32 @@ async fn each_route_uses_one_channel_and_independently_rereads_both_files() {
 }
 
 #[tokio::test]
+async fn win32_read_handle_mode_does_not_block_streamed_copy() {
+    let (mut session, state, peer) = start(State {
+        fault: Fault::SourceHandleMode,
+        ..Default::default()
+    })
+    .await;
+    session.server_software = std::sync::Arc::new(std::sync::OnceLock::from(Some(
+        "OpenSSH_for_Windows_10.4".into(),
+    )));
+    let staged = session
+        .stage_sftp_copy(
+            WIN32_SOURCE,
+            &source_attrs(CONTENT.len() as u64),
+            WIN32_FINAL,
+            options(true),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(staged.verification().checksum_verified);
+    assert_eq!(state.lock().unwrap().bytes, CONTENT);
+    finish(session, peer).await;
+}
+
+#[tokio::test]
 async fn unsupported_or_rejected_copy_data_never_streams() {
     for (revision, fault) in [
         (None, Fault::None),
