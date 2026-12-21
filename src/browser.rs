@@ -141,18 +141,15 @@ fn drive(
             renderer.draw(terminal, &mut controller.app, theme)?;
             dirty = false;
         }
-        if crossterm::event::poll(Duration::from_millis(16))? {
-            requests::dispatch_event(
-                controller,
-                &renderer.geometry,
-                started,
-                pool,
-                jobs,
-                config,
-                &mut clipboard,
-            )?;
-            dirty = true;
-        }
+        dirty |= requests::poll_event(
+            controller,
+            &renderer.geometry,
+            started,
+            pool,
+            jobs,
+            config,
+            &mut clipboard,
+        )?;
     }
     pool.cancel_sftp_validations();
     clipboard::shutdown(controller, &mut clipboard)

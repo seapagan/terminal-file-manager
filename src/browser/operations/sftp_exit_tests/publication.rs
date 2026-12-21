@@ -74,6 +74,22 @@ fn failed_exit_report_requires_an_explicit_exit_without_it() {
     key(&mut controller, KeyCode::Char('q'));
     key(&mut controller, KeyCode::Char('q'));
     assert!(!controller.quit);
+    let geometry = crate::ui::geometry(&controller.app, Rect::new(0, 0, 120, 30));
+    for event in [
+        KeyEvent::new(KeyCode::F(10), KeyModifiers::SHIFT),
+        KeyEvent::new_with_kind(
+            KeyCode::F(10),
+            KeyModifiers::NONE,
+            crossterm::event::KeyEventKind::Repeat,
+        ),
+    ] {
+        controller.handle(InputEvent::Key(event), &geometry, Duration::ZERO);
+        assert!(controller.app.operations.sftp_exit_report.is_none());
+        assert!(matches!(
+            controller.app.operations.dialog,
+            Some(Dialog::SftpExit { .. })
+        ));
+    }
     key(&mut controller, KeyCode::F(10));
     start_sftp_exit(&mut controller, None, &pool);
     assert!(controller.app.operations.sftp_exit_error.is_some());

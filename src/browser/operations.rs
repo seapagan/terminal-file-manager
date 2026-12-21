@@ -179,20 +179,16 @@ fn reconcile(
         .ok_or_else(|| {
             std::io::Error::other("Only a stopped job with recovery evidence can be inspected")
         })?;
-    if job.plan.approved_sftp_route().is_some() {
-        let pool = pool.ok_or_else(|| std::io::Error::other("SSH worker pool unavailable"))?;
-        queue.reconcile_sftp(id, job.plan.clone(), record.clone(), pool)
+    let action = if job.plan.approved_sftp_route().is_some() {
+        queue.reconcile_sftp(id, job.plan.clone(), record.clone(), require_pool(pool)?)?;
+        "inspecting recovery paths"
     } else {
-        queue.reconcile(id, job.plan.clone(), record.clone())
-    }?;
+        queue.reconcile(id, job.plan.clone(), record.clone())?;
+        "checking retained identities and owned staging"
+    };
     job.state = crate::operations::JobState::Queued;
     job.progress = None;
-    controller.app.status = if job.plan.approved_sftp_route().is_some() {
-        format!("Job {id}: inspecting recovery paths")
-    } else {
-        format!("Job {id}: checking retained identities and owned staging")
-    }
-    .into();
+    controller.app.status = format!("Job {id}: {action}").into();
     Ok(())
 }
 

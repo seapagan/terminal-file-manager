@@ -46,7 +46,7 @@ pub(super) fn deferred_listings(app: &mut App, pool: &mut Pool) {
     }
 }
 
-pub(super) fn dispatch_event(
+pub(super) fn poll_event(
     controller: &mut Controller,
     geometry: &ui::Geometry,
     started: Instant,
@@ -54,7 +54,10 @@ pub(super) fn dispatch_event(
     jobs: &mut Queue,
     config: &mut Configuration,
     clipboard: &mut Runtime,
-) -> io::Result<()> {
+) -> io::Result<bool> {
+    if !crossterm::event::poll(std::time::Duration::from_millis(16))? {
+        return Ok(false);
+    }
     controller.app.transfer.copy_data =
         crate::operations::Plan::sftp_copy_advertised(pool, controller.app.active);
     let requests = controller.handle(crossterm::event::read()?, geometry, started.elapsed());
@@ -66,5 +69,5 @@ pub(super) fn dispatch_event(
     super::operations::inspect_sftp_on_exit(controller, jobs, pool);
     super::operations::start_sftp_exit(controller, config.ssh_storage_path().as_deref(), pool);
     super::clipboard::submit(controller, clipboard, pool);
-    Ok(())
+    Ok(true)
 }

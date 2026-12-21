@@ -85,8 +85,12 @@ pub(super) fn sftp_exit(controller: &mut Controller, save: bool, event: &Event) 
     if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() {
         return Some(Dialog::SftpExit { save });
     }
+    sftp_exit_key(controller, save, key.code)
+}
+
+fn sftp_exit_key(controller: &mut Controller, save: bool, code: KeyCode) -> Option<Dialog> {
     let state = &mut controller.app.operations;
-    match key.code {
+    match code {
         KeyCode::Esc | KeyCode::Enter | KeyCode::Char('r') => stay(controller),
         KeyCode::Char('q') if state.sftp_exit_error.is_some() && state.can_save_sftp_report() => {
             controller.save_session = save;
