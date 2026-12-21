@@ -38,7 +38,7 @@ fn fixture() -> (tempfile::TempDir, App) {
         plan,
         options: Default::default(),
         state: JobState::Completed,
-        record: Some(record),
+        record: Some(record.into()),
         progress: None,
         started: app.now,
         finished: Some(app.now),
@@ -63,6 +63,7 @@ fn trash_entry(
         destination_committed: false,
         created_directory: false,
         retry_directory: None,
+        inspection: None,
         recovery: None,
         detail: format!("native validation record {i}"),
         trash: Some(TrashResult {
@@ -199,8 +200,9 @@ fn non_success_safety_and_next_action_survive_scrolling_and_narrow_sizes() {
     ] {
         let job = &mut app.operations.history[0];
         job.state = state;
-        job.record.as_mut().unwrap().entries[0].outcome = outcome;
-        job.record.as_mut().unwrap().entries[0].detail = "recorded failure reason".into();
+        std::sync::Arc::make_mut(job.record.as_mut().unwrap()).entries[0].outcome = outcome;
+        std::sync::Arc::make_mut(job.record.as_mut().unwrap()).entries[0].detail =
+            "recorded failure reason".into();
         for (width, height) in [(40, 15), (80, 24), (120, 40), (300, 100)] {
             for evidence in [false, true] {
                 app.operations.jobs_evidence = evidence;
@@ -265,7 +267,7 @@ fn source_root_elision_keeps_rows_relative_and_native_identities_unchanged() {
         .plan
         .operands
         .iter_mut()
-        .zip(&mut job.record.as_mut().unwrap().entries)
+        .zip(&mut std::sync::Arc::make_mut(job.record.as_mut().unwrap()).entries)
     {
         operand.path = Some(root.join(&operand.name));
         result.source = operand.local_path().clone().into();
@@ -293,8 +295,11 @@ fn summary_does_not_describe_links_as_regular_files_or_show_their_size() {
     let job = &mut app.operations.history[0];
     job.plan.operands.truncate(1);
     job.plan.operands[0].kind = terminal_file_manager::fs::EntryKind::Link;
-    job.record.as_mut().unwrap().entries.truncate(1);
-    job.record.as_mut().unwrap().entries[0].kind = terminal_file_manager::fs::EntryKind::Link;
+    std::sync::Arc::make_mut(job.record.as_mut().unwrap())
+        .entries
+        .truncate(1);
+    std::sync::Arc::make_mut(job.record.as_mut().unwrap()).entries[0].kind =
+        terminal_file_manager::fs::EntryKind::Link;
     let (text, _) = draw(&app, 80, 24);
     assert!(text.contains("1 entry trashed"));
     assert!(text.contains("@  file-0.txt"), "{text}");
@@ -369,7 +374,7 @@ fn evidence_preserves_invalid_native_bytes_and_escapes_terminal_controls() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     let (_root, mut app) = fixture();
     let native = std::path::PathBuf::from(OsString::from_vec(b"/source/bad-\xff\x1b".to_vec()));
-    let record = app.operations.history[0].record.as_mut().unwrap();
+    let record = std::sync::Arc::make_mut(app.operations.history[0].record.as_mut().unwrap());
     record.entries[0].source = native.clone().into();
     record.entries[0].outcome = Outcome::Failed;
     record.entries[0].detail = "recorded error \u{1b} \u{202e}".into();

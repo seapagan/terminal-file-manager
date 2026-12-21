@@ -82,7 +82,7 @@ pub struct Job {
     pub plan: Plan,
     pub options: Options,
     pub state: JobState,
-    pub record: Option<Record>,
+    pub record: Option<std::sync::Arc<Record>>,
     pub progress: Option<Event>,
     pub started: SystemTime,
     pub finished: Option<SystemTime>,
@@ -104,7 +104,7 @@ impl Job {
     pub fn can_reconcile(&self) -> bool {
         !self.active()
             && self.presentation.as_ref().map_or_else(
-                || self.record.as_ref().is_some_and(Record::reconcilable),
+                || self.record.as_deref().is_some_and(Record::reconcilable),
                 |summary| summary.reconcilable,
             )
     }
@@ -112,7 +112,7 @@ impl Job {
         self.retry_eligible = self.plan.retry_eligibility(&record).is_ok();
         self.finished.get_or_insert(now);
         self.state = finished_state(&record);
-        self.record = Some(record);
+        self.record = Some(record.into());
         self.presentation = None;
         self.presentation = Some(super::JobSummary::new(self));
     }
@@ -180,9 +180,16 @@ pub struct State {
     pub scroll: usize,
     pub waiting_exit: Option<bool>,
     pub(crate) sftp_exit_report: Option<bool>,
+    pub(crate) sftp_exit_publication: Option<ReportPublication>,
+    pub(crate) sftp_exit_error: Option<String>,
     pub(crate) inspect_sftp_on_exit: bool,
     pub exit_snapshot: Option<crate::session::NavigationSession>,
     pub last_error: Option<String>,
+}
+
+pub(crate) struct ReportPublication {
+    pub save_session: bool,
+    pub result: tokio::sync::oneshot::Receiver<std::io::Result<PathBuf>>,
 }
 
 impl State {
@@ -214,7 +221,7 @@ impl State {
     pub fn incidents(&self) -> bool {
         self.history.iter().any(|job| {
             job.presentation.as_ref().map_or_else(
-                || job.record.as_ref().is_some_and(Record::incident),
+                || job.record.as_deref().is_some_and(Record::incident),
                 |summary| summary.incident,
             )
         })
@@ -248,6 +255,10 @@ impl State {
 
     pub(crate) fn needs_sftp_exit_report(&self) -> bool {
         self.sftp_recovery_entries().next().is_some()
+    }
+
+    pub(crate) fn can_save_sftp_report(&self) -> bool {
+        !self.active() && !self.unknown_native() && self.needs_sftp_exit_report()
     }
 
     pub fn unknown(&self) -> bool {

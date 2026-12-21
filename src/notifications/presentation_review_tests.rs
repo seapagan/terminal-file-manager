@@ -237,22 +237,26 @@ fn remote_failure_identifies_the_failed_operand_by_endpoint_and_protocol_path() 
     )
     .unwrap();
     job.state = JobState::Failed;
-    job.record = Some(Record {
-        entries: vec![EntryResult {
-            source: crate::operations::OperationPath::Sftp(source),
-            destination: None,
-            kind: crate::fs::EntryKind::File,
-            outcome: Outcome::Failed,
-            bytes: 0,
-            checksum_verified: false,
-            destination_committed: false,
-            created_directory: false,
-            retry_directory: None,
-            detail: "Permission denied".into(),
-            trash: None,
-            recovery: None,
-        }],
-    });
+    job.record = Some(
+        Record {
+            entries: vec![EntryResult {
+                source: crate::operations::OperationPath::Sftp(source),
+                destination: None,
+                kind: crate::fs::EntryKind::File,
+                outcome: Outcome::Failed,
+                bytes: 0,
+                checksum_verified: false,
+                destination_committed: false,
+                created_directory: false,
+                retry_directory: None,
+                inspection: None,
+                detail: "Permission denied".into(),
+                trash: None,
+                recovery: None,
+            }],
+        }
+        .into(),
+    );
     let presentation = Presentation::job(&job);
     assert_eq!(presentation.title, "Move failed");
     assert_eq!(

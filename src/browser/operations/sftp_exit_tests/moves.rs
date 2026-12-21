@@ -33,9 +33,9 @@ fn unresolved_remote_move_reports_the_private_stage_and_source_removal() {
             "/remote/source",
             "Phase: StageCleanup",
             "Phase: SourceRemoval",
-            "Some(Publication)",
-            "(StageRemove, Unresolved)",
-            "(Remove, Unresolved)",
+            "Last acknowledged: Publication",
+            "Unresolved request: SFTP remove owned stage",
+            "Unresolved request: SFTP REMOVE",
         ],
     );
 }

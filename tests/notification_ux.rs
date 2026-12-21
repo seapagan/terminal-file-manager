@@ -276,6 +276,7 @@ fn permission_failure_keeps_raw_native_diagnostics_only_in_history_and_jobs() {
                 destination_committed: false,
                 created_directory: false,
                 retry_directory: None,
+                inspection: None,
                 detail: detail.into(),
                 trash: None,
                 recovery: None,

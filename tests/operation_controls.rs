@@ -129,6 +129,7 @@ fn outcome(
             destination_committed: false,
             created_directory: false,
             retry_directory: None,
+            inspection: None,
             detail: "controlled worker acknowledgement".into(),
         }],
     }

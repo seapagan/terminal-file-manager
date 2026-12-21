@@ -125,6 +125,9 @@ fn drive(
         dirty |= ui::animate_preview(&mut controller.app, started.elapsed());
         dirty |= collect_io(controller, pool)?;
         dirty |= operations::collect(controller, jobs, pool);
+        if controller.quit {
+            break;
+        }
         dirty |= watches.poll(&mut controller.app, pool, started.elapsed());
         dirty |= controller.reconcile_footer();
         dirty |= clipboard::collect(controller, &mut clipboard);

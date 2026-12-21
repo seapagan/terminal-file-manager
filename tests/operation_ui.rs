@@ -116,7 +116,7 @@ fn completed_jobs_show_readable_details_and_no_active_controls() {
         plan: Plan::mkdir("/controlled/new".into()),
         options: Default::default(),
         state: JobState::Completed,
-        record: Some(Record::default()),
+        record: Some(Record::default().into()),
         progress: None,
         started: app.now,
         finished: Some(app.now),
@@ -184,7 +184,7 @@ fn completed_job(app: &App, id: u64) -> Job {
         plan: Plan::mkdir(format!("/controlled/{id}").into()),
         options: Default::default(),
         state: JobState::Completed,
-        record: Some(Record::default()),
+        record: Some(Record::default().into()),
         progress: None,
         started: app.now,
         finished: Some(app.now),
@@ -409,22 +409,26 @@ fn critical_banner_outlives_notices_without_covering_the_footer_or_taking_focus(
     let mut app = mkdir();
     let mut job = completed_job(&app, 1);
     job.state = JobState::Critical;
-    job.record = Some(Record {
-        entries: vec![EntryResult {
-            trash: None,
-            recovery: None,
-            source: std::path::PathBuf::from("/controlled/item").into(),
-            destination: None,
-            kind: EntryKind::File,
-            outcome: Outcome::SafetyIncident,
-            bytes: 0,
-            checksum_verified: false,
-            destination_committed: false,
-            created_directory: false,
-            retry_directory: None,
-            detail: "OS reported permanent deletion during Trash".into(),
-        }],
-    });
+    job.record = Some(
+        Record {
+            entries: vec![EntryResult {
+                trash: None,
+                recovery: None,
+                source: std::path::PathBuf::from("/controlled/item").into(),
+                destination: None,
+                kind: EntryKind::File,
+                outcome: Outcome::SafetyIncident,
+                bytes: 0,
+                checksum_verified: false,
+                destination_committed: false,
+                created_directory: false,
+                retry_directory: None,
+                inspection: None,
+                detail: "OS reported permanent deletion during Trash".into(),
+            }],
+        }
+        .into(),
+    );
     app.operations.history.push(job);
     app.now += Duration::from_secs(600);
     let (text, _) = draw(&app, 120, 30, ColorLevel::NoColor);

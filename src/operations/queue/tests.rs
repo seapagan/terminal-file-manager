@@ -302,10 +302,10 @@ fn unavailable_sftp_reconciliation_keeps_same_claims_without_touching_source() {
     driver.pump();
     let record = driver.finish(7);
     assert!(record.unresolved());
-    assert!(
-        record.entries[0]
-            .detail
-            .contains("trusted access unavailable")
+    let inspection = record.entries[0].inspection.as_deref().unwrap();
+    assert_eq!(
+        inspection.destination.as_ref().unwrap().to_string(),
+        "trusted access unavailable"
     );
     assert!(
         record.entries[0]

@@ -142,6 +142,7 @@ fn result(plan: &crate::operations::Plan, outcome: Outcome) -> Record {
             destination_committed: false,
             created_directory: false,
             retry_directory: None,
+            inspection: None,
             detail: "Trash request did not complete".into(),
         }],
     }

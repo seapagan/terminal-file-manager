@@ -8,48 +8,8 @@ use russh::keys::ssh_key::Fingerprint;
 #[path = "sftp_exit_tests/moves.rs"]
 mod moves;
 
-#[test]
-fn unresolved_sftp_exit_requires_confirmation_and_private_report_before_save_quit() {
-    let (root, mut controller, _queue, plan) = fixture();
-    let record = unknown_record(&plan);
-    install(&mut controller, plan, record);
-    let config = root.path().join("config.toml");
-
-    key(&mut controller, KeyCode::Char('Q'));
-    assert!(matches!(
-        controller.app.operations.dialog,
-        Some(Dialog::SftpExit { save: true })
-    ));
-    key(&mut controller, KeyCode::Enter);
-    assert!(!controller.quit);
-    assert!(controller.app.operations.exit_snapshot.is_none());
-    assert!(!root.path().join("recovery").exists());
-
-    key(&mut controller, KeyCode::Char('Q'));
-    key(&mut controller, KeyCode::F(10));
-    assert!(!controller.quit);
-    super::super::finish_sftp_exit(&mut controller, None);
-    assert!(!controller.quit);
-    assert!(!controller.save_session);
-
-    key(&mut controller, KeyCode::F(10));
-    super::super::finish_sftp_exit(&mut controller, Some(&config));
-    assert!(controller.quit && controller.save_session);
-    assert!(controller.app.operations.exit_snapshot.is_some());
-    assert_report(root.path(), &["OutcomeUnknown", "StageClose"]);
-}
-
-#[test]
-fn cancelled_operation_with_abandoned_stage_requires_confirmed_recovery_report() {
-    let (root, mut controller, _queue, plan) = fixture();
-    let mut record = unknown_record(&plan);
-    record.entries[0].outcome = Outcome::Cancelled;
-    assert!(plan.retry(&record).is_ok());
-    install(&mut controller, plan, record);
-
-    confirm_save(&mut controller, root.path());
-    assert_report(root.path(), &["Cancelled", "StageClose"]);
-}
+#[path = "sftp_exit_tests/publication.rs"]
+mod publication;
 
 fn confirm_save(controller: &mut Controller, root: &Path) {
     key(controller, KeyCode::Char('Q'));
@@ -58,8 +18,23 @@ fn confirm_save(controller: &mut Controller, root: &Path) {
         Some(Dialog::SftpExit { save: true })
     ));
     key(controller, KeyCode::F(10));
-    super::super::finish_sftp_exit(controller, Some(&root.join("config.toml")));
+    let pool = Pool::new(Default::default()).unwrap();
+    super::super::start_sftp_exit(controller, Some(&root.join("config.toml")), &pool);
+    assert!(!controller.quit);
+    await_report(controller);
     assert!(controller.quit && controller.save_session);
+}
+
+pub(in crate::browser::operations) fn await_report(controller: &mut Controller) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while controller.app.operations.sftp_exit_publication.is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "recovery publication did not complete"
+        );
+        super::super::collect_sftp_exit(controller);
+        std::thread::yield_now();
+    }
 }
 
 fn remote_path(raw: &[u8]) -> OperationPath {
@@ -98,6 +73,7 @@ fn unknown_record(plan: &Plan) -> Record {
             destination_committed: false,
             created_directory: false,
             retry_directory: None,
+            inspection: None,
             detail: "untrusted server diagnostic must not persist".into(),
             trash: None,
         }],

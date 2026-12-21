@@ -84,6 +84,7 @@ fn partial_upload_retry(plan: &Plan, root: &std::path::Path) -> Plan {
             destination_committed: false,
             created_directory: false,
             retry_directory: None,
+            inspection: None,
             detail: String::new(),
         }
     };

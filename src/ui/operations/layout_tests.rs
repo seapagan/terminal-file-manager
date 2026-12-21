@@ -154,7 +154,7 @@ fn jobs_app() -> App {
             plan: Plan::mkdir(path.into()),
             options: Default::default(),
             state: JobState::Completed,
-            record: Some(Record::default()),
+            record: Some(Record::default().into()),
             retry_eligible: false,
             progress: None,
             started: app.now,

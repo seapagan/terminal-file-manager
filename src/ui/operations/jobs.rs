@@ -97,10 +97,7 @@ pub(super) fn details(app: &App) -> Vec<Row> {
         state_role(job.state),
     ));
     if job.active() && job.record.is_some() {
-        rows.push(Row::styled(
-            "Previous result — retained during reconciliation",
-            Role::Warning,
-        ));
+        rows.push(Row::styled("Previous result retained", Role::Warning));
     }
     rows.push(Row::plain(crate::operations::summary(job)));
     rows.extend(route(app, job));
@@ -323,22 +320,10 @@ fn result(
     };
     heading.role = role;
     let mut rows = vec![heading, Row::styled(outcome(entry.outcome), role)];
-    rows.push(Row::plain(format!(
-        "  Source: {}",
-        evidence_path(&entry.source)
-    )));
-    if let Some(destination) = &entry.destination {
-        rows.push(Row::plain(format!(
-            "  Destination: {}",
-            evidence_path(destination)
-        )));
-    }
+    rows.extend(evidence_rows(entry));
     rows.push(Row::plain(format!("  {}", entry.detail)));
     if entry.checksum_verified {
         rows.push(Row::plain("  SHA-256 verified"));
-    }
-    if let Some(checkpoint) = staging_evidence(entry) {
-        rows.push(checkpoint);
     }
     if let Some(trash) = &entry.trash {
         rows.extend(trash_evidence(trash));
@@ -346,18 +331,17 @@ fn result(
     rows
 }
 
-fn staging_evidence(entry: &crate::operations::EntryResult) -> Option<Row> {
-    let recovery = entry.recovery.as_ref()?;
-    let text = if let Some(evidence) = recovery.sftp_stage() {
-        let path = evidence.stage.as_ref().expect("SFTP stage");
-        format!("  {}: {path}", evidence.path_label())
-    } else {
-        format!(
-            "  Owned staging checkpoint: {}",
-            native_path(recovery.staging_path()?)
-        )
-    };
-    Some(Row::styled(text, Role::Warning))
+fn evidence_rows(entry: &crate::operations::EntryResult) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let evidence: Result<(), std::convert::Infallible> =
+        crate::operations::visit_evidence(entry, |label, value| {
+            rows.push(Row::plain(format!("  {label}: {value}")));
+            Ok(())
+        });
+    match evidence {
+        Ok(()) => rows,
+        Err(never) => match never {},
+    }
 }
 
 fn result_heading(
@@ -395,7 +379,12 @@ fn result_heading(
 
 pub(super) fn phase(job: &Job) -> String {
     if job.active() && job.record.is_some() {
-        format!("Reconciliation · {}", state(job.state))
+        let action = if job.plan.approved_sftp_route().is_some() {
+            "Recovery inspection"
+        } else {
+            "Reconciliation"
+        };
+        format!("{action} · {}", state(job.state))
     } else {
         state(job.state).into()
     }
@@ -446,11 +435,6 @@ pub(super) fn stage_name(stage: Stage) -> &'static str {
         Stage::Committed => "Committed",
         Stage::Removing => "Removing source",
     }
-}
-
-fn evidence_path(path: &crate::operations::OperationPath) -> String {
-    path.as_local()
-        .map_or_else(|| path.to_string(), native_path)
 }
 
 fn native_path(path: &std::path::Path) -> String {

@@ -173,7 +173,7 @@ const CONFLICT: &[&str] = &[
 ];
 const JOBS: &[&str] = &[
     "Choose a job with `Up` / `Down` or a click. Press `e` ‘Evidence’ to see entry details, receipts and recovery paths; press it again for the summary.",
-    "`c` ‘Cancel’ requests a safe stop. Use `r` ‘Retry’ for unfinished work, or `x` ‘Reconcile’ to check an unknown result. Only available actions are enabled. `Enter` opens a pending file conflict; `Esc` closes ‘Jobs’.",
+    "`c` ‘Cancel’ requests a safe stop. Use `r` ‘Retry’ for unfinished work, or `x` to ‘Reconcile’ a native result or ‘Inspect recovery paths’ for an SFTP job. Only available actions are enabled. `Enter` opens a pending file conflict; `Esc` closes ‘Jobs’.",
     "Scroll details with `PageUp` / `PageDown` or the mouse wheel. Action letters work in either case. Close Help to return to the selected job and scroll position.",
 ];
 const EXIT: &[&str] = &[
@@ -182,7 +182,7 @@ const EXIT: &[&str] = &[
 ];
 const SFTP_EXIT: &[&str] = &[
     "Sent SFTP requests may still complete. After checks finish, press `F10` when enabled to save a private recovery report and exit. TFM preserves unverified stages.",
-    "Press `Enter` or `Esc` to stay. Close Help before choosing an exit action.",
+    "Press `Enter` or `Esc` to stay. If report saving fails, press `F10` to retry or `q` to exit without the report. Close Help before choosing an exit action.",
 ];
 const INCIDENT: &[&str] = &[
     "Your system reported a critical problem during a Trash operation. Check the job details and recovery information. Wait for active jobs and reconcile unknown native outcomes before acknowledging. Unresolved SFTP outcomes require separate exit confirmation.",

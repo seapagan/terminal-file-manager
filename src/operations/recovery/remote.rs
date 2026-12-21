@@ -1,12 +1,14 @@
 //! Secret-free SFTP exit reports and read-only reconciliation evidence.
-use crate::operations::{EntryResult, Job, OperationPath, Outcome, Recovery, SftpPath};
+use crate::operations::{EntryResult, Job, OperationPath, Outcome, SftpPath};
 use crate::ssh::{SftpReceipt, SftpRequest, SftpWriterState};
 use std::{
-    fmt::Write as _,
     fs, io,
-    io::Write as _,
     path::{Path, PathBuf},
 };
+
+mod inspection;
+pub use inspection::RecoveryInspection;
+pub(in crate::operations) use inspection::inspect_sftp;
 
 /// Last acknowledged phase and outstanding request of an SFTP mutation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,22 +134,57 @@ fn stage_phase(request: SftpRequest) -> SftpRecoveryPhase {
     }
 }
 
-pub(crate) fn write_exit_report(config: &Path, history: &[Job]) -> io::Result<PathBuf> {
+pub(crate) struct ReportJob {
+    id: u64,
+    operation: crate::operations::Operation,
+    record: std::sync::Arc<crate::operations::Record>,
+}
+
+pub(crate) fn exit_report_jobs(history: &[Job]) -> Vec<ReportJob> {
+    history
+        .iter()
+        .filter_map(|job| {
+            Some(ReportJob {
+                id: job.id,
+                operation: job.plan.operation,
+                record: job.record.as_ref()?.clone(),
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn write_exit_report(config: &Path, history: &[ReportJob]) -> io::Result<PathBuf> {
     let root = config
         .parent()
         .ok_or_else(|| io::Error::other("Recovery report directory unavailable"))?;
     let directory = root.join("recovery");
     prepare_directory(root, &directory)?;
     let mut private = tempfile::Builder::new()
-        .prefix("sftp-exit-")
+        .prefix(".sftp-exit-")
         .suffix(".txt")
         .tempfile_in(&directory)?;
-    private.write_all(render(history).as_bytes())?;
+    {
+        use io::Write as _;
+        let mut output = io::BufWriter::new(private.as_file_mut());
+        write_report(&mut output, history)?;
+        output.flush()?;
+    }
     private.as_file().sync_all()?;
+    publish(private)
+}
+
+fn publish(private: tempfile::NamedTempFile) -> io::Result<PathBuf> {
+    let name = private
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix('.'))
+        .ok_or_else(|| io::Error::other("Invalid temporary report name"))?;
+    let published = private.path().with_file_name(name);
     private
-        .keep()
-        .map(|(_, path)| path)
-        .map_err(|error| error.error)
+        .persist_noclobber(&published)
+        .map_err(|error| error.error)?;
+    Ok(published)
 }
 
 fn prepare_directory(root: &Path, directory: &Path) -> io::Result<()> {
@@ -169,69 +206,139 @@ fn prepare_directory(root: &Path, directory: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn render(history: &[Job]) -> String {
-    let mut text = String::from(
-        "TFM SFTP recovery report v1\nSent requests may still complete. Inspect the listed paths before taking action.\n",
-    );
+fn write_report(output: &mut impl io::Write, history: &[ReportJob]) -> io::Result<()> {
+    writeln!(
+        output,
+        "TFM SFTP recovery report v1\nSent requests may still complete. Inspect the listed paths before taking action."
+    )?;
     for job in history {
-        let Some(record) = &job.record else {
-            continue;
-        };
-        if record
+        let mut entries = job
+            .record
             .entries
             .iter()
-            .filter_map(|entry| entry.recovery.as_ref())
-            .flat_map(Recovery::sftp_evidence)
-            .next()
-            .is_none()
-        {
+            .filter(|entry| {
+                entry
+                    .recovery
+                    .as_ref()
+                    .is_some_and(|recovery| recovery.sftp_evidence().next().is_some())
+            })
+            .peekable();
+        if entries.peek().is_none() {
             continue;
         }
-        writeln!(text, "\nJob {} ({:?})", job.id, job.plan.operation).expect("format report");
-        for entry in &record.entries {
-            render_entry(&mut text, entry);
+        writeln!(output, "\nJob {} ({:?})", job.id, job.operation)?;
+        for entry in entries {
+            writeln!(output, "  Outcome: {:?}", entry.outcome)?;
+            visit_evidence(entry, |label, value| writeln!(output, "  {label}: {value}"))?;
         }
     }
-    text
+    Ok(())
 }
 
-fn render_entry(text: &mut String, entry: &EntryResult) {
-    writeln!(text, "  Outcome: {:?}", entry.outcome).expect("format outcome");
-    render_path(text, "Source", &entry.source);
+pub(crate) fn visit_evidence<E>(
+    entry: &EntryResult,
+    mut visit: impl FnMut(&'static str, String) -> Result<(), E>,
+) -> Result<(), E> {
+    visit_paths(entry, &mut visit)?;
+    if let Some(recovery) = &entry.recovery {
+        if let Some(path) = recovery.staging_path() {
+            visit("Owned staging checkpoint", evidence_native_path(path))?;
+        }
+        for evidence in recovery.sftp_evidence() {
+            evidence.visit(&mut visit)?;
+        }
+    }
+    if let Some(inspection) = &entry.inspection {
+        inspection.visit(&mut visit)?;
+    }
+    Ok(())
+}
+
+fn visit_paths<E>(
+    entry: &EntryResult,
+    visit: &mut impl FnMut(&'static str, String) -> Result<(), E>,
+) -> Result<(), E> {
+    visit("Source", evidence_path(&entry.source))?;
     if let Some(destination) = &entry.destination {
-        render_path(text, "Destination", destination);
+        visit("Destination", evidence_path(destination))?;
     }
-    for evidence in entry.recovery.iter().flat_map(Recovery::sftp_evidence) {
-        if let Some(stage) = &evidence.stage {
-            render_path(text, evidence.path_label(), stage);
-        }
-        writeln!(
-            text,
-            "  Phase: {:?}; last acknowledged: {:?}; writer: {:?}; acknowledged bytes: {}",
-            evidence.phase,
-            evidence.last_acknowledged,
-            evidence.writer,
-            evidence.acknowledged_bytes
-        )
-        .expect("format evidence");
-        if !evidence.receipt.issues.is_empty() {
-            writeln!(text, "  Requests: {:?}", evidence.receipt.issues)
-                .expect("format request receipts");
-        }
+    if entry.destination_committed
+        && (entry.source.as_local().is_none()
+            || entry
+                .destination
+                .as_ref()
+                .is_some_and(|path| path.as_local().is_none()))
+    {
+        visit("Destination publication", "Acknowledged".into())?;
+    }
+    Ok(())
+}
+
+fn evidence_path(path: &OperationPath) -> String {
+    match path {
+        OperationPath::Local(path) => evidence_native_path(path),
+        OperationPath::Sftp(path) => format!("{path} ({})", path.identity_summary()),
     }
 }
 
-fn render_path(text: &mut String, label: &str, path: &OperationPath) {
-    match path {
-        OperationPath::Local(path) => writeln!(text, "  {label}: {:?}", path.as_os_str()),
-        OperationPath::Sftp(path) => writeln!(
-            text,
-            "  {label}: {} (host key {})",
-            OperationPath::Sftp(path.clone()),
-            path.host_fingerprint()
-        ),
+fn evidence_native_path(path: &Path) -> String {
+    path.to_str()
+        .filter(|path| !path.chars().any(char::is_control))
+        .map_or_else(
+            || format!("{:?} (escaped native path)", path.as_os_str()),
+            str::to_owned,
+        )
+}
+
+impl SftpRecovery {
+    fn visit<E>(
+        &self,
+        visit: &mut impl FnMut(&'static str, String) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if let Some(stage) = &self.stage {
+            visit(self.path_label(), evidence_path(stage))?;
+        }
+        let acknowledged = self
+            .receipt
+            .last_acknowledged
+            .map(|request| request.to_string())
+            .or_else(|| self.last_acknowledged.map(|phase| format!("{phase:?}")))
+            .unwrap_or_else(|| "None observed".into());
+        for (label, value) in [
+            ("Phase", format!("{:?}", self.phase)),
+            ("Last acknowledged", acknowledged),
+            ("Writer", writer_state(self.writer).into()),
+            ("Acknowledged bytes", self.acknowledged_bytes.to_string()),
+        ] {
+            visit(label, value)?;
+        }
+        for &(request, issue) in &self.receipt.issues {
+            visit(request_issue_label(issue), request.to_string())?;
+        }
+        Ok(())
     }
-    .expect("format path");
+}
+
+fn request_issue_label(issue: crate::ssh::SftpRequestIssue) -> &'static str {
+    use crate::ssh::SftpRequestIssue::*;
+    match issue {
+        Unresolved => "Unresolved request",
+        Rejected => "Rejected request",
+        NotSubmitted => "Request not submitted",
+        ObservationFailed => "Observation failed",
+    }
+}
+
+fn writer_state(writer: SftpWriterState) -> &'static str {
+    use SftpWriterState::*;
+    match writer {
+        Absent => "No writer",
+        CreateUnconfirmed => "Creation unconfirmed",
+        Open => "Opened",
+        CloseUnconfirmed => "Close unconfirmed",
+        Closed => "Close acknowledged",
+        LinkCreated => "Symlink acknowledged",
+    }
 }
 
 pub(in crate::operations) fn sftp_recovery_pending(entry: &EntryResult) -> bool {
@@ -239,87 +346,6 @@ pub(in crate::operations) fn sftp_recovery_pending(entry: &EntryResult) -> bool 
         recovery.sftp_stage().is_some()
             || entry.outcome == Outcome::OutcomeUnknown && recovery.sftp().is_some()
     })
-}
-
-pub(in crate::operations) async fn inspect_sftp(
-    record: &mut crate::operations::Record,
-    leases: &[std::sync::Arc<crate::workers::Connection>],
-    cancel: &std::sync::atomic::AtomicBool,
-) {
-    use std::sync::atomic::Ordering;
-
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    for entry in record
-        .entries
-        .iter_mut()
-        .filter(|entry| sftp_recovery_pending(entry))
-    {
-        if cancel.load(Ordering::Relaxed) || tokio::time::Instant::now() >= deadline {
-            break;
-        }
-        let Some(evidence) = entry
-            .recovery
-            .as_ref()
-            .and_then(|recovery| recovery.sftp_stage().or_else(|| recovery.sftp()))
-        else {
-            continue;
-        };
-        let observations =
-            tokio::time::timeout_at(deadline, inspect_entry(entry, evidence, leases)).await;
-        let detail = match observations {
-            Ok(observations) => observations,
-            Err(_) if entry.outcome == Outcome::OutcomeUnknown => {
-                String::from("SFTP recovery inspection timed out. Outcome remains unknown.")
-            }
-            Err(_) => String::from("SFTP recovery inspection timed out."),
-        };
-        super::annotate(entry, &detail);
-    }
-}
-
-async fn inspect_entry(
-    entry: &EntryResult,
-    evidence: &SftpRecovery,
-    leases: &[std::sync::Arc<crate::workers::Connection>],
-) -> String {
-    let label = evidence.path_label();
-    let stage = observe_path(evidence.stage.as_ref(), leases).await;
-    let source = observe_path(Some(&entry.source), leases).await;
-    let destination = observe_path(entry.destination.as_ref(), leases).await;
-    let note = if entry.outcome == Outcome::OutcomeUnknown {
-        " Outcome remains unknown."
-    } else {
-        ""
-    };
-    format!(
-        "SFTP recovery observations. {label} {stage}. Source {source}. Destination {destination}.{note}"
-    )
-}
-
-async fn observe_path(
-    path: Option<&OperationPath>,
-    leases: &[std::sync::Arc<crate::workers::Connection>],
-) -> String {
-    match path {
-        Some(OperationPath::Sftp(path)) => observe(path, leases).await,
-        Some(OperationPath::Local(path)) => match fs::symlink_metadata(path) {
-            Ok(attrs) => format!("present ({:?}, {} bytes)", attrs.file_type(), attrs.len()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => "absent when inspected".into(),
-            Err(_) => "could not be inspected".into(),
-        },
-        None => "not recorded".into(),
-    }
-}
-
-async fn observe(path: &SftpPath, leases: &[std::sync::Arc<crate::workers::Connection>]) -> String {
-    let Some(session) = leases.iter().find(|lease| path.matches_connection(lease)) else {
-        return "trusted access unavailable".into();
-    };
-    match session.lstat_sftp(path.as_bytes()).await {
-        Ok(attrs) => format!("present ({:?}, size {:?})", attrs.file_type(), attrs.size),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => "absent when inspected".into(),
-        Err(_) => "could not be inspected".into(),
-    }
 }
 
 #[cfg(test)]

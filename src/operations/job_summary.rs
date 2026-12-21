@@ -8,13 +8,14 @@ pub struct JobSummary {
     pub(crate) groups: Vec<(Outcome, String, usize)>,
     pub(crate) omitted_groups: usize,
     pub(crate) roots: Vec<Option<Outcome>>,
+    pub(crate) sftp_stage_pending: bool,
     pub(crate) reconcilable: bool,
     pub(crate) incident: bool,
 }
 
 impl JobSummary {
     pub(crate) fn new(job: &Job) -> Self {
-        let record = job.record.as_ref();
+        let record = job.record.as_deref();
         let mut outcomes: std::collections::HashMap<_, _> = job
             .plan
             .operands
@@ -52,6 +53,8 @@ impl JobSummary {
                 .collect(),
             roots,
             reconcilable: record.is_some_and(super::Record::reconcilable),
+            sftp_stage_pending: record
+                .is_some_and(|record| record.retained_sftp_stages().next().is_some()),
             incident: record.is_some_and(super::Record::incident),
         }
     }

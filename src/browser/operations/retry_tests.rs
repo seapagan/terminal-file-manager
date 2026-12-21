@@ -131,6 +131,7 @@ fn failed_attempt(plan: &Plan) -> Record {
                 destination_committed: completed,
                 created_directory: false,
                 retry_directory: None,
+                inspection: None,
                 detail: String::new(),
             }
         })

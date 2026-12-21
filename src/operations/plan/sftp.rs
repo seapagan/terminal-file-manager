@@ -228,14 +228,17 @@ impl Plan {
         &self,
         entry: &Entry,
     ) -> io::Result<Option<operations::OperationPath>> {
-        use operations::OperationPath::{Local, Sftp};
-
         if !self.retry_targets.is_empty()
             && let Some(target) = self.retry_targets.get(&self.operation_source(entry)?)
         {
             return Ok(Some(target.path.clone()));
         }
 
+        self.proposed_operation_target(entry)
+    }
+
+    fn proposed_operation_target(&self, entry: &Entry) -> io::Result<Option<OperationPath>> {
+        use operations::OperationPath::{Local, Sftp};
         if self
             .sftp
             .as_ref()
@@ -413,6 +416,7 @@ mod tests {
             destination_committed: false,
             created_directory: false,
             retry_directory: None,
+            inspection: None,
             detail: String::new(),
         }
     }

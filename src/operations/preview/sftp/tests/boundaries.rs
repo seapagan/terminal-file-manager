@@ -419,6 +419,7 @@ fn retry_after_completed_deletion(plan: &Plan, path: SftpPath) -> Plan {
             destination_committed: false,
             created_directory: false,
             retry_directory: None,
+            inspection: None,
             detail: String::new(),
             recovery: None,
             trash: None,

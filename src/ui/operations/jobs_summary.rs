@@ -17,9 +17,10 @@ pub(super) fn safety(app: &App) -> Vec<Row> {
             "CRITICAL: stop and report",
             "e Evidence; acknowledgment cannot restore data",
         ),
-        JobState::Unknown if job.plan.approved_sftp_route().is_some() => {
-            ("UNKNOWN: retry blocked", "e Evidence · x Reconcile")
-        }
+        JobState::Unknown if job.plan.approved_sftp_route().is_some() => (
+            "UNKNOWN: retry blocked",
+            "e Evidence · x Inspect recovery paths",
+        ),
         JobState::Unknown => (
             "UNKNOWN: safe exit/retry blocked",
             "Inspect e Evidence; exit remains blocked",
@@ -107,6 +108,11 @@ fn result_rows(job: &Job, summary: &crate::operations::JobSummary) -> Vec<Row> {
         )
         .single_line()
     }));
+    if summary.sftp_stage_pending && job.state != JobState::Unknown {
+        rows.push(
+            Row::styled("Stage cleanup unconfirmed · e Evidence", Role::Warning).single_line(),
+        );
+    }
     if summary.omitted_groups > 0 {
         rows.push(
             Row::styled(

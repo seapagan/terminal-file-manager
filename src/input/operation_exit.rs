@@ -3,6 +3,10 @@ use crate::operations::{Dialog, Intent};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 
 pub(super) fn request(controller: &mut Controller, save: bool) {
+    if controller.app.operations.sftp_exit_publication.is_some() {
+        return;
+    }
+    controller.app.operations.sftp_exit_error = None;
     let snapshot = match save
         .then(|| crate::session::NavigationSession::capture(&controller.app))
         .transpose()
@@ -72,29 +76,35 @@ fn stopped_after_incident(controller: &mut Controller, save: bool) {
 }
 
 pub(super) fn sftp_exit(controller: &mut Controller, save: bool, event: &Event) -> Option<Dialog> {
-    if let Event::Key(key) = event
-        && key.kind == KeyEventKind::Press
-        && key.modifiers.is_empty()
-    {
-        match key.code {
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('r') => return stay(controller),
-            KeyCode::F(10)
-                if !controller.app.operations.active()
-                    && !controller.app.operations.unknown_native()
-                    && controller.app.operations.needs_sftp_exit_report() =>
-            {
-                controller.app.operations.sftp_exit_report = Some(save);
-                return None;
-            }
-            _ => {}
-        }
+    if controller.app.operations.sftp_exit_publication.is_some() {
+        return Some(Dialog::SftpExit { save });
     }
-    Some(Dialog::SftpExit { save })
+    let Event::Key(key) = event else {
+        return Some(Dialog::SftpExit { save });
+    };
+    if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() {
+        return Some(Dialog::SftpExit { save });
+    }
+    let state = &mut controller.app.operations;
+    match key.code {
+        KeyCode::Esc | KeyCode::Enter | KeyCode::Char('r') => stay(controller),
+        KeyCode::Char('q') if state.sftp_exit_error.is_some() && state.can_save_sftp_report() => {
+            controller.save_session = save;
+            controller.quit = true;
+            None
+        }
+        KeyCode::F(10) if state.can_save_sftp_report() => {
+            state.sftp_exit_report = Some(save);
+            None
+        }
+        _ => Some(Dialog::SftpExit { save }),
+    }
 }
 
 fn stay(controller: &mut Controller) -> Option<Dialog> {
     controller.app.operations.waiting_exit = None;
     controller.app.operations.inspect_sftp_on_exit = false;
+    controller.app.operations.sftp_exit_error = None;
     controller.app.operations.exit_snapshot = None;
     None
 }

@@ -206,6 +206,18 @@ impl SftpPath {
         &self.namespace.identity.host_key
     }
 
+    pub(super) fn identity_summary(&self) -> String {
+        use crate::ssh::Authentication;
+        let authentication = match &self.namespace.identity.authentication {
+            Authentication::Password => "password".into(),
+            Authentication::Key(key) => format!("key {key}"),
+            Authentication::Interactive => "keyboard-interactive".into(),
+            Authentication::KeyMfa(key) => format!("key {key} with MFA"),
+            Authentication::PasswordMfa => "password with MFA".into(),
+        };
+        format!("host key {}, {authentication}", self.host_fingerprint())
+    }
+
     /// Exact protocol bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.raw

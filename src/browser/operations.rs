@@ -23,7 +23,7 @@ pub(super) fn collect(controller: &mut Controller, queue: &mut Queue, pool: &mut
         }
         changed = true;
     }
-    changed | inspect_sftp_on_exit(controller, queue, pool)
+    changed | inspect_sftp_on_exit(controller, queue, pool) | collect_sftp_exit(controller)
 }
 
 #[cfg(test)]
@@ -174,7 +174,7 @@ fn reconcile(
     }
     let record = job
         .record
-        .as_ref()
+        .as_deref()
         .filter(|record| record.reconcilable())
         .ok_or_else(|| {
             std::io::Error::other("Only a stopped job with recovery evidence can be inspected")
@@ -187,8 +187,12 @@ fn reconcile(
     }?;
     job.state = crate::operations::JobState::Queued;
     job.progress = None;
-    controller.app.status =
-        format!("Job {id}: checking retained identities and owned staging").into();
+    controller.app.status = if job.plan.approved_sftp_route().is_some() {
+        format!("Job {id}: inspecting recovery paths")
+    } else {
+        format!("Job {id}: checking retained identities and owned staging")
+    }
+    .into();
     Ok(())
 }
 
@@ -344,18 +348,51 @@ pub(super) fn inspect_sftp_on_exit(
     true
 }
 
-pub(super) fn finish_sftp_exit(controller: &mut Controller, config: Option<&std::path::Path>) {
+pub(super) fn start_sftp_exit(
+    controller: &mut Controller,
+    config: Option<&std::path::Path>,
+    pool: &Pool,
+) {
     let state = &mut controller.app.operations;
     let Some(save) = state.sftp_exit_report.take() else {
         return;
     };
-    if state.active() || state.unknown_native() || !state.needs_sftp_exit_report() {
+    if !state.can_save_sftp_report() {
         state.dialog = Some(Dialog::Exit { save });
         return;
     }
-    let result = config
-        .ok_or_else(|| std::io::Error::other("TFM data directory unavailable"))
-        .and_then(|path| crate::operations::write_exit_report(path, &state.history));
+    state.dialog = Some(Dialog::SftpExit { save });
+    state.sftp_exit_error = None;
+    let (Some(config), Some(runtime)) = (config, pool.operation_runtime()) else {
+        state.sftp_exit_error =
+            Some("Recovery report directory or background worker unavailable".into());
+        return;
+    };
+    let config = config.to_owned();
+    let jobs = crate::operations::exit_report_jobs(&state.history);
+    let (send, result) = tokio::sync::oneshot::channel();
+    runtime.spawn_blocking(move || {
+        let _ = send.send(crate::operations::write_exit_report(&config, &jobs));
+    });
+    state.sftp_exit_publication = Some(crate::operations::ReportPublication {
+        save_session: save,
+        result,
+    });
+}
+
+fn collect_sftp_exit(controller: &mut Controller) -> bool {
+    use tokio::sync::oneshot::error::TryRecvError;
+    let state = &mut controller.app.operations;
+    let Some(publication) = &mut state.sftp_exit_publication else {
+        return false;
+    };
+    let result = match publication.result.try_recv() {
+        Ok(result) => result,
+        Err(TryRecvError::Empty) => return false,
+        Err(TryRecvError::Closed) => Err(std::io::Error::other("Report worker stopped")),
+    };
+    let save = publication.save_session;
+    state.sftp_exit_publication = None;
     match result {
         Ok(_) => {
             controller.save_session = save;
@@ -363,10 +400,8 @@ pub(super) fn finish_sftp_exit(controller: &mut Controller, config: Option<&std:
         }
         Err(error) => {
             state.dialog = Some(Dialog::SftpExit { save });
-            controller.app.notify(
-                crate::notifications::Severity::Error,
-                format!("Could not save the SFTP recovery report: {error}"),
-            );
+            state.sftp_exit_error = Some(error.to_string());
         }
     }
+    true
 }

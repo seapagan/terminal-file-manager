@@ -2,7 +2,7 @@ use crate::{
     app::App,
     color::Role,
     fs::{Entry, EntryKind},
-    operations::{Dialog, Operation, OperationDialog, Recovery},
+    operations::{Dialog, Operation, OperationDialog},
 };
 
 pub(super) type Row = crate::ui::modal::Row<usize>;
@@ -67,6 +67,15 @@ pub(super) fn rows(app: &App) -> Vec<Row> {
 }
 
 fn sftp_exit(app: &App) -> Vec<Row> {
+    if app.operations.sftp_exit_publication.is_some() {
+        return vec![Row::plain("Saving the private recovery report…")];
+    }
+    if let Some(error) = &app.operations.sftp_exit_error {
+        return vec![Row::styled(
+            format!("Could not save the private recovery report: {error}"),
+            Role::Error,
+        )];
+    }
     let mut rows = vec![Row::plain(
         "Exit saves a private recovery report and preserves unverified stages.",
     )];
@@ -81,21 +90,9 @@ fn sftp_exit(app: &App) -> Vec<Row> {
             "Checking retained paths through trusted SSH connections.",
         ));
     }
-    for entry in app.operations.sftp_recovery_entries() {
-        rows.push(Row::plain(format!("Source: {}", entry.source)));
-        if let Some(destination) = &entry.destination {
-            rows.push(Row::plain(format!("Destination: {destination}")));
-        }
-        for evidence in entry.recovery.iter().flat_map(Recovery::sftp_evidence) {
-            rows.push(Row::styled(
-                format!("{:?} at {:?}", entry.outcome, evidence.phase),
-                Role::Warning,
-            ));
-            if let Some(stage) = &evidence.stage {
-                rows.push(Row::plain(format!("{}: {stage}", evidence.path_label())));
-            }
-        }
-    }
+    rows.push(Row::plain(
+        "Jobs Evidence shows recovery paths and receipts.",
+    ));
     rows
 }
 

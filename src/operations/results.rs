@@ -127,6 +127,7 @@ pub struct EntryResult {
     pub created_directory: bool,
     /// Observed destination for resuming an incomplete directory transfer.
     pub retry_directory: Option<Box<RetryDirectory>>,
+    pub inspection: Option<Box<super::RecoveryInspection>>,
     pub detail: String,
 }
 
@@ -150,6 +151,7 @@ impl EntryResult {
             destination_committed: false,
             created_directory: false,
             retry_directory: None,
+            inspection: None,
             detail: String::new(),
         }
     }

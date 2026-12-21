@@ -514,4 +514,4 @@ fn delete_retry_cannot_preview_or_authorize_a_replaced_original_root() {
 mod reconciliation_summary_tests;
 
 #[path = "sftp_exit_tests.rs"]
-mod sftp_exit_tests;
+pub(super) mod sftp_exit_tests;

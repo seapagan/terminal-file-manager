@@ -136,6 +136,7 @@ fn incident() -> (tempfile::TempDir, Controller) {
                 destination_committed: false,
                 created_directory: false,
                 retry_directory: None,
+                inspection: None,
                 detail: "Retained safety incident".into(),
                 trash: None,
                 recovery: None,

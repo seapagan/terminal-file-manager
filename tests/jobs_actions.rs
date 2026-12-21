@@ -71,11 +71,14 @@ fn job(
         state,
         plan: plan.clone(),
         retry_eligible: matches!(state, JobState::Failed | JobState::Partial),
-        record: Some(if state == JobState::Unknown {
-            unknown.clone()
-        } else {
-            Record::default()
-        }),
+        record: Some(
+            if state == JobState::Unknown {
+                unknown.clone()
+            } else {
+                Record::default()
+            }
+            .into(),
+        ),
         options: Default::default(),
         progress: None,
         started: now,
@@ -471,7 +474,7 @@ fn narrow_hints_are_informational_and_follow_safe_exit_eligibility() {
         assert!(!text.contains("x Reconcile"));
     }
     c.app.operations.waiting_exit = None;
-    c.app.operations.history[4].record = Some(Record::default());
+    c.app.operations.history[4].record = Some(Record::default().into());
     let (terminal, _) = draw(&c.app, (40, 15), ColorLevel::NoColor);
     let text: String = terminal
         .backend()

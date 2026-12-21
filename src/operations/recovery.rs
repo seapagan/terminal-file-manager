@@ -12,7 +12,8 @@ use std::{
 };
 
 mod remote;
-pub use remote::{SftpRecovery, SftpRecoveryPhase};
+pub(crate) use remote::visit_evidence;
+pub use remote::{RecoveryInspection, SftpRecovery, SftpRecoveryPhase};
 
 /// Backend-specific evidence retained by the existing job record.
 #[derive(Clone, Debug)]
@@ -75,7 +76,7 @@ impl Recovery {
     }
 }
 
-pub(crate) use remote::write_exit_report;
+pub(crate) use remote::{exit_report_jobs, write_exit_report};
 pub(super) use remote::{inspect_sftp, sftp_recovery_pending};
 
 /// Exact ownership evidence survives uncertain cleanup; display text is never parsed as a path.

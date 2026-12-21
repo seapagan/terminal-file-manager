@@ -1,4 +1,6 @@
+use super::inspection::PathState;
 use super::*;
+use crate::operations::Recovery;
 use crate::{
     fs::EntryKind,
     operations::Record,
@@ -107,6 +109,7 @@ fn unresolved(
         destination_committed: false,
         created_directory: false,
         retry_directory: None,
+        inspection: None,
         bytes: 3,
         checksum_verified: false,
         detail: "Publication reply lost".into(),
@@ -139,14 +142,10 @@ async fn reconciliation_observes_native_paths_without_inventing_a_remote_acknowl
     inspect_sftp(&mut record, &[], &AtomicBool::new(false)).await;
     let entry = &record.entries[0];
     assert_eq!(entry.outcome, Outcome::OutcomeUnknown);
-    assert!(entry.detail.contains("Stage absent when inspected"));
-    assert!(entry.detail.contains("Source present"));
-    assert!(entry.detail.contains("3 bytes"));
-    assert!(
-        entry
-            .detail
-            .contains("Destination trusted access unavailable")
-    );
+    let inspection = entry.inspection.as_ref().unwrap();
+    assert_eq!(inspection.stage, Some(PathState::Absent));
+    assert_eq!(inspection.source, PathState::Present("file", Some(3)));
+    assert_eq!(inspection.destination, Some(PathState::AccessUnavailable));
     assert_eq!(fs::read(source).unwrap(), b"abc");
 }
 
@@ -171,6 +170,7 @@ async fn native_rename_inspection_without_trusted_access_keeps_ack_and_both_path
         destination_committed: false,
         created_directory: false,
         retry_directory: None,
+        inspection: None,
         bytes: 0,
         checksum_verified: false,
         detail: "SFTP rename acknowledged but result not verified".into(),
@@ -193,10 +193,13 @@ async fn native_rename_inspection_without_trusted_access_keeps_ack_and_both_path
     assert!(record.unresolved() && record.reconcilable());
     assert_eq!(entry.source, source);
     assert_eq!(entry.destination, Some(destination));
-    assert!(entry.detail.contains("Stage not recorded. Source trusted access unavailable. Destination trusted access unavailable."));
-    let mut report = String::new();
-    render_entry(&mut report, entry);
-    assert!(report.contains("Phase: NativeRename; last acknowledged: Some(NativeRename)"));
+    let inspection = entry.inspection.as_ref().unwrap();
+    assert_eq!(inspection.source, PathState::AccessUnavailable);
+    assert_eq!(inspection.destination, Some(PathState::AccessUnavailable));
+    assert_eq!(inspection.stage, None);
+    let report = evidence_text(entry);
+    assert!(report.contains("Phase: NativeRename"));
+    assert!(report.contains("Last acknowledged: NativeRename"));
     assert!(report.contains("/from/name-%FF") && report.contains("/to/name-%FF"));
     assert!(!report.contains("  Stage:"));
 }
@@ -227,15 +230,22 @@ async fn trusted_remote_inspection_reports_each_path_without_resolving_publicati
     inspect_sftp(&mut record, &leases, &AtomicBool::new(false)).await;
     assert_read_only_observations(&record);
 
+    record.entries[0].outcome = Outcome::Failed;
+    inspect_sftp(&mut record, &leases, &AtomicBool::new(false)).await;
+    assert_eq!(record.entries[0].outcome, Outcome::Failed);
+    assert!(record.reconcilable() && !record.unresolved());
+
     let entry = &mut record.entries[0];
+    entry.outcome = Outcome::OutcomeUnknown;
     entry.source = remote(b"/from/unresponsive");
     inspect_sftp(&mut record, &leases, &AtomicBool::new(false)).await;
     let entry = &record.entries[0];
     assert_eq!(entry.outcome, Outcome::OutcomeUnknown);
-    assert!(
-        entry
-            .detail
-            .ends_with("SFTP recovery inspection timed out. Outcome remains unknown.")
+    let observation = entry.inspection.as_deref().unwrap();
+    assert_eq!(observation.source, PathState::TimedOut);
+    assert_eq!(
+        observation.stage,
+        Some(PathState::Failed(io::ErrorKind::PermissionDenied))
     );
 
     drop(leases);
@@ -251,14 +261,16 @@ async fn trusted_remote_inspection_reports_each_path_without_resolving_publicati
 fn assert_read_only_observations(record: &Record) {
     let entry = &record.entries[0];
     assert_eq!(entry.outcome, Outcome::OutcomeUnknown);
-    assert!(entry.detail.contains("Stage could not be inspected"));
-    assert!(entry.detail.contains("Source absent when inspected"));
-    assert!(
-        entry
-            .detail
-            .contains("Destination present (File, size Some(3))")
+    let inspection = entry.inspection.as_ref().unwrap();
+    assert_eq!(
+        inspection.stage,
+        Some(PathState::Failed(io::ErrorKind::PermissionDenied))
     );
-    assert!(entry.detail.contains("Outcome remains unknown"));
+    assert_eq!(inspection.source, PathState::Absent);
+    assert_eq!(
+        inspection.destination,
+        Some(PathState::Present("file", Some(3)))
+    );
     let Some(Recovery::Sftp(evidence)) = &entry.recovery else {
         panic!("inspection lost the recovery receipt");
     };
@@ -323,37 +335,37 @@ fn exit_report_records_exact_deletion_uncertainty_and_omits_unrelated_jobs() {
     })));
     let mut plan = Plan::mkdir(root.path().join("unused"));
     plan.operation = Operation::Delete;
-    let job = |id, state, record| Job {
-        presentation: None,
-        retry_eligible: false,
-        id,
-        plan: plan.clone(),
-        options: Default::default(),
-        state,
-        record,
-        progress: None,
-        started: std::time::UNIX_EPOCH,
-        finished: None,
-        retry_of: None,
-    };
     let history = [
-        job(1, JobState::Queued, None),
-        job(2, JobState::Completed, Some(Record::default())),
-        job(
+        report_job(&plan, 1, JobState::Queued, None),
+        report_job(
+            &plan,
+            2,
+            JobState::Completed,
+            Some(Record::default().into()),
+        ),
+        report_job(
+            &plan,
             3,
             JobState::Unknown,
-            Some(Record {
-                entries: vec![unknown],
-            }),
+            Some(
+                Record {
+                    entries: vec![unknown],
+                }
+                .into(),
+            ),
         ),
     ];
 
-    let path = write_exit_report(&root.path().join("config.toml"), &history).unwrap();
+    let path = write_exit_report(
+        &root.path().join("config.toml"),
+        &exit_report_jobs(&history),
+    )
+    .unwrap();
     let report = fs::read_to_string(path).unwrap();
 
     assert!(report.contains("Job 3 (Delete)"));
     assert!(report.contains("/selected/tree/link-%FF"));
-    assert!(report.contains("Phase: PermanentDeletion; last acknowledged: None"));
+    assert!(report.contains("Phase: PermanentDeletion"));
     assert!(!report.contains("Job 1") && !report.contains("Job 2"));
     assert!(!report.contains("  Stage:"));
 }
@@ -378,18 +390,45 @@ async fn uncertain_trash_receipt_records_both_recovery_paths_and_retains_unknown
     inspect_sftp(&mut record, &[], &AtomicBool::new(false)).await;
 
     let entry = &record.entries[0];
-    let mut report = String::new();
-    render_entry(&mut report, entry);
+    let report = evidence_text(entry);
     assert!(record.unresolved());
-    assert!(
-        entry
-            .detail
-            .contains("Recovery metadata trusted access unavailable")
+    assert_eq!(
+        entry.inspection.as_ref().unwrap().stage,
+        Some(PathState::AccessUnavailable)
     );
     assert!(report.contains("Source: sftp://fixture@host:22/selected/link-%FF"));
     assert!(report.contains("Destination: sftp://fixture@host:22/trash/files/tfm-12"));
     assert!(
         report.contains("Recovery metadata: sftp://fixture@host:22/trash/info/tfm-12.trashinfo")
     );
-    assert!(report.contains("Phase: TrashRename; last acknowledged: Some(TrashMetadata)"));
+    assert!(report.contains("Phase: TrashRename"));
+    assert!(report.contains("Last acknowledged: TrashMetadata"));
+}
+
+fn report_job(
+    plan: &crate::operations::Plan,
+    id: u64,
+    state: crate::operations::JobState,
+    record: Option<std::sync::Arc<Record>>,
+) -> Job {
+    Job {
+        presentation: None,
+        retry_eligible: false,
+        id,
+        plan: plan.clone(),
+        options: Default::default(),
+        state,
+        record,
+        progress: None,
+        started: std::time::UNIX_EPOCH,
+        finished: None,
+        retry_of: None,
+    }
+}
+
+fn evidence_text(entry: &EntryResult) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    visit_evidence(entry, |label, value| writeln!(text, "  {label}: {value}")).unwrap();
+    text
 }

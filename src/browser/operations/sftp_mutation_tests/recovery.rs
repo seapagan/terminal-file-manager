@@ -59,7 +59,8 @@ fn inspect_lost_delete(session: crate::ssh::Session, peer: DeletionPeer) {
     assert_jobs_evidence(&mut c);
     assert_exit_inspection(&mut c, &mut queue, &pool, id);
     key(&mut c, KeyCode::F(10));
-    finish_sftp_exit(&mut c, Some(&root.path().join("config.toml")));
+    start_sftp_exit(&mut c, Some(&root.path().join("config.toml")), &pool);
+    super::super::tests::sftp_exit_tests::await_report(&mut c);
     assert!(c.quit);
     assert_report(root.path());
     assert!(queue.next(Duration::ZERO).is_none());
@@ -68,7 +69,11 @@ fn inspect_lost_delete(session: crate::ssh::Session, peer: DeletionPeer) {
 
 fn assert_jobs_evidence(c: &mut Controller) {
     c.app.operations.show_history = true;
-    assert_screen(c, 120, &["UNKNOWN: retry blocked", "x Reconcile"]);
+    assert_screen(
+        c,
+        120,
+        &["UNKNOWN: retry blocked", "x Inspect recovery paths"],
+    );
     assert_screen(c, 29, &["UNKNOWN: no retry"]);
     key(c, KeyCode::Char('e'));
     key(c, KeyCode::PageDown);
@@ -104,10 +109,10 @@ fn assert_exit_inspection(c: &mut Controller, queue: &mut Queue, pool: &Pool, id
 
     assert_eq!(acknowledge(c, queue, Decision::Skip), id);
     assert_unknown(c);
-    assert!(
-        c.app.operations.history[0].record.as_ref().unwrap().entries[0]
-            .detail
-            .contains("trusted access unavailable")
+    let entry = &c.app.operations.history[0].record.as_ref().unwrap().entries[0];
+    assert_eq!(
+        entry.inspection.as_ref().unwrap().source.to_string(),
+        "trusted access unavailable"
     );
 }
 

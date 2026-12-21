@@ -189,6 +189,7 @@ fn record(plan: &Plan, outcome: Outcome) -> Record {
             destination_committed: false,
             created_directory: false,
             retry_directory: None,
+            inspection: None,
             detail: String::new(),
         }],
     }

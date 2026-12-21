@@ -78,9 +78,17 @@ fn incident_exit(state: &State, typed: &str, narrow: bool) -> Vec<Button> {
 }
 
 fn sftp_exit(state: &State) -> Vec<Button> {
-    let mut buttons = vec![("Esc Stay", KeyCode::Esc)];
-    if !state.active() {
-        buttons.push(("F10 Save report and exit", KeyCode::F(10)));
+    if state.sftp_exit_publication.is_some() {
+        return Vec::new();
+    }
+    let mut buttons = vec![("Esc Return to TFM", KeyCode::Esc)];
+    if state.can_save_sftp_report() {
+        if state.sftp_exit_error.is_some() {
+            buttons.push(("F10 Retry report", KeyCode::F(10)));
+            buttons.push(("q Exit without report", KeyCode::Char('q')));
+        } else {
+            buttons.push(("F10 Save report and exit", KeyCode::F(10)));
+        }
     }
     buttons
 }
@@ -209,7 +217,16 @@ fn history_recovery_controls(state: &State, job: &Job, narrow: bool, buttons: &m
         return;
     }
     if job.can_reconcile() {
-        buttons.push(("x Reconcile", KeyCode::Char('x')));
+        let label = if job.plan.approved_sftp_route().is_some() {
+            if narrow {
+                "x Inspect paths"
+            } else {
+                "x Inspect recovery paths"
+            }
+        } else {
+            "x Reconcile"
+        };
+        buttons.push((label, KeyCode::Char('x')));
     }
     if state.suspended_dialog.is_none() && job.can_retry() {
         buttons.push((
