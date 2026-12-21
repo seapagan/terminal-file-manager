@@ -1,52 +1,26 @@
 use super::{EntryResult, Outcome, Plan, Record};
 
 pub(in crate::operations) fn unsuccessful(plan: &Plan, outcome: Outcome, detail: &str) -> Record {
-    let mut record = Record {
-        entries: plan
-            .operands
+    let entries = if plan.operation.creates_entry() {
+        plan.creation_result().into_iter().collect()
+    } else {
+        plan.operands
             .iter()
             .filter_map(|entry| {
-                let (source, destination) = if plan.sftp.is_some() {
-                    (
-                        plan.operation_source(entry).ok()?,
-                        plan.operation_target(entry).ok().flatten(),
-                    )
+                let mut result = EntryResult::new(plan.operation_source(entry).ok()?, entry.kind);
+                result.destination = if plan.sftp.is_some() {
+                    plan.operation_target(entry).ok().flatten()
                 } else {
-                    (
-                        entry.local_path().clone().into(),
-                        plan.destination.clone().map(Into::into),
-                    )
+                    plan.destination.clone().map(Into::into)
                 };
-                Some(EntryResult {
-                    recovery: None,
-                    trash: None,
-                    source,
-                    destination,
-                    kind: entry.kind,
-                    outcome,
-                    bytes: 0,
-                    checksum_verified: false,
-                    destination_committed: false,
-                    created_directory: false,
-                    detail: detail.into(),
-                })
+                Some(result)
             })
-            .collect(),
+            .collect()
     };
-    if record.entries.is_empty() {
-        record.entries.push(EntryResult {
-            recovery: None,
-            trash: None,
-            source: plan.destination.clone().unwrap_or_default().into(),
-            destination: plan.destination.clone().map(Into::into),
-            kind: crate::fs::EntryKind::Directory,
-            outcome,
-            bytes: 0,
-            checksum_verified: false,
-            destination_committed: false,
-            created_directory: false,
-            detail: detail.into(),
-        });
+    let mut record = Record { entries };
+    for entry in &mut record.entries {
+        entry.outcome = outcome;
+        entry.detail = detail.into();
     }
     record
 }

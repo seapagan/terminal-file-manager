@@ -124,7 +124,7 @@ impl<T: TransferTransport> Worker<'_, T> {
     ) -> Result<Option<(OperationPath, Option<Item>)>> {
         let age = modified_order(&source.entry, &previous.entry);
         let decision = if committed {
-            protected_conflict(self.notify, &source.entry, &previous.entry)
+            protected_conflict(self.notify, source, &previous)
         } else {
             conflict_decision(
                 &mut self.policies,
@@ -132,6 +132,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                 &source.entry,
                 &previous.entry,
                 age.is_some(),
+                Some([&source.path, &previous.path]),
             )
         };
         self.check_cancel()?;
@@ -201,12 +202,13 @@ fn renamed_child(parent: &OperationPath, name: &str) -> Result<OperationPath> {
 
 fn protected_conflict(
     notify: &mut dyn FnMut(Event) -> Decision,
-    source: &Entry,
-    previous: &Entry,
+    source: &Item,
+    previous: &Item,
 ) -> Decision {
     let decision = notify(Event::Conflict {
-        source: Box::new(source.clone()),
-        destination: Box::new(previous.clone()),
+        source: Box::new(source.entry.clone()),
+        destination: Box::new(previous.entry.clone()),
+        paths: Some(Box::new([source.path.clone(), previous.path.clone()])),
         replace_available: false,
         newer_available: false,
     });

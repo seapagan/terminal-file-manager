@@ -51,6 +51,7 @@ pub enum Event {
     Conflict {
         source: Box<Entry>,
         destination: Box<Entry>,
+        paths: Option<Box<[super::OperationPath; 2]>>,
         replace_available: bool,
         newer_available: bool,
     },
@@ -125,6 +126,24 @@ pub struct EntryResult {
     pub destination_committed: bool,
     pub created_directory: bool,
     pub detail: String,
+}
+
+impl EntryResult {
+    pub(super) fn new(source: super::OperationPath, kind: EntryKind) -> Self {
+        Self {
+            source,
+            kind,
+            recovery: None,
+            trash: None,
+            destination: None,
+            outcome: Outcome::Completed,
+            bytes: 0,
+            checksum_verified: false,
+            destination_committed: false,
+            created_directory: false,
+            detail: String::new(),
+        }
+    }
 }
 
 /// Recursive inventory was validated before the single top-level Trash move.

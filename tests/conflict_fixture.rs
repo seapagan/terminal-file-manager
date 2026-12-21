@@ -40,6 +40,7 @@ pub fn fixture() -> (tempfile::TempDir, App, Receiver<Decision>) {
         event: Event::Conflict {
             source: Box::new(entries.remove(0)),
             destination: Box::new(entries.remove(0)),
+            paths: None,
             replace_available: true,
             newer_available: true,
         },

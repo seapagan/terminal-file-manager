@@ -9,7 +9,8 @@ impl Plan {
             return Err(invalid("Expected a copy or move operation"));
         }
         if pane.is_remote() {
-            operations::backend::capture_sftp_operands(pane, operation, None)
+            let operands = operations::backend::capture_sftp_operands(pane)?;
+            Ok(Self::from_parts(operation, operands, None, None))
         } else {
             Self::capture(pane, operation, Some(pane.local_path().clone()))
         }

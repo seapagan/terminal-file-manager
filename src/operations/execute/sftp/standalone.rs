@@ -3,37 +3,25 @@ use super::*;
 
 impl<T: TransferTransport> Worker<'_, T> {
     pub(super) async fn create_entry(&mut self) {
-        let route = self.plan.sftp.as_ref().expect("approved creation plan");
-        let root = route
-            .destination
-            .as_ref()
-            .expect("approved creation directory");
-        let kind = if self.plan.operation == Operation::Mkdir {
-            EntryKind::Directory
-        } else {
-            EntryKind::File
+        let Some(mut result) = self.plan.creation_result() else {
+            return;
         };
-        let mut result = entry_result(OperationPath::Sftp(root.clone()), kind);
-        let outcome = self.create_at(&mut result).await;
+        let OperationPath::Sftp(target) = result.source.clone() else {
+            unreachable!("approved SFTP creation")
+        };
+        let outcome = self.create_at(&target, &mut result).await;
         finish_result(&mut result, outcome);
         self.push_result(result);
     }
 
-    async fn create_at(&mut self, result: &mut EntryResult) -> Result<()> {
+    async fn create_at(&mut self, target: &SftpPath, result: &mut EntryResult) -> Result<()> {
         self.check_cancel()?;
-        let target = self
-            .plan
-            .sftp_mutation_target()?
-            .ok_or_else(|| invalid("Missing SFTP creation target"))?;
         let path = OperationPath::Sftp(target.clone());
-        result.source = path.clone();
-        result.destination = Some(path.clone());
-
         if self.inspect(&path).await?.is_some() {
             return Err(safety::changed("SFTP destination already exists"));
         }
         if self.plan.operation == Operation::CreateFile {
-            return T::create_empty(self, &target, result).await;
+            return T::create_empty(self, target, result).await;
         }
         self.create_remote_directory(&path, None, result)
             .await

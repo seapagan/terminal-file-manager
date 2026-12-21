@@ -83,6 +83,7 @@ fn conflict(c: &mut Controller, root: &std::path::Path) -> mpsc::Receiver<Decisi
         event: JobEvent::Conflict {
             source: Box::new(terminal_file_manager::fs::inspect(&root.join("source"))),
             destination: Box::new(terminal_file_manager::fs::inspect(&root.join("target"))),
+            paths: None,
             replace_available: true,
             newer_available: true,
         },

@@ -113,6 +113,7 @@ fn conflict(
         event: JobEvent::Conflict {
             source: Box::new(source.clone()),
             destination: Box::new(destination.clone()),
+            paths: None,
             replace_available: true,
             newer_available: true,
         },

@@ -250,6 +250,7 @@ fn conflict_arrival_consumes_the_event_before_any_conflict_choice() {
             event: OperationEvent::Conflict {
                 source: Box::new(c.app.panes[0].entries[0].clone()),
                 destination: Box::new(c.app.panes[0].entries[1].clone()),
+                paths: None,
                 replace_available: true,
                 newer_available: true,
             },
@@ -327,6 +328,7 @@ fn priority_transition_consumes_mouse_and_hover() {
             event: OperationEvent::Conflict {
                 source: Box::new(c.app.panes[0].entries[0].clone()),
                 destination: Box::new(c.app.panes[0].entries[1].clone()),
+                paths: None,
                 replace_available: true,
                 newer_available: true,
             },

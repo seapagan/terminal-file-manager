@@ -241,6 +241,7 @@ fn selection_resets_detail_scroll_and_leaves_enter_conflict_routing_intact() {
         event: terminal_file_manager::operations::Event::Conflict {
             source: Box::new(entry.clone()),
             destination: Box::new(entry),
+            paths: None,
             replace_available: true,
             newer_available: false,
         },

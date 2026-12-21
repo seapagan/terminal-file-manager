@@ -13,19 +13,18 @@ impl Plan {
     pub fn capture_sftp_mutation(pane: &Pane, operation: Operation) -> io::Result<Self> {
         let (endpoint, identity, raw) = pane.sftp_operation_location()?;
         let root = SftpPath::new(endpoint.clone(), identity.clone(), raw)?;
-        let mut plan = if operation.creates_entry() {
-            Self::mkdir(Default::default())
+        let operands = if operation.creates_entry() {
+            Vec::new()
         } else {
-            backend::capture_sftp_operands(pane, operation, None)?
+            backend::capture_sftp_operands(pane)?
         };
-        plan.operation = operation;
-        plan.destination = None;
-        plan.sftp = Some(backend::SftpPlan {
+        let route = backend::SftpPlan {
             destination: names_destination(operation).then(|| root.clone()),
             source: Some(root),
             route: SftpRoute::Standalone,
             options: Default::default(),
-        });
+        };
+        let plan = Self::from_parts(operation, operands, None, Some(route));
         plan.validate_sftp_mutation_sources()?;
         Ok(plan)
     }

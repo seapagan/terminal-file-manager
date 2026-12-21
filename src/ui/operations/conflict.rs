@@ -50,12 +50,14 @@ pub(super) fn layout(app: &App, terminal: Rect) -> Option<Layout> {
         source,
         destination,
         newer_available,
+        paths,
         ..
     } = &conflict.event
     else {
         return None;
     };
-    let desired = preferred_width(source, destination, *newer_available)
+    let sides = [source.as_ref(), destination.as_ref()];
+    let desired = preferred_width(sides, paths.as_deref(), *newer_available)
         .saturating_add(6)
         .min(terminal.width);
     let available = Rect {
@@ -75,32 +77,51 @@ pub(super) fn layout(app: &App, terminal: Rect) -> Option<Layout> {
     let width = spec.measure(available, |_| 0).body.width;
     let header = content::wrapped(header(source, destination, width), width);
     let rows = content::wrapped(
-        comparison(source, destination, *newer_available, width),
+        comparison(sides, paths.as_deref(), *newer_available, width),
         width,
     );
     let footer = content::wrapped(footer(source, destination, *newer_available), width);
     spec.pinned_rows = header.len() as u16;
     spec.footer_rows = footer.len() as u16;
     let mut shell = spec.measure(available, |_| rows.len());
-    let readable = shell.pinned.height == spec.pinned_rows
-        && shell.body.width > 0
-        && usize::from(shell.body.height) >= rows.len();
-    for action in &mut shell.actions {
-        if matches!(
-            action.action.key,
-            crossterm::event::KeyCode::Char('r' | 'n')
-        ) {
-            action.action.enabled &= readable;
-        }
-    }
+    require_readable_comparison(&mut shell, rows.len(), spec.pinned_rows);
     Some(Layout::measured(app, shell, header, footer, rows))
 }
 
-fn preferred_width(source: &Entry, destination: &Entry, trusted: bool) -> u16 {
+fn require_readable_comparison(
+    shell: &mut crate::ui::modal::Layout<super::OperationTarget>,
+    rows: usize,
+    pinned: u16,
+) {
+    let readable = shell.pinned.height == pinned
+        && shell.body.width > 0
+        && usize::from(shell.body.height) >= rows;
+    for action in shell.actions.iter_mut().filter(|action| {
+        matches!(
+            action.action.key,
+            crossterm::event::KeyCode::Char('r' | 'n')
+        )
+    }) {
+        action.action.enabled &= readable;
+    }
+}
+
+type Paths = [crate::operations::OperationPath; 2];
+
+fn preferred_width(sides: [&Entry; 2], paths: Option<&Paths>, trusted: bool) -> u16 {
+    let [source, destination] = sides;
     let root = shared_root(source, destination);
-    let column = [source, destination]
+    let column = sides
         .into_iter()
-        .flat_map(|entry| facts(entry, root.as_deref(), u16::MAX))
+        .enumerate()
+        .flat_map(|(index, entry)| {
+            facts(
+                entry,
+                paths.map(|paths| &paths[index]),
+                root.as_deref(),
+                u16::MAX,
+            )
+        })
         .map(|(_, value, _)| modal::width(&value))
         .max()
         .unwrap_or(0)
@@ -139,18 +160,27 @@ fn header(source: &Entry, destination: &Entry, width: u16) -> Vec<Row> {
     rows
 }
 
-fn comparison(source: &Entry, destination: &Entry, trusted: bool, width: u16) -> Vec<Row> {
+fn comparison(sides: [&Entry; 2], paths: Option<&Paths>, trusted: bool, width: u16) -> Vec<Row> {
+    let [source, destination] = sides;
     let root = shared_root(source, destination);
-    let mut rows = if width >= 59 {
-        columns(source, destination, root.as_deref(), width)
+    let column = if width >= 59 {
+        (width - 13) / 2
     } else {
-        let mut rows = section("Incoming (source)", source, root.as_deref(), width);
-        rows.extend(section(
-            "Existing (destination)",
-            destination,
+        width.saturating_sub(10)
+    };
+    let [incoming, existing] = [0, 1].map(|index| {
+        facts(
+            sides[index],
+            paths.map(|paths| &paths[index]),
             root.as_deref(),
-            width,
-        ));
+            column,
+        )
+    });
+    let mut rows = if width >= 59 {
+        columns(incoming, existing, column)
+    } else {
+        let mut rows = section("Incoming (source)", incoming);
+        rows.extend(section("Existing (destination)", existing));
         rows
     };
     rows.push(Row::key_value(
@@ -160,8 +190,9 @@ fn comparison(source: &Entry, destination: &Entry, trusted: bool, width: u16) ->
     rows
 }
 
-fn columns(source: &Entry, destination: &Entry, root: Option<&Path>, width: u16) -> Vec<Row> {
-    let column = (width - 13) / 2;
+type Facts = [(&'static str, String, Role); 4];
+
+fn columns(incoming: Facts, existing: Facts, column: u16) -> Vec<Row> {
     let mut rows = vec![pair(
         "",
         "Incoming (source)",
@@ -169,10 +200,7 @@ fn columns(source: &Entry, destination: &Entry, root: Option<&Path>, width: u16)
         column,
         Role::Label,
     )];
-    for ((key, incoming, role), (_, existing, _)) in facts(source, root, column)
-        .into_iter()
-        .zip(facts(destination, root, column))
-    {
+    for ((key, incoming, role), (_, existing, _)) in incoming.into_iter().zip(existing) {
         rows.push(pair(key, &incoming, &existing, column, role));
     }
     rows
@@ -191,9 +219,9 @@ fn pair(key: &str, incoming: &str, existing: &str, column: u16, role: Role) -> R
     row
 }
 
-fn section(title: &str, entry: &Entry, root: Option<&Path>, width: u16) -> Vec<Row> {
+fn section(title: &str, facts: Facts) -> Vec<Row> {
     let mut rows = vec![Row::styled(title, Role::Label)];
-    for (key, value, role) in facts(entry, root, width.saturating_sub(10)) {
+    for (key, value, role) in facts {
         let mut row = Row::key_value(key, value).label_width(10);
         row.role = role;
         rows.push(row);
@@ -201,11 +229,18 @@ fn section(title: &str, entry: &Entry, root: Option<&Path>, width: u16) -> Vec<R
     rows
 }
 
-fn facts(entry: &Entry, root: Option<&Path>, width: u16) -> [(&'static str, String, Role); 4] {
+fn facts(
+    entry: &Entry,
+    path: Option<&crate::operations::OperationPath>,
+    root: Option<&Path>,
+    width: u16,
+) -> Facts {
     let directory = entry.kind == EntryKind::Directory
         || (entry.kind == EntryKind::Junction && entry.enterable);
     let path_width = width.saturating_sub(u16::from(directory));
-    let mut shown = if let Some(raw) = entry.remote_path() {
+    let mut shown = if let Some(crate::operations::OperationPath::Sftp(path)) = path {
+        modal::truncate(&path.to_string(), path_width)
+    } else if let Some(raw) = entry.remote_path() {
         modal::truncate(&format!("SSH {}", content::remote_name(raw)), path_width)
     } else {
         crate::ui::path_title::comparison(relative(entry.local_path(), root), path_width)

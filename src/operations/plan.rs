@@ -42,27 +42,41 @@ pub struct Plan {
 
 impl Operation {
     pub(crate) fn creates_entry(self) -> bool {
-        matches!(self, Self::Mkdir | Self::CreateFile)
+        self.creation_kind().is_some()
+    }
+
+    pub(super) fn creation_kind(self) -> Option<crate::fs::EntryKind> {
+        match self {
+            Self::Mkdir => Some(crate::fs::EntryKind::Directory),
+            Self::CreateFile => Some(crate::fs::EntryKind::File),
+            _ => None,
+        }
     }
 }
 
 impl Plan {
     /// Empty-file intent is independent of the visible cursor and marks.
     pub fn create_file(destination: PathBuf) -> Self {
-        Self {
-            operation: Operation::CreateFile,
-            ..Self::mkdir(destination)
-        }
+        Self::from_parts(Operation::CreateFile, Vec::new(), Some(destination), None)
     }
 
     /// Create-directory intent is independent of the visible cursor and marks.
     pub fn mkdir(destination: PathBuf) -> Self {
+        Self::from_parts(Operation::Mkdir, Vec::new(), Some(destination), None)
+    }
+
+    pub(super) fn from_parts(
+        operation: Operation,
+        operands: Vec<Entry>,
+        destination: Option<PathBuf>,
+        sftp: Option<super::backend::SftpPlan>,
+    ) -> Self {
         Self {
-            operation: Operation::Mkdir,
-            sftp: None,
+            operation,
+            sftp,
             originating_pane: None,
-            operands: Vec::new(),
-            destination: Some(destination),
+            operands,
+            destination,
             incoming_name: None,
             preview: None,
             completed: HashSet::new(),
@@ -73,6 +87,18 @@ impl Plan {
             retained_directories: Vec::new(),
         }
     }
+    pub(super) fn creation_result(&self) -> Option<super::EntryResult> {
+        let kind = self.operation.creation_kind()?;
+        let path = if self.sftp.is_some() {
+            super::OperationPath::Sftp(self.sftp_mutation_target().ok().flatten()?)
+        } else {
+            super::OperationPath::Local(self.destination.clone()?)
+        };
+        let mut result = super::EntryResult::new(path, kind);
+        result.destination = Some(result.source.clone());
+        Some(result)
+    }
+
     /// Capture the visible working set without filesystem I/O.
     ///
     /// # Errors
@@ -134,21 +160,7 @@ impl Plan {
         {
             return Err(invalid("An explicit destination is required"));
         }
-        Ok(Self {
-            operation,
-            sftp: None,
-            originating_pane: None,
-            operands,
-            destination,
-            incoming_name: None,
-            preview: None,
-            completed: HashSet::new(),
-            completed_sftp: HashSet::new(),
-            retrying: false,
-            source_directories: Vec::new(),
-            destination_directory: None,
-            retained_directories: Vec::new(),
-        })
+        Ok(Self::from_parts(operation, operands, destination, None))
     }
 
     /// Retry incomplete roots from scratch; already committed entries remain excluded.

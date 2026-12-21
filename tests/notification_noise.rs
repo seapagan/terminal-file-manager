@@ -258,6 +258,7 @@ fn disabled_conflict_choices_keep_the_prompt_without_notifying() {
                 &root.path().join("file"),
             )),
             destination: Box::new(terminal_file_manager::fs::inspect(root.path())),
+            paths: None,
             replace_available: true,
             newer_available: false,
         },

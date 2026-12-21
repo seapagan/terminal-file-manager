@@ -36,6 +36,7 @@ fn opening_a_selected_jobs_conflict_never_targets_another_waiting_job() {
             event: JobEvent::Conflict {
                 source: Box::new(source),
                 destination: Box::new(destination),
+                paths: None,
                 replace_available: true,
                 newer_available: true,
             },

@@ -128,6 +128,7 @@ impl StageFixture {
         Event::Conflict {
             source: Box::new(self.payload.clone()),
             destination: Box::new(self.root.clone()),
+            paths: None,
             replace_available: true,
             newer_available: false,
         }

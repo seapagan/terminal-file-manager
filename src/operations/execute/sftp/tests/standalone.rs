@@ -39,6 +39,35 @@ async fn standalone_creation_records_the_exact_path_without_touching_existing_en
 }
 
 #[tokio::test]
+async fn unstarted_creation_reports_the_approved_path_and_kind() {
+    let remote = remote_tree();
+    for (operation, kind) in [
+        (Operation::CreateFile, EntryKind::File),
+        (Operation::Mkdir, EntryKind::Directory),
+    ] {
+        let mut plan =
+            fixture::same_endpoint(&remote, &[b"tree"], operation, SftpRoute::Standalone);
+        plan.operands.clear();
+        plan.incoming_name = Some("new".into());
+        let cancelled = run(&plan, &remote, &AtomicBool::new(true), no_conflict).await;
+        let rejected = queue::unsuccessful(&plan, Outcome::Failed, "Connection closed");
+        for (record, outcome) in [(cancelled, Outcome::Cancelled), (rejected, Outcome::Failed)] {
+            let [entry] = record.entries.as_slice() else {
+                panic!("expected one creation")
+            };
+            assert_eq!(entry.kind, kind);
+            assert_eq!(entry.outcome, outcome);
+            assert_eq!(
+                entry.source,
+                OperationPath::Sftp(remote_path(b"/target/new"))
+            );
+            assert_eq!(entry.destination.as_ref(), Some(&entry.source));
+        }
+        assert!(!remote.contains(b"/target/new"));
+    }
+}
+
+#[tokio::test]
 async fn standalone_chmod_verifies_scope_and_preserves_file_contents() {
     let remote = remote_tree();
     let source = b"/source/file";
@@ -77,7 +106,19 @@ async fn standalone_rename_uses_normal_conflict_policy_and_preserves_skipped_sou
     plan.incoming_name = Some("renamed".into());
 
     let skipped = run(&plan, &remote, &AtomicBool::new(false), |event| {
-        assert!(matches!(event, Event::Conflict { .. }));
+        let Event::Conflict {
+            paths: Some(paths), ..
+        } = event
+        else {
+            panic!("expected endpoint-qualified conflict");
+        };
+        assert_eq!(
+            *paths,
+            [
+                OperationPath::Sftp(remote_path(b"/source/file")),
+                OperationPath::Sftp(remote_path(b"/source/renamed")),
+            ]
+        );
         Decision::Skip
     })
     .await;

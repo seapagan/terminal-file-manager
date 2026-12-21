@@ -152,6 +152,7 @@ fn conflict_disables_unsafe_choices_and_formats_optional_metadata() {
         event: Event::Conflict {
             source: Box::new(terminal_file_manager::fs::inspect(&source)),
             destination: Box::new(terminal_file_manager::fs::inspect(&destination)),
+            paths: None,
             replace_available: true,
             newer_available: false,
         },

@@ -279,11 +279,7 @@ impl SftpPlan {
     }
 }
 
-pub(super) fn capture_sftp_operands(
-    pane: &Pane,
-    operation: super::Operation,
-    destination: Option<PathBuf>,
-) -> io::Result<super::Plan> {
+pub(super) fn capture_sftp_operands(pane: &Pane) -> io::Result<Vec<crate::fs::Entry>> {
     if pane.pending.is_some() || pane.error.is_some() {
         return Err(invalid(
             "Wait for a successful SFTP listing before approving an operation",
@@ -308,11 +304,7 @@ pub(super) fn capture_sftp_operands(
     if operands.is_empty() {
         return Err(invalid("No eligible SFTP operands"));
     }
-    let mut plan = super::Plan::mkdir(PathBuf::new());
-    plan.operation = operation;
-    plan.destination = destination;
-    plan.operands = operands.into_iter().cloned().collect();
-    Ok(plan)
+    Ok(operands.into_iter().cloned().collect())
 }
 
 pub(super) fn capture_location(

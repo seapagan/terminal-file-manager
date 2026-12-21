@@ -185,6 +185,7 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
             source,
             &previous,
             newer_available,
+            None,
         );
         self.check_cancel()?;
         match decision {
@@ -382,6 +383,7 @@ fn conflict_decision(
     source: &Entry,
     previous: &Entry,
     newer_available: bool,
+    paths: Option<[&super::OperationPath; 2]>,
 ) -> Decision {
     let class = (source.kind, previous.kind);
     let decision = policies
@@ -392,6 +394,7 @@ fn conflict_decision(
             notify(Event::Conflict {
                 source: Box::new(source.clone()),
                 destination: Box::new(previous.clone()),
+                paths: paths.map(|paths| Box::new(paths.map(Clone::clone))),
                 replace_available: true,
                 newer_available,
             })

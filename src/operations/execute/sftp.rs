@@ -478,19 +478,7 @@ fn native_parents(source: &OperationPath, destination: &OperationPath) -> Result
 }
 
 fn entry_result(source: OperationPath, kind: EntryKind) -> EntryResult {
-    EntryResult {
-        source,
-        kind,
-        recovery: None,
-        trash: None,
-        destination: None,
-        outcome: Outcome::Completed,
-        bytes: 0,
-        checksum_verified: false,
-        destination_committed: false,
-        created_directory: false,
-        detail: String::new(),
-    }
+    EntryResult::new(source, kind)
 }
 
 fn finish_result(result: &mut EntryResult, outcome: Result<()>) {
