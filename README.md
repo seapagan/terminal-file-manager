@@ -158,9 +158,14 @@ confirmation, including when you use a shortcut.
 Review the Trash or permanent-deletion preview before confirming. **Enter
 cancels permanent deletion.** If Windows asks whether to delete an item it
 cannot recycle, choose **No** to keep it. Open **Jobs** with F9 for progress,
-cancellation, retry and outcome checks. An unknown outcome blocks retry.
-You can inspect retained SFTP paths in **Jobs**. If TFM opens the recovery
-exit prompt, press **F10** when enabled to save a private report and quit.
+cancellation and retry. SFTP retries keep the original route and destination.
+Confirm retries that use client streaming or relay. If the original destination
+directory has changed, review the destination before starting a new transfer.
+
+In **Jobs**, press **e** for **Evidence** and use **Inspect recovery paths**
+when available. An unresolved outcome blocks retry. If TFM opens the
+recovery exit prompt, press **F10** when enabled to save a private report and
+quit. If saving fails, retry, return to TFM or choose **Exit without report**.
 Notification history (Alt+h or Shift+F9) keeps expired toasts until you quit.
 
 Press `y` to copy names or paths as plain text. For example, `y h f` copies
