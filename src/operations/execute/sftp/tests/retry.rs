@@ -89,3 +89,54 @@ async fn missing_or_replaced_keep_both_directory_requires_review_before_resuming
         assert!(remote.contains(b"/source/tree/nested/later"));
     }
 }
+#[tokio::test]
+async fn retry_of_partial_upload_finishes_the_original_keep_both_directory() {
+    let local = tempfile::tempdir().unwrap();
+    let tree = local.path().join("tree");
+    fs::create_dir(&tree).unwrap();
+    fs::write(tree.join("file"), b"complete").unwrap();
+    fs::write(tree.join("later"), b"remaining").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&tree, fs::Permissions::from_mode(0o750)).unwrap();
+    }
+
+    let remote = Remote::default();
+    remote.directory(b"/");
+    remote.directory(b"/target");
+    remote.put(b"/target/tree", attributes(0o100644, 42));
+    let retained = b"/target/tree (copy 1)".as_slice();
+    let finished = b"/target/tree (copy 1)/file";
+    let remaining = b"/target/tree (copy 1)/later".as_slice();
+    remote
+        .stat_faults
+        .borrow_mut()
+        .insert(remaining.into(), io::ErrorKind::PermissionDenied);
+
+    let plan = upload(&tree, Operation::Copy);
+    let cancel = AtomicBool::new(false);
+    let first = run(&plan, &remote, &cancel, |event| match event {
+        Event::Conflict { .. } => Decision::KeepBoth,
+        Event::ReserveDestination(_) => Decision::Replace,
+        _ => Decision::Skip,
+    })
+    .await;
+    assert_eq!(first.entries.last().unwrap().outcome, Outcome::Changed);
+    assert!(remote.contains(finished) && !remote.contains(remaining));
+    assert_eq!(remote.entries.borrow()[retained].permissions, Some(0o40700));
+    remote.stat_faults.borrow_mut().remove(remaining);
+
+    let retry = plan.retry(&first).unwrap();
+    let second = run(&retry, &remote, &cancel, no_conflict).await;
+    assert_eq!(outcomes(&second), [Outcome::Completed; 2]);
+    assert_eq!(
+        *remote.publications.borrow(),
+        [finished.as_slice(), remaining].map(|path| { OperationPath::Sftp(remote_path(path)) })
+    );
+    let entries = remote.entries.borrow();
+    assert_eq!(entries[b"/target/tree".as_slice()].size, Some(42));
+    assert_eq!(entries[remaining].size, Some(9));
+    #[cfg(unix)]
+    assert_eq!(entries[retained].permissions, Some(0o40750));
+}
