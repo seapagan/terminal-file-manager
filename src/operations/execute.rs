@@ -105,6 +105,7 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
             checksum_verified: false,
             destination_committed: false,
             created_directory: false,
+            retry_directory: None,
             detail: String::new(),
         };
         if let Err(error) = self.perform(source, destination, depth, &mut result) {

@@ -15,6 +15,9 @@ pub(super) fn handle(
 ) -> Option<Dialog> {
     match dialog {
         Dialog::SftpExit { save } => super::operation_exit::sftp_exit(controller, save, event),
+        Dialog::TransferRetry { plan, parent } => {
+            transfer_retry(controller, plan, parent, event, geometry)
+        }
         Dialog::Exit { save } => super::operation_exit::choices(controller, save, event),
         Dialog::IncidentExit { save, typed } => {
             super::operation_exit::incident(controller, save, typed, event)
@@ -33,6 +36,34 @@ pub(super) fn handle(
             keep.then_some(Dialog::Operation(dialog))
         }
     }
+}
+
+fn transfer_retry(
+    controller: &mut Controller,
+    plan: Box<Plan>,
+    parent: u64,
+    event: &Event,
+    geometry: &crate::ui::Geometry,
+) -> Option<Dialog> {
+    if let Event::Key(key) = event
+        && key.kind == KeyEventKind::Press
+        && key.modifiers.is_empty()
+    {
+        if key.code == KeyCode::Esc {
+            controller.app.operations.show_history = true;
+            return None;
+        }
+        if key.code == KeyCode::Enter && geometry.operation_enabled(KeyCode::Enter) {
+            let (_, options) = plan.approved_sftp_route().expect("SFTP retry");
+            controller
+                .app
+                .operations
+                .outbox
+                .push(Intent::SubmitRetry(*plan, options, parent));
+            return None;
+        }
+    }
+    Some(Dialog::TransferRetry { plan, parent })
 }
 
 fn operation_key(

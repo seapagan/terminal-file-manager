@@ -50,6 +50,7 @@ fn finish(controller: &mut Controller, id: u64, outcome: Outcome) {
                 checksum_verified: false,
                 destination_committed: false,
                 created_directory: false,
+                retry_directory: None,
                 detail: "controlled native acknowledgement; retained diagnostics".into(),
             }],
         },

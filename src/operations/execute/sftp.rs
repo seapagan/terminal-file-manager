@@ -141,7 +141,7 @@ async fn execute_with_pair<T: TransferTransport>(
         plan,
         mounts,
         policies: Vec::new(),
-        committed_destinations: HashSet::new(),
+        committed_destinations: plan.committed_destinations.clone(),
         record: Record::default(),
         halted: false,
     };
@@ -352,7 +352,11 @@ impl<T: TransferTransport> Worker<'_, T> {
     ) -> Result<()> {
         result.destination = Some(target.clone());
         self.require_unaliased(&source.path, &target).await?;
-        if self.committed_destinations.contains(&target) {
+        let resuming = self
+            .plan
+            .retained_directory(&source.path, &target)
+            .is_some();
+        if self.committed_destinations.contains(&target) && !resuming {
             return Err(safety::changed(
                 "This job already published the destination",
             ));

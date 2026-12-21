@@ -421,6 +421,7 @@ fn critical_banner_outlives_notices_without_covering_the_footer_or_taking_focus(
             checksum_verified: false,
             destination_committed: false,
             created_directory: false,
+            retry_directory: None,
             detail: "OS reported permanent deletion during Trash".into(),
         }],
     });

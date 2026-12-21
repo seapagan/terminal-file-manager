@@ -14,6 +14,10 @@ fn partial_upload_retry_keeps_only_the_unfinished_native_source_and_exact_remote
     let mut app = upload_app(local.path(), &session);
     pool.install_ssh(1, session);
 
+    let source = Plan::capture_transfer_source(&app.panes[0], Operation::Copy).unwrap();
+    assert_eq!(source.operation, Operation::Copy);
+    assert!(source.destination.is_none());
+
     let approval = Plan::capture_sftp_transfer(
         &app,
         &pool,
@@ -39,7 +43,7 @@ fn partial_upload_retry_keeps_only_the_unfinished_native_source_and_exact_remote
         Some(local.path().join("retry").as_path())
     );
     assert_eq!(target.as_bytes(), b"/approved-\xff/retry");
-    assert_same_endpoint_retry_stays_unsupported(&mut app, &mut pool);
+    assert_same_endpoint_retry_preserves_lease(&mut app, &mut pool);
     drop((approval, approval_retry));
     pool.shutdown_ssh().unwrap();
     runtime.block_on(peer).unwrap();
@@ -79,6 +83,7 @@ fn partial_upload_retry(plan: &Plan, root: &std::path::Path) -> Plan {
             checksum_verified: false,
             destination_committed: false,
             created_directory: false,
+            retry_directory: None,
             detail: String::new(),
         }
     };
@@ -105,27 +110,9 @@ fn partial_upload_retry(plan: &Plan, root: &std::path::Path) -> Plan {
     retry
 }
 
-fn assert_same_endpoint_retry_stays_unsupported(app: &mut App, pool: &mut Pool) {
+fn assert_same_endpoint_retry_preserves_lease(app: &mut App, pool: &mut Pool) {
     let lease = pool.operation_lease(1).unwrap();
-    app.install_sftp(
-        0,
-        b"/source".as_slice().into(),
-        std::iter::empty(),
-        lease.endpoint().unwrap(),
-        lease.filesystem_identity(),
-    );
-    let pane = &mut app.panes[0];
-    pane.entries.push(Entry::from_sftp_metadata(
-        b"/source/item".as_slice().into(),
-        b"item".as_slice().into(),
-        FileAttributes {
-            permissions: Some(0o100644),
-            ..Default::default()
-        },
-        0,
-    ));
-    pane.refilter();
-    pane.select_all();
+    install_remote_source(app, &lease);
     pool.install_connection(0, lease);
     let approval = Plan::capture_sftp_transfer(
         app,
@@ -146,8 +133,101 @@ fn assert_same_endpoint_retry_stays_unsupported(app: &mut App, pool: &mut Pool) 
             ..result(b"/source/item", EntryKind::File, Outcome::Failed)
         }],
     };
-    let Err(error) = plan.retry(&record).unwrap().approve_sftp_retry(pool) else {
-        panic!("same-endpoint transfer was incorrectly admitted for retry");
-    };
-    assert_eq!(error.to_string(), "Retry requires an approved SFTP route");
+    let retry = plan
+        .retry(&record)
+        .unwrap()
+        .approve_sftp_retry(pool)
+        .unwrap();
+    assert_eq!(
+        retry.plan().approved_sftp_route().unwrap().0,
+        SftpRoute::SameEndpointStream
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        &retry.leases[0],
+        &approval.leases[0]
+    ));
+}
+
+fn install_remote_source(app: &mut App, lease: &crate::workers::Connection) {
+    app.install_sftp(
+        0,
+        b"/source".as_slice().into(),
+        std::iter::empty(),
+        lease.endpoint().unwrap(),
+        lease.filesystem_identity(),
+    );
+    let pane = &mut app.panes[0];
+    pane.entries.push(Entry::from_sftp_metadata(
+        b"/source/item".as_slice().into(),
+        b"item".as_slice().into(),
+        FileAttributes {
+            permissions: Some(0o100644),
+            ..Default::default()
+        },
+        0,
+    ));
+    pane.refilter();
+    pane.select_all();
+}
+
+#[test]
+fn indexed_retry_preserves_operand_order_and_uses_the_full_sftp_namespace() {
+    let mut plan = download_plan(b"/source/00000", b"00000", 0o100644);
+    plan.operands = (0..10_000)
+        .map(|index| {
+            let name = format!("{index:05}");
+            Entry::from_sftp_metadata(
+                format!("/source/{name}").as_bytes().into(),
+                name.as_bytes().into(),
+                FileAttributes {
+                    permissions: Some(0o100644),
+                    ..Default::default()
+                },
+                index,
+            )
+        })
+        .collect();
+    let mut entries: Vec<_> = (1..9_999)
+        .rev()
+        .map(|index| {
+            result(
+                format!("/source/{index:05}").as_bytes(),
+                EntryKind::File,
+                Outcome::Completed,
+            )
+        })
+        .collect();
+    entries.push(completed_in_other_namespace());
+    entries.push(EntryResult {
+        source: std::path::PathBuf::from("/source/09999").into(),
+        ..result(b"/source/09999", EntryKind::File, Outcome::Completed)
+    });
+    let record = Record { entries };
+    assert!(plan.retry_eligibility(&record).is_ok());
+    let retry = plan.retry(&record).unwrap();
+    assert_eq!(
+        retry
+            .operands
+            .iter()
+            .map(|entry| entry.name.to_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["00000", "09999"]
+    );
+}
+
+fn completed_in_other_namespace() -> EntryResult {
+    EntryResult {
+        source: OperationPath::Sftp(
+            SftpPath::new(
+                crate::ssh::endpoint::Endpoint::parse("other@host").unwrap(),
+                crate::ssh::FilesystemIdentity {
+                    host_key: russh::keys::ssh_key::Fingerprint::Sha256([9; 32]),
+                    authentication: crate::ssh::Authentication::Password,
+                },
+                b"/source/00000",
+            )
+            .unwrap(),
+        ),
+        ..result(b"/source/00000", EntryKind::File, Outcome::Completed)
+    }
 }

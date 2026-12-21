@@ -29,17 +29,9 @@ fn opening_a_selected_jobs_conflict_never_targets_another_waiting_job() {
         );
         let (reply, response) = mpsc::sync_channel(1);
         responses.push(response);
-        let source = terminal_file_manager::fs::inspect(&root.path().join("source"));
-        let destination = terminal_file_manager::fs::inspect(&root.path().join("target"));
         controller.complete_operation(Update::Conflict {
             id,
-            event: JobEvent::Conflict {
-                source: Box::new(source),
-                destination: Box::new(destination),
-                paths: None,
-                replace_available: true,
-                newer_available: true,
-            },
+            event: conflict(root.path()),
             reply,
         });
     }
@@ -59,4 +51,15 @@ fn opening_a_selected_jobs_conflict_never_targets_another_waiting_job() {
     );
     assert!(matches!(responses[1].try_recv().unwrap(), Decision::Skip));
     assert!(responses[0].try_recv().is_err());
+}
+
+fn conflict(root: &std::path::Path) -> JobEvent {
+    use terminal_file_manager::fs::inspect;
+    JobEvent::Conflict {
+        source: Box::new(inspect(&root.join("source"))),
+        destination: Box::new(inspect(&root.join("target"))),
+        paths: None,
+        replace_available: true,
+        newer_available: true,
+    }
 }

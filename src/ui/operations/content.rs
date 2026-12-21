@@ -13,6 +13,7 @@ pub(super) fn title(app: &App) -> &'static str {
         Some(Dialog::Exit { .. }) => "Active jobs — safe exit",
         Some(Dialog::SftpExit { .. }) => "SFTP recovery before exit",
         Some(Dialog::Operation(dialog)) => operation(dialog.plan.operation),
+        Some(Dialog::TransferRetry { .. }) => "Confirm transfer retry",
         None if app.operations.show_history => "Jobs / progress / results",
         None if !app.operations.conflicts.is_empty() => super::conflict::title(app),
         _ => "Waiting for acknowledged completion",
@@ -52,6 +53,7 @@ pub(super) fn rows(app: &App) -> Vec<Row> {
         Some(Dialog::Exit { save }) => exit(*save),
         Some(Dialog::SftpExit { .. }) => sftp_exit(app),
         Some(Dialog::Operation(dialog)) => dialog_rows(dialog),
+        Some(Dialog::TransferRetry { plan, parent }) => super::jobs::transfer_retry(plan, *parent),
         None if app.operations.show_history => super::jobs::details(app),
         None => app.operations.conflicts.front().map_or_else(
             || {

@@ -192,20 +192,15 @@ fn route(app: &App, job: &Job) -> Vec<Row> {
     }
     rows.extend(standalone_creation(&job.plan).into_iter().flatten());
     rows.extend(content::sources(&job.plan.operands));
-    for operand in &job.plan.operands {
-        if route.is_some() {
-            if let Ok((source, destination)) = job.plan.operation_paths(operand) {
-                rows.push(Row::key_value("Planned source", source.to_string()));
-                if let Some(destination) = destination {
-                    rows.push(Row::key_value("Destination", destination.to_string()));
-                }
-            }
-        } else {
-            rows.push(Row::plain(format!(
+    if route.is_some() {
+        transfer_paths(&job.plan, &mut rows);
+    } else {
+        rows.extend(job.plan.operands.iter().map(|operand| {
+            Row::plain(format!(
                 "Planned source: {}",
                 native_path(operand.local_path())
-            )));
-        }
+            ))
+        }));
     }
     if route.is_none()
         && let Some(destination) = &job.plan.destination
@@ -216,6 +211,38 @@ fn route(app: &App, job: &Job) -> Vec<Row> {
         )));
     }
     rows
+}
+
+pub(super) fn transfer_retry(plan: &crate::operations::Plan, parent: u64) -> Vec<Row> {
+    let (route, options) = plan.approved_sftp_route().expect("SFTP retry");
+    let mut rows = vec![
+        Row::plain(format!(
+            "{} · Retry of job {parent}",
+            content::operation(plan.operation)
+        )),
+        Row::key_value("Route", route_name(route)),
+        Row::key_value(
+            "Verification",
+            if options.checksum {
+                "SHA-256 + metadata"
+            } else {
+                "Metadata"
+            },
+        ),
+    ];
+    transfer_paths(plan, &mut rows);
+    rows
+}
+
+fn transfer_paths(plan: &crate::operations::Plan, rows: &mut Vec<Row>) {
+    for operand in &plan.operands {
+        if let Ok((source, destination)) = plan.operation_paths(operand) {
+            rows.push(Row::key_value("Planned source", source.to_string()));
+            if let Some(destination) = destination {
+                rows.push(Row::key_value("Destination", destination.to_string()));
+            }
+        }
+    }
 }
 
 pub(super) fn standalone_creation(plan: &crate::operations::Plan) -> Option<[Row; 2]> {

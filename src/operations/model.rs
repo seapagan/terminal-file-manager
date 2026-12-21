@@ -13,6 +13,7 @@ pub enum Intent {
 
 pub enum Dialog {
     Operation(Box<OperationDialog>),
+    TransferRetry { plan: Box<Plan>, parent: u64 },
     Exit { save: bool },
     SftpExit { save: bool },
     IncidentExit { save: bool, typed: String },

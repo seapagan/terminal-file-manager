@@ -16,6 +16,7 @@ fn finish(c: &mut Controller, plan: Plan, outcome: Outcome) {
             checksum_verified: false,
             destination_committed: false,
             created_directory: false,
+            retry_directory: None,
             detail: "Retained native evidence".into(),
             trash: None,
             recovery: None,

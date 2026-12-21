@@ -68,6 +68,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         depth: usize,
         result: &mut EntryResult,
     ) -> Result<()> {
+        result.destination = Some(destination.clone());
         same_endpoint::require_distinct(&source.path, destination)?;
         let Some((target, previous)) = self.resolve(source, destination).await? else {
             result.outcome = Outcome::Skipped;
@@ -100,7 +101,11 @@ impl<T: TransferTransport> Worker<'_, T> {
         source: &Item,
         target: &OperationPath,
     ) -> Result<Option<(OperationPath, Option<Item>)>> {
-        let Some(previous) = self.inspect(target).await? else {
+        let previous = self.inspect(target).await?;
+        if let Some(directory) = self.plan.retained_directory(&source.path, target) {
+            return retained_directory(target, previous, directory);
+        }
+        let Some(previous) = previous else {
             return Ok(Some((target.clone(), None)));
         };
         let committed = self.published_destination(target).await?;
@@ -186,6 +191,28 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
         Err(invalid("Keep-both namespace exhausted").into())
     }
+}
+
+fn retained_directory(
+    target: &OperationPath,
+    current: Option<Item>,
+    directory: &crate::operations::RetryDirectory,
+) -> Result<Option<(OperationPath, Option<Item>)>> {
+    let valid = match (&current, &directory.observed) {
+        (Some(current), Some(expected)) if current.entry.may_recurse() => match target {
+            OperationPath::Local(_) => safety::revalidate(expected, false).is_ok(),
+            OperationPath::Sftp(_) => {
+                expected.approval_key(true) == current.entry.approval_key(true)
+            }
+        },
+        _ => false,
+    };
+    if !valid {
+        return Err(safety::changed(
+            "Original transfer directory changed or is unavailable; review the destination before starting a new transfer",
+        ));
+    }
+    Ok(Some((target.clone(), current)))
 }
 
 fn renamed_child(parent: &OperationPath, name: &str) -> Result<OperationPath> {

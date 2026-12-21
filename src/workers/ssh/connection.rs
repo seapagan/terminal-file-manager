@@ -69,7 +69,7 @@ impl Connection {
         });
     }
 
-    pub(super) fn capabilities(&self) -> Capabilities {
+    pub(crate) fn capabilities(&self) -> Capabilities {
         let mut facts = self
             .discovery
             .get()

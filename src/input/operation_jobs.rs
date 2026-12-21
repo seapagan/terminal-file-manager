@@ -29,6 +29,16 @@ impl Controller {
             let pane = *plan.originating_pane.get_or_insert(self.app.active);
             self.app.panes[pane].track_creation(id, path.clone());
         }
+        if plan.approved_sftp_route().is_some()
+            && let Some(parent) = self
+                .app
+                .operations
+                .history
+                .iter_mut()
+                .find(|job| Some(job.id) == retry_of)
+        {
+            parent.retry_eligible = false;
+        }
         self.app.operations.history.push(Job {
             presentation: None,
             retry_eligible: false,
@@ -126,14 +136,7 @@ impl Controller {
             .operations
             .conflicts
             .retain(|conflict| conflict.id != id);
-        if let Some(job) = self
-            .app
-            .operations
-            .history
-            .iter_mut()
-            .find(|job| job.id == id)
-        {
-            job.finish(record, self.app.now);
+        if let Some(job) = finish_job(&mut self.app.operations.history, id, record, self.app.now) {
             let severity = match job.state {
                 JobState::Completed => crate::operations::NoticeSeverity::Success,
                 JobState::Failed | JobState::Unknown | JobState::Critical => {
@@ -201,6 +204,21 @@ fn notification_summary(job: &Job) -> String {
     } else {
         summary
     }
+}
+
+fn finish_job(
+    history: &mut [Job],
+    id: u64,
+    record: crate::operations::Record,
+    now: std::time::SystemTime,
+) -> Option<&Job> {
+    let retried = history.iter().any(|job| job.retry_of == Some(id));
+    let job = history.iter_mut().find(|job| job.id == id)?;
+    job.finish(record, now);
+    if retried && job.plan.approved_sftp_route().is_some() {
+        job.retry_eligible = false;
+    }
+    Some(job)
 }
 
 fn touches_pane(plan: &crate::operations::Plan, pane: &crate::app::Pane) -> bool {

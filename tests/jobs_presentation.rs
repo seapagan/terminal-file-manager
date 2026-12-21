@@ -62,6 +62,7 @@ fn trash_entry(
         checksum_verified: false,
         destination_committed: false,
         created_directory: false,
+        retry_directory: None,
         recovery: None,
         detail: format!("native validation record {i}"),
         trash: Some(TrashResult {

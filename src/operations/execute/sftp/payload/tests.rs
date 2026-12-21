@@ -57,6 +57,7 @@ pub(in crate::operations::execute::sftp) fn result(
         checksum_verified: false,
         destination_committed: false,
         created_directory: false,
+        retry_directory: None,
         detail: String::new(),
     }
 }

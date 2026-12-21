@@ -125,7 +125,15 @@ pub struct EntryResult {
     /// The job published this destination even if source cleanup did not complete.
     pub destination_committed: bool,
     pub created_directory: bool,
+    /// Observed destination for resuming an incomplete directory transfer.
+    pub retry_directory: Option<Box<RetryDirectory>>,
     pub detail: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct RetryDirectory {
+    pub(super) observed: Option<Entry>,
+    pub(super) finalize: bool,
 }
 
 impl EntryResult {
@@ -141,6 +149,7 @@ impl EntryResult {
             checksum_verified: false,
             destination_committed: false,
             created_directory: false,
+            retry_directory: None,
             detail: String::new(),
         }
     }

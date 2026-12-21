@@ -32,7 +32,9 @@ pub(crate) use execute::sftp::{native_case_only_rename, native_recursive_collisi
 pub use locks::Coordinator;
 pub use plan::{Operation, Plan};
 pub(crate) use results::destination_name_error;
-pub use results::{Decision, EntryResult, Event, Options, Outcome, Record, Stage, TrashResult};
+pub use results::{
+    Decision, EntryResult, Event, Options, Outcome, Record, RetryDirectory, Stage, TrashResult,
+};
 
 // Existing operation callers share the application notification vocabulary.
 pub use crate::notifications::{Notice, Severity as NoticeSeverity};

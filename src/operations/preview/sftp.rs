@@ -117,7 +117,7 @@ fn reject_reused_retry_paths(plan: &Plan, entries: &[SftpPreviewEntry]) -> Resul
     if plan.retrying
         && let Some(entry) = entries
             .iter()
-            .find(|entry| plan.completed_sftp.contains(entry.path.as_bytes()))
+            .find(|entry| plan.already_transferred(&OperationPath::Sftp(entry.path.clone())))
     {
         return Err(safety::changed(&format!(
             "Previously {} SFTP path is present again: {}. Start a new operation for fresh approval",

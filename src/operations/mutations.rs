@@ -70,6 +70,7 @@ fn apply(
         destination_committed: false,
         created_directory: source.may_recurse()
             && matches!(plan.operation, Operation::Delete | Operation::Trash),
+        retry_directory: None,
         detail: String::new(),
     };
     let changed = perform(source, plan, cancel, notify, record, depth, &mut result);

@@ -2,6 +2,7 @@ use super::*;
 use crate::operations::{self, OperationPath, Options, SftpRoute};
 
 mod mutation;
+mod retry;
 
 impl Plan {
     pub(crate) fn capture_transfer_source(pane: &Pane, operation: Operation) -> io::Result<Self> {
@@ -12,7 +13,7 @@ impl Plan {
             let operands = operations::backend::capture_sftp_operands(pane)?;
             Ok(Self::from_parts(operation, operands, None, None))
         } else {
-            Self::capture(pane, operation, Some(pane.local_path().clone()))
+            Self::capture_native_scope(pane, operation)
         }
     }
 
@@ -102,10 +103,7 @@ impl Plan {
     }
 
     pub(crate) fn sftp_copy_advertised(pool: &crate::workers::Pool, source: usize) -> bool {
-        matches!(
-            pool.ssh_capabilities(source).sftp,
-            crate::ssh::capabilities::Check::Complete(protocol) if protocol.copy
-        )
+        copy_advertised(pool.ssh_capabilities(source))
     }
 
     pub(crate) fn sftp_route_unavailable(
@@ -232,6 +230,12 @@ impl Plan {
     ) -> io::Result<Option<operations::OperationPath>> {
         use operations::OperationPath::{Local, Sftp};
 
+        if !self.retry_targets.is_empty()
+            && let Some(target) = self.retry_targets.get(&self.operation_source(entry)?)
+        {
+            return Ok(Some(target.path.clone()));
+        }
+
         if self
             .sftp
             .as_ref()
@@ -253,71 +257,34 @@ impl Plan {
         if let Some(remote) = &entry.remote {
             return self
                 .destination
-                .as_ref()
-                .map(|parent| {
-                    if let Some(name) = self.incoming_name.as_deref() {
-                        if let Some(error) = file_name_error(name) {
-                            return Err(invalid(error));
-                        }
-                        Ok(Local(parent.join(name)))
-                    } else {
-                        operations::backend::download_target(parent, remote).map(Local)
-                    }
-                })
+                .as_deref()
+                .map(|parent| download_target(parent, self.incoming_name.as_deref(), remote))
                 .transpose();
         }
         Ok(self.target(entry).map(Local))
     }
+}
 
-    /// Reuse the original endpoint and authentication identity after reconnect.
-    ///
-    /// # Errors
-    /// Refuses an unavailable or differently authenticated endpoint.
-    pub(crate) fn approve_sftp_retry(
-        self,
-        pool: &crate::workers::Pool,
-    ) -> io::Result<operations::SftpApproval> {
-        let route = self
-            .sftp
-            .as_ref()
-            .ok_or_else(|| invalid("Missing SFTP route"))?;
-        let endpoint = match route.route {
-            operations::SftpRoute::Upload => route.destination.as_ref(),
-            operations::SftpRoute::Download => route.source.as_ref(),
-            operations::SftpRoute::Standalone => return self.approve_sftp_mutation(pool),
-            _ => None,
+fn download_target(
+    parent: &std::path::Path,
+    incoming: Option<&std::ffi::OsStr>,
+    remote: &crate::fs::remote::RemoteEntry,
+) -> io::Result<OperationPath> {
+    if let Some(name) = incoming {
+        if let Some(error) = file_name_error(name) {
+            return Err(invalid(error));
         }
-        .ok_or_else(|| invalid("Retry requires an approved SFTP route"))?;
-        let lease = approved_lease(endpoint, pool)?;
-        approve_sftp(self, vec![lease], pool)
+        Ok(parent.join(name).into())
+    } else {
+        operations::backend::download_target(parent, remote).map(Into::into)
     }
+}
 
-    pub(super) fn sftp_retry_eligibility(&self, record: &operations::Record) -> io::Result<()> {
-        let mut incomplete = false;
-        for entry in &self.operands {
-            let source = self.operation_source(entry)?;
-            incomplete |= !self.already_transferred(&source)
-                && !record
-                    .entries
-                    .iter()
-                    .any(|result| result.source == source && retry_excludes(result));
-        }
-        if incomplete {
-            Ok(())
-        } else {
-            Err(invalid("No incomplete SFTP operands to retry"))
-        }
-    }
-
-    pub(in crate::operations) fn already_transferred(
-        &self,
-        path: &operations::OperationPath,
-    ) -> bool {
-        match path {
-            operations::OperationPath::Local(path) => self.completed.contains(path),
-            operations::OperationPath::Sftp(path) => self.completed_sftp.contains(path.as_bytes()),
-        }
-    }
+fn copy_advertised(capabilities: crate::ssh::capabilities::Capabilities) -> bool {
+    matches!(
+        capabilities.sftp,
+        crate::ssh::capabilities::Check::Complete(protocol) if protocol.copy
+    )
 }
 
 fn overlaps_copy_tree(
@@ -445,6 +412,7 @@ mod tests {
             checksum_verified: false,
             destination_committed: false,
             created_directory: false,
+            retry_directory: None,
             detail: String::new(),
         }
     }

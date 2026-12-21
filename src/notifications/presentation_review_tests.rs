@@ -247,6 +247,7 @@ fn remote_failure_identifies_the_failed_operand_by_endpoint_and_protocol_path() 
             checksum_verified: false,
             destination_committed: false,
             created_directory: false,
+            retry_directory: None,
             detail: "Permission denied".into(),
             trash: None,
             recovery: None,

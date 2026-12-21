@@ -6,6 +6,8 @@ use crate::{
 use std::time::Duration;
 
 #[cfg(test)]
+mod retry_tests;
+#[cfg(test)]
 mod sftp_mutation_tests;
 #[cfg(test)]
 mod tests;
@@ -52,7 +54,11 @@ fn submit_intents(controller: &mut Controller, queue: &mut Queue, pool: Option<&
             Intent::Retry(id) => retry(controller, queue, pool, id),
             Intent::Reconcile(id) => reconcile(controller, queue, id, pool),
             Intent::SubmitRetry(plan, options, parent) => {
-                submit_plan(controller, queue, pool, plan, options, Some(parent))
+                if plan.approved_sftp_route().is_some() && plan.sftp_mutation_root().is_none() {
+                    submit_transfer_retry(controller, queue, pool, plan, parent)
+                } else {
+                    submit_plan(controller, queue, pool, plan, options, Some(parent))
+                }
             }
         };
         if let Err(error) = result {
@@ -220,11 +226,45 @@ fn submit_retry(
     if matches!(plan.operation, Operation::Delete | Operation::Trash) {
         return preview_retry(controller, queue, pool, id, plan, options);
     }
-    if plan.approved_sftp_route().is_some() && plan.sftp_mutation_root().is_none() {
-        let approval = plan.approve_sftp_retry(require_pool(pool)?)?;
-        return register_sftp(controller, queue, approval, Some(id));
+    if let Some((route, _)) = plan.approved_sftp_route() {
+        use crate::operations::SftpRoute;
+        if matches!(route, SftpRoute::SameEndpointStream | SftpRoute::Relay) {
+            let state = &mut controller.app.operations;
+            state.show_history = false;
+            state.scroll = 0;
+            state.dialog = Some(Dialog::TransferRetry {
+                plan: Box::new(plan),
+                parent: id,
+            });
+            return Ok(());
+        }
+        if route != SftpRoute::Standalone {
+            return submit_transfer_retry(controller, queue, pool, plan, id);
+        }
     }
     submit_plan(controller, queue, pool, plan, options, Some(id))
+}
+
+fn submit_transfer_retry(
+    controller: &mut Controller,
+    queue: &mut Queue,
+    pool: Option<&Pool>,
+    plan: Plan,
+    parent: u64,
+) -> std::io::Result<()> {
+    if !controller
+        .app
+        .operations
+        .history
+        .iter()
+        .any(|job| job.id == parent && job.can_retry())
+    {
+        return Err(std::io::Error::other(
+            "Retry no longer available for this job",
+        ));
+    }
+    let approval = plan.approve_sftp_retry(require_pool(pool)?)?;
+    register_sftp(controller, queue, approval, Some(parent))
 }
 
 fn preview_retry(

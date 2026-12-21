@@ -52,6 +52,7 @@ fn result_entries(source: std::path::PathBuf, target: std::path::PathBuf) -> Vec
             checksum_verified: true,
             destination_committed: false,
             created_directory: false,
+            retry_directory: None,
             recovery: None,
             trash: None,
             // Structured source rows now truncate; long diagnostics still need full-size offsets.
@@ -67,6 +68,7 @@ fn result_entries(source: std::path::PathBuf, target: std::path::PathBuf) -> Vec
         checksum_verified: false,
         destination_committed: false,
         created_directory: true,
+        retry_directory: None,
         recovery: None,
         trash: None,
         detail: "LAST_RESULT_REACHED".into(),

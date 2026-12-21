@@ -97,6 +97,7 @@ fn unknown_record(plan: &Plan) -> Record {
             checksum_verified: false,
             destination_committed: false,
             created_directory: false,
+            retry_directory: None,
             detail: "untrusted server diagnostic must not persist".into(),
             trash: None,
         }],

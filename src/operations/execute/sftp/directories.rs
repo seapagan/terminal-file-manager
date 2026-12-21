@@ -11,24 +11,76 @@ impl<T: TransferTransport> Worker<'_, T> {
         result: &mut EntryResult,
     ) -> Result<()> {
         let local = native_parents(&source.path, destination)?;
-        let mut target = self
+        let mut target = match self
             .create_or_merge_directory(destination, previous, result)
-            .await?;
+            .await
+        {
+            Ok(target) => target,
+            Err(error) => {
+                if result.created_directory {
+                    result.retry_directory = Some(Box::new(crate::operations::RetryDirectory {
+                        observed: None,
+                        finalize: true,
+                    }));
+                }
+                return Err(error);
+            }
+        };
+        let retained = self.plan.retained_directory(&source.path, destination);
+        result.destination_committed |=
+            retained.is_some() && self.plan.committed_destinations.contains(destination);
+        let mut finalize =
+            result.created_directory || retained.is_some_and(|directory| directory.finalize);
+        let transfer = self
+            .finish_directory_transfer(source, &mut target, (depth, local), &mut finalize, result)
+            .await;
+        if transfer.is_err() || !result.outcome.successful() {
+            let observed = self.directory_checkpoint(&target).await;
+            result.retry_directory = Some(Box::new(crate::operations::RetryDirectory {
+                observed,
+                finalize,
+            }));
+        }
+        transfer
+    }
+
+    async fn finish_directory_transfer(
+        &mut self,
+        source: &Item,
+        target: &mut Item,
+        scope: (usize, Option<Parents>),
+        finalize: &mut bool,
+        result: &mut EntryResult,
+    ) -> Result<()> {
+        let (depth, local) = scope;
         let complete = match &source.path {
-            OperationPath::Local(path) => self.local_children(source, &target, path, depth).await?,
-            OperationPath::Sftp(path) => self.remote_children(source, &target, path, depth).await?,
+            OperationPath::Local(path) => self.local_children(source, target, path, depth).await?,
+            OperationPath::Sftp(path) => self.remote_children(source, target, path, depth).await?,
         };
         if !complete || self.stopped() {
             return Err(safety::changed(
                 "Child transfer incomplete; source directory retained",
             ));
         }
-        if result.created_directory {
-            self.finish_directory(source, &mut target, local.as_ref(), result)
+        if *finalize {
+            self.finish_directory(source, target, local.as_ref(), result)
                 .await?;
+            *finalize = false;
         }
-        self.remove_after_commit(source, &target, &local, result)
+        self.remove_after_commit(source, target, &local, result)
             .await
+    }
+
+    async fn directory_checkpoint(&mut self, target: &Item) -> Option<Entry> {
+        match &target.path {
+            OperationPath::Local(_) => Some(target.entry.clone()),
+            OperationPath::Sftp(_) => {
+                let current = self.inspect(&target.path).await.ok()??;
+                (current.entry.may_recurse()
+                    && target.entry.approval_key(false) == current.entry.approval_key(false))
+                .then_some(current.entry)
+            }
+        }
     }
 
     async fn create_or_merge_directory(
@@ -85,13 +137,14 @@ impl<T: TransferTransport> Worker<'_, T> {
                 continue;
             }
             let exact = path.listed_child(raw)?;
-            let item = match self
-                .inspect_source(&OperationPath::Sftp(exact.clone()))
-                .await
-            {
+            let exact = OperationPath::Sftp(exact);
+            if self.plan.already_transferred(&exact) {
+                continue;
+            }
+            let item = match self.inspect_source(&exact).await {
                 Ok(item) => item,
                 Err(error) => {
-                    let mut result = entry_result(OperationPath::Sftp(exact), entry.kind);
+                    let mut result = entry_result(exact, entry.kind);
                     finish_result(&mut result, Err(error));
                     self.push_result(result);
                     complete = false;
@@ -122,14 +175,10 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
         self.validate(source, false).await?;
         self.validate(target, false).await?;
-        let destination = match &target.path {
-            OperationPath::Local(path) => {
-                backend::download_target(path, child.entry.remote.as_ref().expect("download child"))
-                    .map(OperationPath::Local)
-            }
-            OperationPath::Sftp(path) => backend::protocol_name(&child.entry)
-                .and_then(|name| path.child(name))
-                .map(OperationPath::Sftp),
+        let destination = if let Some(retained) = self.plan.retry_targets.get(&child.path) {
+            Ok(retained.path.clone())
+        } else {
+            child_destination(target, &child)
         };
         let destination = match (destination, &target.path) {
             (Err(error), OperationPath::Local(parent)) => self.review_destination_name(
@@ -372,6 +421,18 @@ impl<T: TransferTransport> Worker<'_, T> {
                 )
             }),
         }
+    }
+}
+
+fn child_destination(target: &Item, child: &Item) -> io::Result<OperationPath> {
+    match &target.path {
+        OperationPath::Local(path) => {
+            backend::download_target(path, child.entry.remote.as_ref().expect("download child"))
+                .map(OperationPath::Local)
+        }
+        OperationPath::Sftp(path) => backend::protocol_name(&child.entry)
+            .and_then(|name| path.child(name))
+            .map(OperationPath::Sftp),
     }
 }
 

@@ -2,7 +2,11 @@ use crate::{
     app::{IgnoreMode, Pane},
     fs::{Entry, Identity},
 };
-use std::{collections::HashSet, io, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::PathBuf,
+};
 
 mod sftp;
 #[cfg(test)]
@@ -33,11 +37,19 @@ pub struct Plan {
     pub incoming_name: Option<std::ffi::OsString>,
     pub preview: Option<super::Preview>,
     pub(super) completed: HashSet<PathBuf>,
-    pub(super) completed_sftp: HashSet<Vec<u8>>,
+    pub(super) completed_transfers: HashSet<super::OperationPath>,
+    pub(super) committed_destinations: HashSet<super::OperationPath>,
+    pub(super) retry_targets: HashMap<super::OperationPath, RetryTarget>,
     pub(super) retrying: bool,
     pub(super) source_directories: Vec<DirectoryGuard>,
     pub(super) destination_directory: Option<Box<DirectoryGuard>>,
     retained_directories: Vec<super::recovery::NativeRecovery>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct RetryTarget {
+    pub path: super::OperationPath,
+    pub directory: Option<Box<super::RetryDirectory>>,
 }
 
 impl Operation {
@@ -80,7 +92,9 @@ impl Plan {
             incoming_name: None,
             preview: None,
             completed: HashSet::new(),
-            completed_sftp: HashSet::new(),
+            completed_transfers: HashSet::new(),
+            committed_destinations: HashSet::new(),
+            retry_targets: HashMap::new(),
             retrying: false,
             source_directories: Vec::new(),
             destination_directory: None,
@@ -108,6 +122,13 @@ impl Plan {
         operation: Operation,
         destination: Option<PathBuf>,
     ) -> io::Result<Self> {
+        let mut plan = Self::capture_native_scope(pane, operation)?;
+        require_native_destination(operation, destination.is_some())?;
+        plan.destination = destination;
+        Ok(plan)
+    }
+
+    fn capture_native_scope(pane: &Pane, operation: Operation) -> io::Result<Self> {
         if pane.pending.is_some() || pane.error.is_some() {
             return Err(invalid(
                 "Wait for a successful listing before approving an operation",
@@ -119,8 +140,11 @@ impl Plan {
             ));
         }
         let operands: Vec<_> = pane.eligible().into_iter().cloned().collect();
+        if operands.is_empty() {
+            return Err(invalid("No eligible operands with available identity"));
+        }
         validate_marks(pane, &operands)?;
-        let mut plan = Self::new(operation, operands, destination)?;
+        let mut plan = Self::from_parts(operation, operands, None, None);
         plan.source_directories.push(DirectoryGuard::cached(pane)?);
         Ok(plan)
     }
@@ -153,13 +177,7 @@ impl Plan {
         if operands.is_empty() || operands.iter().any(|e| e.identity.is_none()) {
             return Err(invalid("No eligible operands with available identity"));
         }
-        if matches!(
-            operation,
-            Operation::Copy | Operation::Move | Operation::Rename | Operation::Mkdir
-        ) && destination.is_none()
-        {
-            return Err(invalid("An explicit destination is required"));
-        }
+        require_native_destination(operation, destination.is_some())?;
         Ok(Self::from_parts(operation, operands, destination, None))
     }
 
@@ -168,6 +186,9 @@ impl Plan {
     /// # Errors
     /// Unknown outcomes require reconciliation. Fully completed jobs have nothing to retry.
     pub fn retry(&self, record: &super::Record) -> io::Result<Self> {
+        if self.sftp.is_some() && !self.operation.creates_entry() {
+            return self.retry_sftp(record);
+        }
         self.retry_eligibility(record)?;
         if self.operation.creates_entry() {
             return Ok(self.clone());
@@ -193,22 +214,9 @@ impl Plan {
                 .filter(|entry| entry.outcome.successful())
                 .filter_map(|entry| entry.source.as_local().map(std::path::Path::to_owned)),
         );
-        if retry.sftp.is_some() {
-            for entry in record.entries.iter().filter(|entry| retry_excludes(entry)) {
-                match &entry.source {
-                    super::OperationPath::Sftp(path) => {
-                        retry.completed_sftp.insert(path.as_bytes().to_vec());
-                    }
-                    super::OperationPath::Local(path) => {
-                        retry.completed.insert(path.clone());
-                    }
-                }
-            }
-        }
-        retry.operands.retain(|entry| match &entry.remote {
-            Some(remote) => !retry.completed_sftp.contains(remote.path.as_bytes()),
-            None => !retry.completed.contains(entry.local_path()),
-        });
+        retry
+            .operands
+            .retain(|entry| !retry.completed.contains(entry.local_path()));
         Ok(retry)
     }
 
@@ -352,13 +360,6 @@ impl Plan {
     }
 }
 
-fn retry_excludes(entry: &super::EntryResult) -> bool {
-    entry.outcome.successful()
-        || (entry.kind != crate::fs::EntryKind::Directory
-            && (entry.destination_committed
-                || entry.outcome == super::Outcome::CopiedSourceRetained))
-}
-
 pub(crate) fn file_name_error(name: &std::ffi::OsStr) -> Option<&'static str> {
     #[cfg(windows)]
     {
@@ -426,6 +427,17 @@ pub(super) fn same_object(a: &Identity, b: &Identity) -> bool {
 
 pub(super) fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn require_native_destination(operation: Operation, has_destination: bool) -> io::Result<()> {
+    if matches!(
+        operation,
+        Operation::Copy | Operation::Move | Operation::Rename | Operation::Mkdir
+    ) && !has_destination
+    {
+        return Err(invalid("An explicit destination is required"));
+    }
+    Ok(())
 }
 
 fn validate_marks(pane: &Pane, operands: &[Entry]) -> io::Result<()> {

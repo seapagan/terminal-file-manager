@@ -52,6 +52,59 @@ async fn win32_upload_reviews_an_incompatible_destination_name() {
 }
 
 #[tokio::test]
+async fn retry_keeps_a_reviewed_destination_name_after_skipping_a_conflict() {
+    let local = tempfile::tempdir().unwrap();
+    let source = local.path().join("file");
+    fs::write(&source, b"payload").unwrap();
+    let mut remote = remote_tree();
+    remote.win32 = true;
+    remote.directory(b"/target");
+    let chosen: &[u8] = b"/target/reviewed.txt";
+    remote.put(chosen, attributes(0o100644, 23));
+    let mut plan = upload(&source, Operation::Copy);
+    plan.incoming_name = Some("invalid:name".into());
+    let mut conflict_seen = false;
+
+    let record = run(
+        &plan,
+        &remote,
+        &AtomicBool::new(false),
+        |event| match event {
+            Event::DestinationName { .. } => Decision::RenameDestination("reviewed.txt".into()),
+            Event::ReserveDestination(_) => Decision::Replace,
+            Event::Conflict { .. } => {
+                conflict_seen = true;
+                Decision::Skip
+            }
+            _ => Decision::Skip,
+        },
+    )
+    .await;
+    assert!(conflict_seen);
+    assert_eq!(outcomes(&record), [Outcome::Skipped]);
+    assert_eq!(
+        record.entries[0].destination,
+        Some(OperationPath::Sftp(remote_path(chosen)))
+    );
+    remote.entries.borrow_mut().remove(chosen);
+
+    let retry = plan.retry(&record).unwrap();
+    let record = run(&retry, &remote, &AtomicBool::new(false), |event| {
+        if matches!(
+            event,
+            Event::DestinationName { .. } | Event::Conflict { .. }
+        ) {
+            panic!("retry must retain the approved destination name");
+        }
+        Decision::Skip
+    })
+    .await;
+    assert_eq!(outcomes(&record), [Outcome::Completed]);
+    assert_eq!(remote.entries.borrow()[chosen].size, Some(7));
+    assert!(!remote.contains(b"/target/invalid:name"));
+}
+
+#[tokio::test]
 async fn download_name_review_reserves_and_publishes_the_chosen_name() {
     let local = tempfile::tempdir().unwrap();
     let remote = remote_tree();

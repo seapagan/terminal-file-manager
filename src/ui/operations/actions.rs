@@ -53,6 +53,10 @@ pub(super) fn buttons(app: &App, narrow: bool) -> Vec<Button> {
         Some(Dialog::IncidentExit { typed, .. }) => incident_exit(state, typed, narrow),
         Some(Dialog::SftpExit { .. }) => sftp_exit(state),
         Some(Dialog::Exit { .. }) => active_exit(narrow),
+        Some(Dialog::TransferRetry { .. }) => vec![
+            ("Esc Cancel", KeyCode::Esc),
+            ("Enter Retry", KeyCode::Enter),
+        ],
         Some(Dialog::Operation(dialog)) => operation(app, dialog, narrow),
         None => overview(app, narrow),
     }

@@ -83,6 +83,7 @@ fn abandoned_sftp_stage_retains_only_its_exact_claim() {
             checksum_verified: false,
             destination_committed: false,
             created_directory: false,
+            retry_directory: None,
             detail: String::new(),
             recovery: Some(Recovery::Sftp(Box::new(SftpRecovery {
                 receipt: Default::default(),
