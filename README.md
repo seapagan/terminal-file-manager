@@ -103,6 +103,11 @@ another host. If the connection drops, TFM keeps the last listing marked
 stale and retries. Use Alt+s to cancel or reconnect by hand. Enter fresh
 credentials if prompted.
 
+**First connection to Windows OpenSSH.** A newly created Windows account may
+take long enough to initialise its user profile that TFM disconnects before the
+first SFTP listing. If this happens, sign in with the OpenSSH `sftp` client
+using the same account and run `ls`. Once it lists the directory, retry in TFM.
+
 Browsing and transfers need only SFTP on the server. Use **F5** to copy
 between a local pane and an SSH pane, or **F6** to move. A move removes each
 source only after TFM verifies the destination. Remote ownership appears as
