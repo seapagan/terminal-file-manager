@@ -95,7 +95,7 @@ async fn download_streams_verifies_metadata_and_publishes_regular_replacement() 
         Decision::Replace
     });
     let committed = fixture.run(&mut job, Some(&previous)).await.unwrap();
-    assert_eq!(job.parent_checks, 2);
+    assert_eq!(fixture.wire.parent_checks, 1);
     let size = bytes.len() as u64;
     assert_native_metadata(&committed, size);
     #[cfg(unix)]
@@ -330,7 +330,7 @@ async fn download_source_change_or_disappearance_after_verification_prevents_com
         });
         let error = fixture.run(&mut job, None).await.unwrap_err();
         assert_eq!(error.outcome, Outcome::Changed);
-        assert_eq!(job.parent_checks, 2);
+        assert_eq!(fixture.wire.parent_checks, 1);
         assert_eq!(stages, [Stage::Reading, Stage::Verified]);
         fixture.assert_directory(0);
     }
@@ -371,7 +371,7 @@ async fn download_refused_claim_stops_before_remote_io() {
         fixture.run(&mut job, None).await.unwrap_err().outcome,
         Outcome::Changed
     );
-    assert_eq!(job.parent_checks, 0);
+    assert_eq!(fixture.wire.parent_checks, 0);
     assert!(fixture.wire.download.is_some());
     assert_eq!(fixture.result.bytes, 0);
     fixture.assert_directory(0);
@@ -458,7 +458,7 @@ async fn download_broken_raw_link_is_published_only_if_target_still_matches() {
             Decision::Replace
         });
         let result = fixture.run(&mut job, None).await;
-        assert_eq!(job.parent_checks, 2);
+        assert_eq!(fixture.wire.parent_checks, 1);
         if changed {
             let error = result.unwrap_err();
             assert_eq!(error.outcome, Outcome::Changed);
@@ -506,7 +506,7 @@ async fn download_refuses_unsupported_source_before_creating_stage() {
         let error = fixture.run(&mut job, None).await.unwrap_err();
         assert_eq!(error.outcome, Outcome::Failed);
         assert!(error.detail.contains(detail));
-        assert_eq!(job.parent_checks, 0);
+        assert_eq!(fixture.wire.parent_checks, 0);
         fixture.assert_directory(0);
     }
 }

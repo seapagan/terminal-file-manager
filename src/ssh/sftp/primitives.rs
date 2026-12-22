@@ -16,6 +16,46 @@ const MAX_RANGE: usize = 256 * 1024;
 // DATA frames carry a length, packet type, request ID and string length.
 const DATA_OVERHEAD: u64 = 13;
 
+pub(crate) struct SftpDownloadScope<'a> {
+    sftp: &'a RawSftpSession,
+    chunk: usize,
+}
+
+impl SftpDownloadScope<'_> {
+    pub(crate) async fn lstat(&self, path: &[u8]) -> io::Result<FileAttributes> {
+        Ok(
+            read_request("SFTP LSTAT", self.sftp.lstat(SftpString::from(path)))
+                .await?
+                .attrs,
+        )
+    }
+
+    pub(crate) async fn read(
+        &self,
+        path: &[u8],
+        size: u64,
+        sink: &mut (impl AsyncWrite + Unpin),
+    ) -> io::Result<()> {
+        let count = read_range(
+            self.sftp,
+            SftpString::from(path),
+            0,
+            size,
+            self.chunk,
+            true,
+            sink,
+        )
+        .await?;
+        if count != size {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "SFTP source became shorter",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// No-follow metadata and optional server-resolved paths.
 #[derive(Debug)]
 pub struct SftpMetadata {
@@ -25,6 +65,22 @@ pub struct SftpMetadata {
 }
 
 impl Session {
+    pub(crate) async fn with_sftp_download<T>(
+        &self,
+        mut cancelled: Option<oneshot::Receiver<()>>,
+        work: impl for<'a> AsyncFnOnce(SftpDownloadScope<'a>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.with_sftp_stream(Work::Bulk, &mut cancelled, async |stream| {
+            let (sftp, chunk) = raw_download(stream).await?;
+            let result = work(SftpDownloadScope { sftp: &sftp, chunk }).await;
+            let closed = sftp
+                .close_session()
+                .map_err(|error| sftp_error("SFTP close", error));
+            result.and_then(|value| closed.map(|()| value))
+        })
+        .await
+    }
+
     /// Inspect a remote entry without following its final component for attributes.
     ///
     /// # Errors
@@ -248,6 +304,16 @@ async fn range_over_stream(
     complete: bool,
     sink: &mut (impl AsyncWrite + Unpin),
 ) -> io::Result<u64> {
+    let (sftp, chunk) = raw_download(stream).await?;
+
+    let result = read_range(&sftp, path, offset, length, chunk, complete, sink).await;
+    let closed = sftp
+        .close_session()
+        .map_err(|error| sftp_error("SFTP close", error));
+    result.and_then(|bytes| closed.map(|()| bytes))
+}
+
+async fn raw_download(stream: DuplexStream) -> io::Result<(RawSftpSession, usize)> {
     let config = Config::default();
     let packet_len = u64::from(config.max_packet_len);
     let mut sftp = RawSftpSession::new_with_config(stream, config);
@@ -260,12 +326,7 @@ async fn range_over_stream(
         .saturating_sub(DATA_OVERHEAD)
         .max(1);
     let chunk = packet_budget.min(limits.read_len.unwrap_or(packet_budget)) as usize;
-
-    let result = read_range(&sftp, path, offset, length, chunk, complete, sink).await;
-    let closed = sftp
-        .close_session()
-        .map_err(|error| sftp_error("SFTP close", error));
-    result.and_then(|bytes| closed.map(|()| bytes))
+    Ok((sftp, chunk))
 }
 
 async fn range_limits(sftp: &RawSftpSession) -> io::Result<Limits> {

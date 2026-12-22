@@ -92,8 +92,6 @@ pub(in crate::operations::execute::sftp) struct Job<F> {
     pub cancel: Rc<AtomicBool>,
     pub checksum: bool,
     pub notify: F,
-    pub parent_checks: usize,
-    pub parent_error: Option<Failure>,
     pub errors: Vec<io::ErrorKind>,
 }
 
@@ -103,8 +101,6 @@ impl<F: FnMut(Event) -> Decision> Job<F> {
             checksum,
             notify,
             cancel: Rc::default(),
-            parent_checks: 0,
-            parent_error: None,
             errors: Vec::new(),
         }
     }
@@ -131,16 +127,12 @@ impl<F: FnMut(Event) -> Decision> JobContext for Job<F> {
         self.errors.push(error.kind());
         error.into()
     }
-
-    async fn check_source_parents(&mut self, path: &SftpPath) -> safety::Result<()> {
-        assert!(matches!(path.as_bytes(), REMOTE | SAME_SOURCE));
-        self.parent_checks += 1;
-        self.parent_error.take().map_or(Ok(()), Err)
-    }
 }
 
 #[derive(Default)]
 pub(in crate::operations::execute::sftp) struct Wire {
+    pub parent_checks: usize,
+    pub parent_error: Option<io::ErrorKind>,
     pub stats: VecDeque<io::Result<FileAttributes>>,
     pub links: VecDeque<io::Result<SftpString>>,
     pub download: Option<(Vec<u8>, io::Result<()>)>,
@@ -162,6 +154,14 @@ impl Transport for Wire {
     async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString> {
         assert!(matches!(path.as_bytes(), REMOTE | SAME_SOURCE));
         self.links.pop_front().expect("unexpected readlink")
+    }
+
+    async fn check_source_parents(&mut self, path: &SftpPath) -> io::Result<()> {
+        assert!(matches!(path.as_bytes(), REMOTE | SAME_SOURCE));
+        self.parent_checks += 1;
+        self.parent_error
+            .take()
+            .map_or(Ok(()), |kind| Err(kind.into()))
     }
 
     fn stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation> {

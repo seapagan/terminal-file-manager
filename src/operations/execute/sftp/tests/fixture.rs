@@ -371,7 +371,9 @@ impl TransferTransport for Remote {
         result: &mut EntryResult,
     ) -> Result<Entry> {
         let remote = worker.session;
-        assert_eq!(remote.stat(source.as_bytes()).await?.size, attrs.size);
+        if !same_named_entry(attrs, &remote.stat(source.as_bytes()).await?) {
+            return Err(safety::changed("SFTP source changed since approval"));
+        }
         remote
             .publications
             .borrow_mut()

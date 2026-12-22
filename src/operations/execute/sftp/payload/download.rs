@@ -8,17 +8,63 @@ pub(in crate::operations::execute::sftp) async fn download(
     previous: Option<&Entry>,
     result: &mut EntryResult,
 ) -> safety::Result<Entry> {
-    let mut session = super::transport::SessionTransport::single(worker.session);
-    download_leaf(
-        worker,
-        &mut session,
-        source,
-        expected,
-        destination,
-        previous,
-        result,
-    )
+    if expected.file_type() == FileType::Symlink {
+        let mut session = super::transport::SessionTransport::single(worker.session);
+        return download_leaf(
+            worker,
+            &mut session,
+            source,
+            expected,
+            destination,
+            previous,
+            result,
+        )
+        .await;
+    }
+    fs::check_cancelled(worker.cancel)?;
+    let size = regular_size(expected)?;
+    safety::destination_matches(destination, previous)?;
+    let mut stage = OwnedStage::create_download(destination)?;
+    let transfer = match claim_download(worker, &stage) {
+        Ok(()) => download_stage_scoped(worker, source, expected, &mut stage, size, result).await,
+        Err(error) => Err(error),
+    };
+    let committed =
+        transfer.and_then(|()| commit_download(worker, &mut stage, destination, previous, result));
+    finish_download(stage, committed, destination, previous, result)
+}
+
+async fn download_stage_scoped(
+    worker: &mut Worker<'_>,
+    source: &SftpPath,
+    expected: &FileAttributes,
+    stage: &mut OwnedStage,
+    size: u64,
+    result: &mut EntryResult,
+) -> safety::Result<()> {
+    let session = worker.session;
+    let cancel = worker.cancel;
+    cancellable(cancel, |cancelled| {
+        session.with_sftp_download(cancelled, async |scope| {
+            let mut transport = super::transport::SessionTransport {
+                source: session,
+                destination: None,
+                scope: Some(scope),
+            };
+            Ok(download_stage(
+                worker,
+                &mut transport,
+                source,
+                expected,
+                stage,
+                size,
+                result,
+            )
+            .await)
+        })
+    })
     .await
+    .map_err(|error| worker.remote_error(error))?
 }
 
 pub(in crate::operations::execute::sftp) async fn download_leaf(
@@ -48,10 +94,15 @@ pub(in crate::operations::execute::sftp) async fn download_leaf(
     safety::destination_matches(destination, previous)?;
     // Remote permissions describe source access. The destination sets published access.
     let mut stage = OwnedStage::create_download(destination)?;
-    let transfer = download_stage(
-        worker, transport, source, expected, &mut stage, size, result,
-    )
-    .await;
+    let transfer = match claim_download(worker, &stage) {
+        Ok(()) => {
+            download_stage(
+                worker, transport, source, expected, &mut stage, size, result,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
     let committed =
         transfer.and_then(|()| commit_download(worker, &mut stage, destination, previous, result));
     finish_download(stage, committed, destination, previous, result)
@@ -88,7 +139,7 @@ async fn download_link(
         claim_download(worker, &stage)?;
         verify_link_stage(&mut stage, target.as_bytes())?;
         progress(worker, result, Stage::Verified);
-        check_remote_source(worker, transport, source, expected).await?;
+        check_remote_leaf(worker, transport, source, expected).await?;
         let current = transport
             .read_link(source)
             .await
@@ -155,14 +206,13 @@ async fn download_stage(
     size: u64,
     result: &mut EntryResult,
 ) -> safety::Result<()> {
-    claim_download(worker, stage)?;
     check_remote_source(worker, transport, source, expected).await?;
     let file = stage.file.as_mut().expect("regular owned stage");
     let digest = stream_download(worker, transport, source, size, file, result).await?;
     verify_download(file, expected, size, digest, worker.cancel(), result)?;
     stage.seal()?;
     progress(worker, result, Stage::Verified);
-    check_remote_source(worker, transport, source, expected).await
+    check_remote_leaf(worker, transport, source, expected).await
 }
 
 fn claim_download(worker: &mut impl JobContext, stage: &OwnedStage) -> safety::Result<()> {
@@ -201,7 +251,16 @@ async fn check_remote_source(
     source: &SftpPath,
     expected: &FileAttributes,
 ) -> safety::Result<()> {
-    worker.check_source_parents(source).await?;
+    check_remote_parents(worker, transport, source).await?;
+    check_remote_leaf(worker, transport, source, expected).await
+}
+
+async fn check_remote_leaf(
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
+    source: &SftpPath,
+    expected: &FileAttributes,
+) -> safety::Result<()> {
     match transport.stat(source).await {
         Ok(actual) if same_named_entry(expected, &actual) => Ok(()),
         Ok(_) => Err(safety::changed("SFTP source changed since approval")),

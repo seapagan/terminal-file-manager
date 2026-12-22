@@ -2,6 +2,7 @@ mod handoff;
 mod primitives;
 pub(super) mod rules;
 mod staging;
+pub(crate) use primitives::SftpDownloadScope;
 pub use primitives::SftpMetadata;
 #[cfg(test)]
 pub(crate) use staging::copy_peer;

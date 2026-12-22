@@ -173,7 +173,9 @@ impl<T: TransferTransport> Worker<'_, T> {
         if self.plan.already_transferred(&child.path) {
             return Ok(true);
         }
-        self.validate(source, false).await?;
+        if self.plan.sftp.as_ref().map(|plan| plan.route) != Some(SftpRoute::Download) {
+            self.validate(source, false).await?;
+        }
         self.validate(target, false).await?;
         let destination = if let Some(retained) = self.plan.retry_targets.get(&child.path) {
             Ok(retained.path.clone())

@@ -193,7 +193,11 @@ async fn source_changed_during_conflict_review_is_never_published() {
     .await;
 
     assert_eq!(outcomes(&record), [Outcome::Changed]);
-    assert!(record.entries[0].detail.contains("Remote entry changed"));
+    assert!(
+        record.entries[0]
+            .detail
+            .contains("SFTP source changed since approval")
+    );
     assert_eq!(fs::read(target).unwrap(), b"sentinel");
     assert!(remote.publications.borrow().is_empty());
     assert!(remote.removals.borrow().is_empty());

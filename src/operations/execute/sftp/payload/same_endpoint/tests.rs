@@ -239,7 +239,7 @@ async fn changed_destination_evidence_discards_stage_without_publication() {
 
     assert_eq!(error.outcome, Outcome::Changed);
     assert!(error.detail.contains("destination changed since approval"));
-    assert_eq!(job.parent_checks, 0);
+    assert_eq!(wire.parent_checks, 0);
     assert_eq!(*operations.borrow(), ["discard"]);
     assert!(result.recovery.is_none());
 }
@@ -285,7 +285,7 @@ async fn cancellation_after_stage_verification_cleans_the_owned_stage() {
         .unwrap_err();
     assert_eq!(error.outcome, Outcome::Cancelled);
     assert_eq!(*operations.borrow(), ["discard"]);
-    assert_eq!(job.parent_checks, 0);
+    assert_eq!(wire.parent_checks, 0);
     assert!(result.recovery.is_none());
 }
 
@@ -299,13 +299,13 @@ async fn changed_source_parent_blocks_publication_and_cleanup_loses_acknowledgem
     let operations = stage.operations.clone();
     wire.upload = Some(Ok(stage));
     let mut job = Job::new(false, |_| Decision::Replace);
-    job.parent_error = Some(safety::changed("Source ancestry changed"));
+    wire.parent_error = Some(io::ErrorKind::InvalidData);
     let error = run_copy(&mut job, &mut wire, &source, &mut result)
         .await
         .unwrap_err();
 
     assert_eq!(error.outcome, Outcome::Changed);
-    assert_eq!(job.parent_checks, 1);
+    assert_eq!(wire.parent_checks, 1);
     assert_eq!(*operations.borrow(), ["discard"]);
     let evidence = evidence(&result);
     assert_eq!(evidence.phase, SftpRecoveryPhase::StageCleanup);

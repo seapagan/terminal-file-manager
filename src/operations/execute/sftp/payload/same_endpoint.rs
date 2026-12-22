@@ -15,6 +15,7 @@ pub(in crate::operations::execute::sftp) async fn copy(
 ) -> safety::Result<Uploaded> {
     let mut session = super::transport::SessionTransport {
         source: worker.session,
+        scope: None,
         destination: worker.destination_session.map(|session| {
             (
                 session,
@@ -138,7 +139,7 @@ async fn approve_copy(
         return Err(safety::changed("SFTP destination changed since approval"));
     }
     fs::check_cancelled(worker.cancel())?;
-    worker.check_source_parents(path).await?;
+    check_remote_parents(worker, transport, path).await?;
     let observed = transport
         .stat(path)
         .await

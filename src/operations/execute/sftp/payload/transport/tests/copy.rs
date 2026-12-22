@@ -169,6 +169,7 @@ async fn relay_adapter_uses_both_sessions_for_regular_file_verification() {
     let to = remote_path(&destination, FINAL);
     let mut transport = SessionTransport {
         source: &source,
+        scope: None,
         destination: Some((&destination, &to)),
     };
     let owned = to.raw_sibling(&transport.stage_path(&to).unwrap()).unwrap();

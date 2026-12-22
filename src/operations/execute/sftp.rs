@@ -360,8 +360,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                 "This job already published the destination",
             ));
         }
-        self.check_parents(&source.path).await?;
-        self.validate(source, true).await?;
+        self.validate_transfer_source(source, depth).await?;
         self.check_parents(&target).await?;
         if self.native_rename(source, previous)? {
             return self

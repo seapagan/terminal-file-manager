@@ -1,6 +1,26 @@
 use super::*;
 
 impl<T: TransferTransport> Worker<'_, T> {
+    pub(super) async fn validate_transfer_source(
+        &mut self,
+        source: &Item,
+        depth: usize,
+    ) -> Result<()> {
+        let route = self.plan.sftp.as_ref().expect("SFTP plan").route;
+        match (route, depth, source.entry.may_recurse()) {
+            (SftpRoute::Download, _, false) => Ok(()),
+            (SftpRoute::Download, 1.., true) => {
+                // The parent listing owns this read-only phase. Source removal
+                // still performs fresh path checks at its destructive boundary.
+                self.validate(source, true).await
+            }
+            _ => {
+                self.check_parents(&source.path).await?;
+                self.validate(source, true).await
+            }
+        }
+    }
+
     pub(super) fn session_for(&self, path: &SftpPath) -> &T {
         let destination = self
             .plan

@@ -189,6 +189,6 @@ async fn refused_copy_stage_claim_sends_no_mutation() {
 
     assert_eq!(error.outcome, Outcome::Changed);
     assert_eq!(wire.remote_streamed, None);
-    assert_eq!(job.parent_checks, 0);
+    assert_eq!(wire.parent_checks, 0);
     assert!(result.recovery.is_none());
 }

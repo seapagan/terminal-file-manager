@@ -1,5 +1,5 @@
 use super::*;
-use crate::ssh::{Session, SftpVerification};
+use crate::ssh::{Session, SftpDownloadScope, SftpVerification};
 use russh_sftp::protocol::SftpString;
 
 #[cfg(test)]
@@ -12,6 +12,7 @@ pub(in crate::operations::execute::sftp) trait Transport {
 
     async fn stat(&mut self, path: &SftpPath) -> io::Result<FileAttributes>;
     async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString>;
+    async fn check_source_parents(&mut self, source: &SftpPath) -> io::Result<()>;
     fn stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation>;
     async fn stage_link(
         &mut self,
@@ -72,7 +73,6 @@ pub(in crate::operations::execute::sftp) trait JobContext {
     fn checksum(&self) -> bool;
     fn notify(&mut self) -> &mut dyn FnMut(Event) -> Decision;
     fn remote_error(&mut self, error: io::Error) -> Failure;
-    async fn check_source_parents(&mut self, source: &SftpPath) -> safety::Result<()>;
 }
 
 impl<T: super::super::transport::TransferTransport> JobContext for Worker<'_, T> {
@@ -95,26 +95,25 @@ impl<T: super::super::transport::TransferTransport> JobContext for Worker<'_, T>
     fn remote_error(&mut self, error: io::Error) -> Failure {
         Worker::remote_error(self, error)
     }
-
-    async fn check_source_parents(&mut self, source: &SftpPath) -> safety::Result<()> {
-        self.check_parents(&OperationPath::Sftp(source.clone()))
-            .await
-    }
 }
 
-pub(super) struct SessionTransport<'session> {
+pub(super) struct SessionTransport<'session, 'scope> {
     pub source: &'session Session,
     pub destination: Option<(&'session Session, &'session SftpPath)>,
+    pub scope: Option<SftpDownloadScope<'scope>>,
 }
 
-impl<'session> SessionTransport<'session> {
+impl<'session> SessionTransport<'session, 'static> {
     pub(super) fn single(source: &'session Session) -> Self {
         Self {
             source,
             destination: None,
+            scope: None,
         }
     }
+}
 
+impl<'session> SessionTransport<'session, '_> {
     fn session_for(&self, path: &SftpPath) -> &'session Session {
         match self.destination {
             Some((session, root)) if root.same_endpoint(path) => session,
@@ -123,15 +122,42 @@ impl<'session> SessionTransport<'session> {
     }
 }
 
-impl<'session> Transport for SessionTransport<'session> {
+impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
     type Stage = SftpStage<'session>;
 
     async fn stat(&mut self, path: &SftpPath) -> io::Result<FileAttributes> {
-        self.session_for(path).lstat_sftp(path.as_bytes()).await
+        if let Some(scope) = &self.scope {
+            scope.lstat(path.as_bytes()).await
+        } else {
+            self.session_for(path).lstat_sftp(path.as_bytes()).await
+        }
     }
 
     async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString> {
         self.session_for(path).read_link_sftp(path.as_bytes()).await
+    }
+
+    async fn check_source_parents(&mut self, source: &SftpPath) -> io::Result<()> {
+        let mut parent = source.parent();
+        let mut directories = Vec::new();
+        while let Some(directory) = parent {
+            parent = directory.parent();
+            directories.push(directory);
+        }
+        if self.scope.is_none() {
+            let paths: Vec<_> = directories.iter().map(SftpPath::as_bytes).collect();
+            self.source.check_sftp_directories(&paths).await
+        } else {
+            for directory in &directories {
+                if self.stat(directory).await?.file_type() != FileType::Dir {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Remote transfer ancestor is no longer a directory",
+                    ));
+                }
+            }
+            Ok(())
+        }
     }
 
     fn stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation> {
@@ -194,11 +220,15 @@ impl<'session> Transport for SessionTransport<'session> {
         sink: &mut (impl AsyncWrite + Unpin),
         cancel: &AtomicBool,
     ) -> io::Result<()> {
-        cancellable(cancel, |cancelled| {
-            self.session_for(path)
-                .read_sftp_into(path.as_bytes(), size, sink, cancelled)
-        })
-        .await
+        if let Some(scope) = &self.scope {
+            scope.read(path.as_bytes(), size, sink).await
+        } else {
+            cancellable(cancel, |cancelled| {
+                self.session_for(path)
+                    .read_sftp_into(path.as_bytes(), size, sink, cancelled)
+            })
+            .await
+        }
     }
 
     async fn stage(

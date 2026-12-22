@@ -119,6 +119,23 @@ fn unsupported(message: &'static str) -> Failure {
     io::Error::new(io::ErrorKind::Unsupported, message).into()
 }
 
+async fn check_remote_parents(
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
+    source: &SftpPath,
+) -> safety::Result<()> {
+    transport
+        .check_source_parents(source)
+        .await
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                safety::changed("Remote transfer ancestor is no longer a directory")
+            } else {
+                worker.remote_error(error)
+            }
+        })
+}
+
 // These adapters run on the dedicated queue thread that owns block_on. Each
 // poll does at most one bounded native I/O operation and holds no buffered data.
 
