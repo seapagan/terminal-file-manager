@@ -139,8 +139,10 @@ async fn depth_boundary_rejects_the_next_child_without_transfer() {
     let destination = OperationPath::Sftp(remote_path(b"/target/file"));
     let mut result = entry_result(source.path.clone(), source.entry.kind);
     let mut worker = Worker {
-        session: &remote,
-        destination_session: None,
+        endpoints: Endpoints {
+            source: &remote,
+            destination: None,
+        },
         options: Options::default(),
         cancel: &AtomicBool::new(false),
         notify: &mut no_conflict,

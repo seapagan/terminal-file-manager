@@ -98,26 +98,18 @@ impl<T: super::super::transport::TransferTransport> JobContext for Worker<'_, T>
 }
 
 pub(super) struct SessionTransport<'session, 'scope> {
-    pub source: &'session Session,
-    pub destination: Option<(&'session Session, &'session SftpPath)>,
+    pub endpoints: Endpoints<'session, Session>,
     pub scope: Option<SftpDownloadScope<'scope>>,
 }
 
 impl<'session> SessionTransport<'session, 'static> {
     pub(super) fn single(source: &'session Session) -> Self {
         Self {
-            source,
-            destination: None,
+            endpoints: Endpoints {
+                source,
+                destination: None,
+            },
             scope: None,
-        }
-    }
-}
-
-impl<'session> SessionTransport<'session, '_> {
-    fn session_for(&self, path: &SftpPath) -> &'session Session {
-        match self.destination {
-            Some((session, root)) if root.same_endpoint(path) => session,
-            _ => self.source,
         }
     }
 }
@@ -129,12 +121,18 @@ impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
         if let Some(scope) = &self.scope {
             scope.lstat(path.as_bytes()).await
         } else {
-            self.session_for(path).lstat_sftp(path.as_bytes()).await
+            self.endpoints
+                .for_path(path)
+                .lstat_sftp(path.as_bytes())
+                .await
         }
     }
 
     async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString> {
-        self.session_for(path).read_link_sftp(path.as_bytes()).await
+        self.endpoints
+            .for_path(path)
+            .read_link_sftp(path.as_bytes())
+            .await
     }
 
     async fn check_source_parents(&mut self, source: &SftpPath) -> io::Result<()> {
@@ -146,7 +144,7 @@ impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
         }
         if self.scope.is_none() {
             let paths: Vec<_> = directories.iter().map(SftpPath::as_bytes).collect();
-            self.source.check_sftp_directories(&paths).await
+            self.endpoints.source.check_sftp_directories(&paths).await
         } else {
             for directory in &directories {
                 if self.stat(directory).await?.file_type() != FileType::Dir {
@@ -171,7 +169,7 @@ impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
         target: &[u8],
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure> {
-        let session = self.session_for(destination);
+        let session = self.endpoints.for_path(destination);
         cancellable(cancel, |cancelled| {
             session.stage_sftp_link(destination.as_bytes(), stage, target, cancelled)
         })
@@ -188,11 +186,11 @@ impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure> {
         let (destination, stage) = paths;
-        let session = self.session_for(destination);
-        if self.destination.is_some() {
+        let session = self.endpoints.for_path(destination);
+        if self.endpoints.destination.is_some() {
             return cancellable(cancel, |cancelled| {
                 session.stage_sftp_relay(
-                    (self.source, source.as_bytes(), expected),
+                    (self.endpoints.source, source.as_bytes(), expected),
                     (destination.as_bytes(), stage.as_bytes()),
                     options,
                     cancelled,
@@ -224,7 +222,8 @@ impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
             scope.read(path.as_bytes(), size, sink).await
         } else {
             cancellable(cancel, |cancelled| {
-                self.session_for(path)
+                self.endpoints
+                    .for_path(path)
                     .read_sftp_into(path.as_bytes(), size, sink, cancelled)
             })
             .await
@@ -240,7 +239,7 @@ impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
         cancel: &AtomicBool,
     ) -> Result<Self::Stage, SftpStageFailure> {
         let (destination, stage) = paths;
-        let session = self.session_for(destination);
+        let session = self.endpoints.for_path(destination);
         cancellable(cancel, |cancelled| {
             session.stage_sftp_reserved(
                 destination.as_bytes(),

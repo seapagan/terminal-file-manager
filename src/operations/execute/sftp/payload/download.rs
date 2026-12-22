@@ -9,7 +9,7 @@ pub(in crate::operations::execute::sftp) async fn download(
     result: &mut EntryResult,
 ) -> safety::Result<Entry> {
     if expected.file_type() == FileType::Symlink {
-        let mut session = super::transport::SessionTransport::single(worker.session);
+        let mut session = super::transport::SessionTransport::single(worker.endpoints.source);
         return download_leaf(
             worker,
             &mut session,
@@ -42,13 +42,12 @@ async fn download_stage_scoped(
     size: u64,
     result: &mut EntryResult,
 ) -> safety::Result<()> {
-    let session = worker.session;
+    let session = worker.endpoints.source;
     let cancel = worker.cancel;
     cancellable(cancel, |cancelled| {
         session.with_sftp_download(cancelled, async |scope| {
             let mut transport = super::transport::SessionTransport {
-                source: session,
-                destination: None,
+                endpoints: worker.endpoints,
                 scope: Some(scope),
             };
             Ok(download_stage(

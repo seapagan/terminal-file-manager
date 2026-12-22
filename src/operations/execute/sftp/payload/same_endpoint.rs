@@ -14,19 +14,8 @@ pub(in crate::operations::execute::sftp) async fn copy(
     result: &mut EntryResult,
 ) -> safety::Result<Uploaded> {
     let mut session = super::transport::SessionTransport {
-        source: worker.session,
+        endpoints: worker.endpoints,
         scope: None,
-        destination: worker.destination_session.map(|session| {
-            (
-                session,
-                worker
-                    .plan
-                    .sftp
-                    .as_ref()
-                    .and_then(|plan| plan.destination.as_ref())
-                    .expect("relay destination"),
-            )
-        }),
     };
     copy_leaf(
         worker,

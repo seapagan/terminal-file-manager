@@ -55,11 +55,13 @@ impl<T: TransferTransport> Worker<'_, T> {
         let expected = source.attributes.as_ref().expect("remote source");
         let mutation = cancellable(self.cancel, async |cancelled| {
             if case_only {
-                self.session
+                self.endpoints
+                    .source
                     .rename_case(from, expected, source.link_target.as_ref(), to, cancelled)
                     .await
             } else {
-                self.session
+                self.endpoints
+                    .source
                     .rename(
                         from,
                         expected,

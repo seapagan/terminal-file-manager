@@ -97,7 +97,9 @@ impl<T: TransferTransport> Worker<'_, T> {
             }
             OperationPath::Sftp(path) => {
                 let entries = cancellable(self.cancel, |cancelled| {
-                    self.session_for(path).list(path.as_bytes(), cancelled)
+                    self.endpoints
+                        .for_path(path)
+                        .list(path.as_bytes(), cancelled)
                 })
                 .await
                 .map_err(|error| self.remote_error(error))?;

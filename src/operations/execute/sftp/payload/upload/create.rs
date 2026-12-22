@@ -5,7 +5,7 @@ pub(in crate::operations::execute::sftp) async fn create_empty(
     destination: &SftpPath,
     result: &mut EntryResult,
 ) -> safety::Result<()> {
-    let mut transport = super::transport::SessionTransport::single(worker.session);
+    let mut transport = super::transport::SessionTransport::single(worker.endpoints.source);
     stage_empty_file(worker, &mut transport, destination, result).await
 }
 

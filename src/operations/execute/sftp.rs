@@ -40,7 +40,7 @@ mod same_endpoint;
 mod standalone;
 mod transport;
 mod trash;
-use transport::TransferTransport;
+use transport::{Endpoints, TransferTransport};
 
 #[cfg(test)]
 mod tests;
@@ -133,8 +133,7 @@ async fn execute_with_pair<T: TransferTransport>(
         Err(error) => return queue::unsuccessful(plan, Outcome::Failed, &error.to_string()),
     };
     let mut worker = Worker {
-        session,
-        destination_session,
+        endpoints: Endpoints::new(session, destination_session, plan),
         options,
         cancel,
         notify: &mut notify,
@@ -150,8 +149,7 @@ async fn execute_with_pair<T: TransferTransport>(
 }
 
 struct Worker<'a, T = Session> {
-    session: &'a T,
-    destination_session: Option<&'a T>,
+    endpoints: Endpoints<'a, T>,
     options: Options,
     cancel: &'a AtomicBool,
     notify: &'a mut dyn FnMut(Event) -> Decision,
@@ -445,8 +443,11 @@ impl<T: TransferTransport> Worker<'_, T> {
 
     fn stopped(&self) -> bool {
         self.halted
-            || self.session.is_closed()
-            || self.destination_session.is_some_and(T::is_closed)
+            || self.endpoints.source.is_closed()
+            || self
+                .endpoints
+                .destination
+                .is_some_and(|(session, _)| session.is_closed())
             || self.cancel.load(Ordering::Relaxed)
     }
 

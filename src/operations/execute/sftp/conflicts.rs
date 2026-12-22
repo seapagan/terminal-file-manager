@@ -45,7 +45,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         let OperationPath::Sftp(path) = destination else {
             return Ok(Some(destination.clone()));
         };
-        if !self.session_for(path).is_win32_openssh() {
+        if !self.endpoints.for_path(path).is_win32_openssh() {
             return Ok(Some(destination.clone()));
         }
         let reason = match std::str::from_utf8(path.filename()) {
@@ -181,7 +181,9 @@ impl<T: TransferTransport> Worker<'_, T> {
             .parent()
             .ok_or_else(|| invalid("Missing destination directory"))?;
         let listing = cancellable(self.cancel, |cancelled| {
-            self.session_for(&parent).list(parent.as_bytes(), cancelled)
+            self.endpoints
+                .for_path(&parent)
+                .list(parent.as_bytes(), cancelled)
         })
         .await;
         let names: HashSet<Vec<u8>> = match listing {
@@ -226,7 +228,8 @@ impl<T: TransferTransport> Worker<'_, T> {
         filename: &[u8],
     ) -> Result<OperationPath> {
         let name = cancellable(self.cancel, |cancelled| {
-            self.session_for(parent)
+            self.endpoints
+                .for_path(parent)
                 .vacant_copy_name(parent.as_bytes(), filename, cancelled)
         })
         .await

@@ -5,6 +5,43 @@ use std::path::Path;
 #[cfg(test)]
 pub(super) mod tests;
 
+pub(in crate::operations::execute::sftp) struct Endpoints<'a, T> {
+    pub source: &'a T,
+    pub destination: Option<(&'a T, &'a SftpPath)>,
+}
+
+impl<T> Copy for Endpoints<'_, T> {}
+
+impl<T> Clone for Endpoints<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a, T> Endpoints<'a, T> {
+    pub fn new(source: &'a T, destination: Option<&'a T>, plan: &'a Plan) -> Self {
+        let destination = destination.map(|session| {
+            let root = plan
+                .sftp
+                .as_ref()
+                .and_then(|route| route.destination.as_ref())
+                .expect("relay destination");
+            (session, root)
+        });
+        Self {
+            source,
+            destination,
+        }
+    }
+
+    pub fn for_path(&self, path: &SftpPath) -> &'a T {
+        match self.destination {
+            Some((session, root)) if root.same_endpoint(path) => session,
+            _ => self.source,
+        }
+    }
+}
+
 pub(super) trait TransferTransport: Sized {
     fn is_closed(&self) -> bool;
     fn is_win32_openssh(&self) -> bool {

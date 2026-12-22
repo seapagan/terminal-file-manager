@@ -1,6 +1,6 @@
 //! Verified leaf payloads on the dedicated operation queue thread.
 
-use super::{Worker, cancellable};
+use super::{Endpoints, Worker, cancellable};
 use crate::fs::remote::same_named_entry;
 use crate::{
     fs::{self, Entry, EntryKind},

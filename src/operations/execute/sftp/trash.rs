@@ -107,7 +107,7 @@ pub(super) async fn send_trash(
         owner_uid: approved.store.owner_uid,
     };
     cancellable(worker.cancel, |cancelled| {
-        worker.session.trash_sftp_operation(
+        worker.endpoints.source.trash_sftp_operation(
             request,
             async |raw| approved.store.verify_raw(raw).await,
             cancelled,
@@ -125,15 +125,18 @@ impl Worker<'_> {
     ) -> Result<()> {
         let store = approved
             .store
-            .revalidate(self.session, &approved.source, self.cancel)
+            .revalidate(self.endpoints.source, &approved.source, self.cancel)
             .await
             .map_err(|error| self.remote_error(error))?;
         let mut acknowledged = None;
         for directory in store.missing {
             self.check_cancel()?;
             let response = cancellable(self.cancel, |cancelled| {
-                self.session
-                    .mkdir_sftp_operation(directory.as_bytes(), Some(0o700), cancelled)
+                self.endpoints.source.mkdir_sftp_operation(
+                    directory.as_bytes(),
+                    Some(0o700),
+                    cancelled,
+                )
             })
             .await;
             if let Err(error) = response {

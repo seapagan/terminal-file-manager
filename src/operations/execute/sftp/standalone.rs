@@ -34,7 +34,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         root: &SftpPath,
     ) -> Result<()> {
         preview
-            .validate_sftp_root(root, self.session, self.cancel, |error| {
+            .validate_sftp_root(root, self.endpoints.source, self.cancel, |error| {
                 self.remote_error(error)
             })
             .await
@@ -147,7 +147,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         self.check_cancel()?;
         self.check_parents(&result.source).await?;
         cancellable(self.cancel, |cancelled| {
-            self.session.remove(
+            self.endpoints.source.remove(
                 entry.path.as_bytes(),
                 &entry.attributes,
                 entry.link_target.as_ref(),
@@ -175,7 +175,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             .as_ref()
             .expect("remote permissions source");
         cancellable(self.cancel, |cancelled| {
-            self.session_for(path).chmod(
+            self.endpoints.for_path(path).chmod(
                 path,
                 expected,
                 source.link_target.as_ref(),

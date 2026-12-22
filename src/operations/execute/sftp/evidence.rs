@@ -21,28 +21,18 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
     }
 
-    pub(super) fn session_for(&self, path: &SftpPath) -> &T {
-        let destination = self
-            .plan
-            .sftp
-            .as_ref()
-            .and_then(|plan| plan.destination.as_ref());
-        match self.destination_session {
-            Some(session) if destination.is_some_and(|root| root.same_endpoint(path)) => session,
-            _ => self.session,
-        }
-    }
-
     pub(super) async fn inspect(&mut self, path: &OperationPath) -> Result<Option<Item>> {
         match path {
             OperationPath::Local(path) => {
                 Ok(safety::existing(path)?.map(|entry| Item::local(path, entry)))
             }
-            OperationPath::Sftp(path) => match self.session_for(path).stat(path.as_bytes()).await {
-                Ok(attrs) => Ok(Some(Item::remote(path, attrs))),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(self.remote_error(error)),
-            },
+            OperationPath::Sftp(path) => {
+                match self.endpoints.for_path(path).stat(path.as_bytes()).await {
+                    Ok(attrs) => Ok(Some(Item::remote(path, attrs))),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(self.remote_error(error)),
+                }
+            }
         }
     }
 
@@ -55,7 +45,8 @@ impl<T: TransferTransport> Worker<'_, T> {
             && item.entry.kind == EntryKind::Link
         {
             let target = self
-                .session_for(path)
+                .endpoints
+                .for_path(path)
                 .read_link(path.as_bytes())
                 .await
                 .map_err(|error| self.remote_error(error))?;
@@ -100,7 +91,8 @@ impl<T: TransferTransport> Worker<'_, T> {
                 }
                 if let Some(expected) = &item.link_target {
                     let target = self
-                        .session_for(path)
+                        .endpoints
+                        .for_path(path)
                         .read_link(path.as_bytes())
                         .await
                         .map_err(|error| self.remote_error(error))?;
@@ -128,7 +120,8 @@ impl<T: TransferTransport> Worker<'_, T> {
                     .iter()
                     .map(|directory| directory.as_bytes())
                     .collect();
-                self.session_for(path)
+                self.endpoints
+                    .for_path(path)
                     .check_directories(&paths)
                     .await
                     .map_err(|error| {

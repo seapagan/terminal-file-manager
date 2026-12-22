@@ -168,9 +168,11 @@ async fn relay_adapter_uses_both_sessions_for_regular_file_verification() {
     let from = remote_path(&source, SOURCE);
     let to = remote_path(&destination, FINAL);
     let mut transport = SessionTransport {
-        source: &source,
+        endpoints: Endpoints {
+            source: &source,
+            destination: Some((&destination, &to)),
+        },
         scope: None,
-        destination: Some((&destination, &to)),
     };
     let owned = to.raw_sibling(&transport.stage_path(&to).unwrap()).unwrap();
     let stage = Box::pin(transport.stage_remote(

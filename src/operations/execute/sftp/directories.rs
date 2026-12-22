@@ -126,7 +126,9 @@ impl<T: TransferTransport> Worker<'_, T> {
         depth: usize,
     ) -> Result<bool> {
         let children = cancellable(self.cancel, |cancelled| {
-            self.session_for(path).list(path.as_bytes(), cancelled)
+            self.endpoints
+                .for_path(path)
+                .list(path.as_bytes(), cancelled)
         })
         .await
         .map_err(|error| self.remote_error(error))?;
@@ -247,7 +249,8 @@ impl<T: TransferTransport> Worker<'_, T> {
         };
         let phase = SftpRecoveryPhase::DirectoryCreation;
         cancellable(self.cancel, |cancelled| {
-            self.session_for(remote)
+            self.endpoints
+                .for_path(remote)
                 .mkdir(remote.as_bytes(), mode, cancelled)
         })
         .await
@@ -405,7 +408,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                 result,
             ),
             OperationPath::Sftp(path) => cancellable(self.cancel, |cancelled| {
-                self.session_for(path).remove(
+                self.endpoints.for_path(path).remove(
                     path.as_bytes(),
                     source.attributes.as_ref().expect("remote source"),
                     source.link_target.as_ref(),

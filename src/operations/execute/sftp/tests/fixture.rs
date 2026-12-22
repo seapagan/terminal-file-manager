@@ -213,7 +213,7 @@ impl TransferTransport for Remote {
         approved: &crate::operations::trash::ApprovedTrash,
         result: &mut EntryResult,
     ) -> Result<()> {
-        let remote = worker.session;
+        let remote = worker.endpoints.source;
         if let Some(failure) = remote.trash_failure.take() {
             return Err(worker.trash_failure(failure, &approved.info, result));
         }
@@ -240,9 +240,10 @@ impl TransferTransport for Remote {
         destination: &SftpPath,
         _: &mut EntryResult,
     ) -> Result<()> {
-        assert!(!worker.session.contains(destination.as_bytes()));
+        assert!(!worker.endpoints.source.contains(destination.as_bytes()));
         worker
-            .session
+            .endpoints
+            .source
             .put(destination.as_bytes(), attributes(0o100600, 0));
         Ok(())
     }
@@ -298,7 +299,7 @@ impl TransferTransport for Remote {
         streamed: bool,
         result: &mut EntryResult,
     ) -> Result<payload::upload::Uploaded> {
-        let remote = worker.session_for(destination);
+        let remote = worker.endpoints.for_path(destination);
         remote.copy_routes.borrow_mut().push(streamed);
         if !streamed && remote.copy_unsupported.get() {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "copy-data unavailable").into());
@@ -314,7 +315,7 @@ impl TransferTransport for Remote {
         } else {
             result.bytes = attributes.size.unwrap();
         }
-        if worker.destination_session.is_some() {
+        if worker.endpoints.destination.is_some() {
             worker.progress(
                 source,
                 &OperationPath::Sftp(destination.clone()),
@@ -335,7 +336,7 @@ impl TransferTransport for Remote {
         previous: Option<&FileAttributes>,
         result: &mut EntryResult,
     ) -> Result<payload::upload::Uploaded> {
-        let remote = worker.session;
+        let remote = worker.endpoints.source;
         remote
             .publications
             .borrow_mut()
@@ -370,7 +371,7 @@ impl TransferTransport for Remote {
         previous: Option<&Entry>,
         result: &mut EntryResult,
     ) -> Result<Entry> {
-        let remote = worker.session;
+        let remote = worker.endpoints.source;
         if !same_named_entry(attrs, &remote.stat(source.as_bytes()).await?) {
             return Err(safety::changed("SFTP source changed since approval"));
         }
