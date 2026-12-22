@@ -73,6 +73,59 @@ impl Session {
         .await
     }
 
+    pub(crate) async fn check_sftp_directories(&self, paths: &[&[u8]]) -> io::Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        self.with_sftp(Work::Browse, &mut None, async |sftp| {
+            for path in paths {
+                let attributes = sftp
+                    .symlink_metadata(SftpString::from(*path))
+                    .await
+                    .map_err(|error| sftp_error("SFTP LSTAT", error))?;
+                if attributes.file_type() != FileType::Dir {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Remote transfer ancestor is no longer a directory",
+                    ));
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn vacant_sftp_copy_name(
+        &self,
+        parent: &[u8],
+        filename: &[u8],
+        mut cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.with_sftp(Work::Browse, &mut cancelled, async |sftp| {
+            for number in 1..=10_000 {
+                let mut name = filename.to_vec();
+                name.extend_from_slice(format!(" (copy {number})").as_bytes());
+                let mut path = parent.to_vec();
+                if path != b"/" {
+                    path.push(b'/');
+                }
+                path.extend_from_slice(&name);
+                match sftp.symlink_metadata(SftpString::from(path)).await {
+                    Ok(_) => {}
+                    Err(error) => {
+                        let error = sftp_error("SFTP LSTAT", error);
+                        if error.kind() == io::ErrorKind::NotFound {
+                            return Ok(Some(name));
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            Ok(None)
+        })
+        .await
+    }
+
     /// Read a link's raw target without resolving it.
     ///
     /// # Errors

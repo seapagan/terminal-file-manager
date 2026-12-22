@@ -180,10 +180,38 @@ impl<T: TransferTransport> Worker<'_, T> {
         let parent = path
             .parent()
             .ok_or_else(|| invalid("Missing destination directory"))?;
+        let listing = cancellable(self.cancel, |cancelled| {
+            self.session_for(&parent).list(parent.as_bytes(), cancelled)
+        })
+        .await;
+        let names: HashSet<Vec<u8>> = match listing {
+            Ok(entries) => entries
+                .filter_map(|(entry, _)| entry.remote_name().map(<[u8]>::to_vec))
+                .collect(),
+            Err(error) if listing_unavailable(&error) => {
+                return self
+                    .keep_both_remote_unlisted(&parent, path.filename())
+                    .await;
+            }
+            Err(error) => return Err(self.remote_error(error)),
+        };
+        self.keep_both_remote_listed(&parent, path.filename(), &names)
+            .await
+    }
+
+    async fn keep_both_remote_listed(
+        &mut self,
+        parent: &SftpPath,
+        filename: &[u8],
+        names: &HashSet<Vec<u8>>,
+    ) -> Result<OperationPath> {
         for number in 1..=10_000 {
             self.check_cancel()?;
-            let mut name = path.filename().to_vec();
+            let mut name = filename.to_vec();
             name.extend_from_slice(format!(" (copy {number})").as_bytes());
+            if names.contains(&name) {
+                continue;
+            }
             let candidate = OperationPath::Sftp(parent.child(&name)?);
             if self.inspect(&candidate).await?.is_none() {
                 return Ok(candidate);
@@ -191,6 +219,28 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
         Err(invalid("Keep-both namespace exhausted").into())
     }
+
+    async fn keep_both_remote_unlisted(
+        &mut self,
+        parent: &SftpPath,
+        filename: &[u8],
+    ) -> Result<OperationPath> {
+        let name = cancellable(self.cancel, |cancelled| {
+            self.session_for(parent)
+                .vacant_copy_name(parent.as_bytes(), filename, cancelled)
+        })
+        .await
+        .map_err(|error| self.remote_error(error))?
+        .ok_or_else(|| invalid("Keep-both namespace exhausted"))?;
+        Ok(OperationPath::Sftp(parent.child(&name)?))
+    }
+}
+
+fn listing_unavailable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+    )
 }
 
 fn retained_directory(

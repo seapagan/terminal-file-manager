@@ -101,7 +101,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                 })
                 .await
                 .map_err(|error| self.remote_error(error))?;
-                for name in entries.filter_map(|entry| entry.remote.map(|entry| entry.name)) {
+                for name in entries.filter_map(|(entry, _)| entry.remote.map(|entry| entry.name)) {
                     present.0 |= name.as_bytes() == first;
                     present.1 |= name.as_bytes() == second;
                 }

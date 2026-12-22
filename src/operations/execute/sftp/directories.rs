@@ -131,17 +131,17 @@ impl<T: TransferTransport> Worker<'_, T> {
         .await
         .map_err(|error| self.remote_error(error))?;
         let mut complete = true;
-        for entry in children {
+        for (entry, attributes) in children {
             let raw = entry.remote.as_ref().expect("remote listing");
             if matches!(raw.name.as_bytes(), b"." | b"..") {
                 continue;
             }
-            let exact = path.listed_child(raw)?;
-            let exact = OperationPath::Sftp(exact);
+            let child_path = path.listed_child(raw)?;
+            let exact = OperationPath::Sftp(child_path.clone());
             if self.plan.already_transferred(&exact) {
                 continue;
             }
-            let item = match self.inspect_source(&exact).await {
+            let item = match self.listed_source(&child_path, &entry, attributes).await {
                 Ok(item) => item,
                 Err(error) => {
                     let mut result = entry_result(exact, entry.kind);

@@ -44,6 +44,22 @@ impl<T: TransferTransport> Worker<'_, T> {
         Ok(item)
     }
 
+    pub(super) async fn listed_source(
+        &mut self,
+        path: &SftpPath,
+        entry: &Entry,
+        attributes: FileAttributes,
+    ) -> Result<Item> {
+        if matches!(entry.kind, EntryKind::File | EntryKind::Directory)
+            && (entry.kind != EntryKind::File || attributes.size.is_some())
+        {
+            Ok(Item::remote(path, attributes))
+        } else {
+            self.inspect_source(&OperationPath::Sftp(path.clone()))
+                .await
+        }
+    }
+
     pub(super) async fn validate(&mut self, item: &Item, contents: bool) -> Result<()> {
         match &item.path {
             OperationPath::Local(_) => safety::revalidate(&item.entry, contents),
@@ -82,21 +98,26 @@ impl<T: TransferTransport> Worker<'_, T> {
             OperationPath::Local(path) => Parents::capture(path)?.validate(),
             OperationPath::Sftp(path) => {
                 let mut parent = path.parent();
+                let mut directories = Vec::new();
                 while let Some(directory) = parent {
                     self.check_cancel()?;
-                    let attrs = self
-                        .session_for(&directory)
-                        .stat(directory.as_bytes())
-                        .await
-                        .map_err(|error| self.remote_error(error))?;
-                    if attrs.file_type() != FileType::Dir {
-                        return Err(safety::changed(
-                            "Remote transfer ancestor is no longer a directory",
-                        ));
-                    }
                     parent = directory.parent();
+                    directories.push(directory);
                 }
-                Ok(())
+                let paths: Vec<_> = directories
+                    .iter()
+                    .map(|directory| directory.as_bytes())
+                    .collect();
+                self.session_for(path)
+                    .check_directories(&paths)
+                    .await
+                    .map_err(|error| {
+                        if error.kind() == io::ErrorKind::InvalidData {
+                            safety::changed("Remote transfer ancestor is no longer a directory")
+                        } else {
+                            self.remote_error(error)
+                        }
+                    })
             }
         }
     }

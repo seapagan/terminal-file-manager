@@ -254,7 +254,6 @@ impl<T: TransferTransport> Worker<'_, T> {
         if let Ok(destination) = &proposed {
             result.destination = destination.clone();
         }
-        self.check_parents(path).await?;
         let source = self.inspect_source(path).await?;
         let contents = !self.plan.retrying || !approved.may_recurse();
         if path.as_local().is_some() {

@@ -93,6 +93,36 @@ async fn keep_both_stops_when_the_last_remote_candidate_is_occupied() {
 }
 
 #[tokio::test]
+async fn keep_both_uses_exact_candidates_when_directory_listing_is_denied() {
+    let remote = file_tree();
+    remote.put(b"/target/file", attributes(0o100644, 99));
+    remote.put(b"/target/file (copy 1)", attributes(0o100644, 88));
+    remote.list_fault.set(Some(io::ErrorKind::PermissionDenied));
+    let plan = plan_for(
+        &remote,
+        &[b"file"],
+        Operation::Copy,
+        SftpRoute::SameEndpoint,
+    );
+    let record = run(
+        &plan,
+        &remote,
+        &AtomicBool::new(false),
+        |event| match event {
+            Event::Conflict { .. } => Decision::KeepBoth,
+            Event::ReserveDestination(_) => Decision::Replace,
+            _ => Decision::Skip,
+        },
+    )
+    .await;
+
+    assert_eq!(outcomes(&record), [Outcome::Completed], "{record:?}");
+    assert!(remote.contains(b"/target/file"));
+    assert!(remote.contains(b"/target/file (copy 1)"));
+    assert!(remote.contains(b"/target/file (copy 2)"));
+}
+
+#[tokio::test]
 async fn depth_boundary_rejects_the_next_child_without_transfer() {
     let remote = file_tree();
     let plan = plan_for(

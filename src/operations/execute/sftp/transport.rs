@@ -11,12 +11,45 @@ pub(super) trait TransferTransport: Sized {
         false
     }
     async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes>;
+    async fn check_directories(&self, paths: &[&[u8]]) -> io::Result<()> {
+        for path in paths {
+            if self.stat(path).await?.file_type() != FileType::Dir {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Remote transfer ancestor is no longer a directory",
+                ));
+            }
+        }
+        Ok(())
+    }
     async fn read_link(&self, path: &[u8]) -> io::Result<SftpString>;
     async fn list(
         &self,
         path: &[u8],
         cancelled: Option<oneshot::Receiver<()>>,
-    ) -> io::Result<impl Iterator<Item = Entry> + use<Self>>;
+    ) -> io::Result<impl Iterator<Item = (Entry, FileAttributes)> + use<Self>>;
+    async fn vacant_copy_name(
+        &self,
+        parent: &[u8],
+        filename: &[u8],
+        _cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<Option<Vec<u8>>> {
+        for number in 1..=10_000 {
+            let mut name = filename.to_vec();
+            name.extend_from_slice(format!(" (copy {number})").as_bytes());
+            let mut path = parent.to_vec();
+            if path != b"/" {
+                path.push(b'/');
+            }
+            path.extend_from_slice(&name);
+            match self.stat(&path).await {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(name)),
+                Ok(_) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
+    }
     async fn mkdir(
         &self,
         path: &[u8],
@@ -111,6 +144,10 @@ impl TransferTransport for Session {
         self.lstat_sftp(path).await
     }
 
+    async fn check_directories(&self, paths: &[&[u8]]) -> io::Result<()> {
+        self.check_sftp_directories(paths).await
+    }
+
     async fn read_link(&self, path: &[u8]) -> io::Result<SftpString> {
         self.read_link_sftp(path).await
     }
@@ -119,9 +156,22 @@ impl TransferTransport for Session {
         &self,
         path: &[u8],
         cancelled: Option<oneshot::Receiver<()>>,
-    ) -> io::Result<impl Iterator<Item = Entry> + use<>> {
+    ) -> io::Result<impl Iterator<Item = (Entry, FileAttributes)> + use<>> {
         let (_, children) = self.list_sftp_operation(path, cancelled).await?;
-        Ok(children.map(|child| Entry::from_sftp(child, 0)))
+        Ok(children.map(|child| {
+            let attributes = child.metadata();
+            (Entry::from_sftp(child, 0), attributes)
+        }))
+    }
+
+    async fn vacant_copy_name(
+        &self,
+        parent: &[u8],
+        filename: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.vacant_sftp_copy_name(parent, filename, cancelled)
+            .await
     }
 
     async fn mkdir(
@@ -259,6 +309,8 @@ impl<T: TransferTransport> crate::operations::preview::SftpPreviewSource for T {
         path: &[u8],
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> io::Result<impl Iterator<Item = Entry> + use<T>> {
-        TransferTransport::list(self, path, cancelled).await
+        Ok(TransferTransport::list(self, path, cancelled)
+            .await?
+            .map(|(entry, _)| entry))
     }
 }

@@ -25,6 +25,7 @@ pub(super) struct Remote {
     pub(super) copy_routes: RefCell<Vec<bool>>,
     pub(super) copy_unsupported: Cell<bool>,
     pub(super) stat_faults: RefCell<BTreeMap<Vec<u8>, io::ErrorKind>>,
+    pub(super) list_fault: Cell<Option<io::ErrorKind>>,
     pub(super) stat_barrier: RefCell<Option<(&'static [u8], Arc<tokio::sync::Barrier>)>>,
     pub(super) trash_failure: RefCell<Option<crate::ssh::SftpTrashFailure>>,
 }
@@ -101,19 +102,23 @@ impl TransferTransport for Remote {
         &self,
         path: &[u8],
         _: Option<oneshot::Receiver<()>>,
-    ) -> io::Result<impl Iterator<Item = Entry> + use<>> {
+    ) -> io::Result<impl Iterator<Item = (Entry, FileAttributes)> + use<>> {
+        if let Some(kind) = self.list_fault.get() {
+            return Err(kind.into());
+        }
         let prefix = [path, b"/"].concat();
         let mut entries = Vec::new();
         for (name, attrs) in self.entries.borrow().iter() {
             if let Some(child) = name.strip_prefix(prefix.as_slice())
                 && !child.contains(&b'/')
             {
-                entries.push(Entry::from_sftp_metadata(
+                let entry = Entry::from_sftp_metadata(
                     name.as_slice().into(),
                     child.into(),
                     attrs.clone(),
                     0,
-                ));
+                );
+                entries.push((entry, attrs.clone()));
             }
         }
         Ok(entries.into_iter())

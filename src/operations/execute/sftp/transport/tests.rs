@@ -23,8 +23,8 @@ async fn session_adapter_preserves_raw_listing_and_link_operands() {
         .unwrap()
         .collect();
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].kind, EntryKind::Link);
-    assert_eq!(entries[0].remote_path(), Some(LINK));
+    assert_eq!(entries[0].0.kind, EntryKind::Link);
+    assert_eq!(entries[0].0.remote_path(), Some(LINK));
     let Err(missing) = TransferTransport::list(&session, b"/missing", None).await else {
         panic!("missing directory unexpectedly listed");
     };
@@ -34,8 +34,8 @@ async fn session_adapter_preserves_raw_listing_and_link_operands() {
     let target = TransferTransport::read_link(&session, LINK).await.unwrap();
     assert_eq!(target.as_bytes(), TARGET);
     #[cfg(unix)]
-    download_link(&session, entries[0].clone()).await;
-    copy_link(&session, entries.into_iter().next().unwrap()).await;
+    download_link(&session, entries[0].0.clone()).await;
+    copy_link(&session, entries.into_iter().next().unwrap().0).await;
     rename_link(&session, &attrs, &target).await;
     mutate_entries(&session, &attrs).await;
     crate::ssh::test_sftp::finish(session, peer).await;

@@ -57,9 +57,8 @@ async fn create_directory(
     attrs: FileAttributes,
     pending: &mut Pending<'_>,
 ) -> Result<(), SftpMutation> {
-    let parents = guards::Parents::capture(sftp, path).await?;
+    guards::Parents::capture(sftp, path).await?;
     let path = SftpString::from(path);
-    parents.validate(sftp).await?;
     guards::require_absent(sftp, &path).await?;
     pending
         .request(SftpRequest::Mkdir, sftp.mkdir(path, attrs))
@@ -75,9 +74,8 @@ async fn remove_source(
     directory: bool,
     pending: &mut Pending<'_>,
 ) -> Result<(), SftpMutation> {
-    let parents = guards::Parents::capture(sftp, path).await?;
+    guards::Parents::capture(sftp, path).await?;
     let path = SftpString::from(path);
-    parents.validate(sftp).await?;
     let actual = stage_attributes(sftp, &path).await?;
     if !matches_removal(expected, &actual, directory) {
         return Err(invalid("SFTP source changed before removal"));
@@ -359,8 +357,6 @@ mod tests {
 
     fn assert_requests(mutation: Option<&str>, requests: &[(&str, SftpString)]) {
         let mut ordered = vec![
-            ("LSTAT", b"/".as_slice().into()),
-            ("LSTAT", b"/parent".as_slice().into()),
             ("LSTAT", b"/".as_slice().into()),
             ("LSTAT", b"/parent".as_slice().into()),
             ("LSTAT", SOURCE.into()),
