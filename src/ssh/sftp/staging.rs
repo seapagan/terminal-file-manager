@@ -260,7 +260,7 @@ impl Session {
             &mut Pending<'_>,
         ) -> Result<T, SftpMutation>,
     ) -> (Result<T, SftpMutation>, WriterProgress) {
-        let opened = match self.acquire_sftp(Work::Browse, &mut cancelled).await {
+        let opened = match self.acquire_sftp(Work::Bulk, &mut cancelled).await {
             Ok(opened) => opened,
             Err(error) => return (Err(SftpMutation::Failed(error)), WriterProgress::default()),
         };
@@ -288,7 +288,7 @@ impl Session {
         let transport = self
             .exchange_sftp(
                 opened,
-                Work::Browse,
+                Work::Bulk,
                 false,
                 (&mut cancelled, Some(&stopping)),
                 async |stream| {

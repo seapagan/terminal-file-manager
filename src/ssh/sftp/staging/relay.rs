@@ -82,7 +82,7 @@ impl RelayStage<'_> {
         let transport = reader
             .exchange_sftp(
                 source_channel,
-                Work::Browse,
+                Work::Bulk,
                 false,
                 (&mut None, None),
                 async |stream| {
@@ -173,8 +173,8 @@ async fn acquire_pair(
     } else {
         (destination, source)
     };
-    let opened = first.acquire_sftp(Work::Browse, cancelled).await?;
-    match second.acquire_sftp(Work::Browse, cancelled).await {
+    let opened = first.acquire_sftp(Work::Bulk, cancelled).await?;
+    match second.acquire_sftp(Work::Bulk, cancelled).await {
         Ok(other) if source_first => Ok((opened, other)),
         Ok(other) => Ok((other, opened)),
         Err(error) => first.finish_sftp(opened, None, Err(error)).await,

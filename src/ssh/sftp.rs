@@ -135,7 +135,7 @@ impl Session {
         cancelled: &mut Option<oneshot::Receiver<()>>,
         work: impl AsyncFnOnce(&SftpSession) -> io::Result<T>,
     ) -> io::Result<T> {
-        self.with_sftp_stream(kind, cancelled, true, async |stream| {
+        self.with_sftp_stream(kind, cancelled, async |stream| {
             sftp_over_stream(stream, work).await
         })
         .await
@@ -145,23 +145,10 @@ impl Session {
         &self,
         kind: Work,
         cancelled: &mut Option<oneshot::Receiver<()>>,
-        handoff_on_cancel: bool,
-        work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
-    ) -> io::Result<T> {
-        self.with_sftp_stream_mode(kind, cancelled, handoff_on_cancel, None, work)
-            .await
-    }
-
-    async fn with_sftp_stream_mode<T>(
-        &self,
-        kind: Work,
-        cancelled: &mut Option<oneshot::Receiver<()>>,
-        handoff_on_cancel: bool,
-        drain: Option<&AtomicBool>,
         work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
     ) -> io::Result<T> {
         let opened = self.acquire_sftp(kind, cancelled).await?;
-        self.exchange_sftp(opened, kind, handoff_on_cancel, (cancelled, drain), work)
+        self.exchange_sftp(opened, kind, true, (cancelled, None), work)
             .await
     }
 
@@ -194,12 +181,11 @@ impl Session {
         (cancelled, drain): (&mut Option<oneshot::Receiver<()>>, Option<&AtomicBool>),
         work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
     ) -> io::Result<T> {
-        let mut subsystem = slot
-            .as_deref()
-            .filter(|slot| {
-                slot.is_sole() && (kind == Work::Ignore || handoff_on_cancel && cancelled.is_some())
-            })
-            .map(|_| Subsystem::default());
+        let openssh = self.is_openssh();
+        let cancellable = handoff_on_cancel && cancelled.is_some();
+        let track_close = openssh || kind == Work::Ignore || cancellable;
+        let mut subsystem = (track_close && slot.as_deref().is_some_and(|slot| slot.is_sole()))
+            .then(Subsystem::default);
         let result = sftp_exchange(
             &mut channel,
             cancelled,
@@ -216,7 +202,8 @@ impl Session {
             },
         )
         .await;
-        let handoff = subsystem.filter(|_| kind == Work::Ignore || was_interrupted(&result));
+        let handoff =
+            subsystem.filter(|_| openssh || kind == Work::Ignore || was_interrupted(&result));
         self.finish_sftp((channel, slot), handoff, result).await
     }
 
@@ -387,9 +374,19 @@ async fn sftp_over_stream<T>(
 impl Session {
     async fn open_sftp(&self, kind: Work) -> io::Result<OpenedSession> {
         let slot = self.capacity.acquire(kind).await;
-        let opening = self
-            .opens
-            .open(&self.handle, Priority::Foreground, Some(slot));
+        let opening = async {
+            if slot.is_sole() && self.is_openssh() {
+                // OpenSSH reclaims the slot after processing its input batch.
+                // A round trip separates the reciprocal CLOSE and the next OPEN.
+                self.handle.send_ping().await.map_err(io::Error::other)?;
+                if self.handle.is_closed() {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+            }
+            self.opens
+                .open(&self.handle, Priority::Foreground, Some(slot))
+                .await
+        };
         tokio::select! {
             biased;
             () = self.capacity.yield_to_browsing(kind) => Err(yielded()),

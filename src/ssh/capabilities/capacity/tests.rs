@@ -53,6 +53,42 @@ async fn optional_work_leaves_the_measured_browsing_slots_available() {
 }
 
 #[tokio::test]
+async fn bulk_work_reserves_a_measured_listing_slot_without_preempting_its_writer() {
+    let capacity = Capacity::default();
+    capacity.measured(Evidence::Usable(2));
+    let writer = capacity.acquire(Work::Bulk).await;
+    queued(capacity.acquire(Work::Bulk)).await;
+    let listing = capacity.acquire(Work::Browse).await;
+    queued(capacity.acquire(Work::Bulk)).await;
+    drop(listing);
+    drop(writer);
+    let _next_writer = capacity.acquire(Work::Bulk).await;
+
+    let one_slot = Capacity::default();
+    let writer = one_slot.acquire(Work::Bulk).await;
+    queued(one_slot.acquire(Work::Browse)).await;
+    drop(writer);
+    let _listing = one_slot.acquire(Work::Browse).await;
+}
+
+#[tokio::test]
+async fn optional_work_cannot_consume_the_interactive_slot_around_bulk_admission() {
+    let capacity = Capacity::default();
+    capacity.measured(Evidence::Usable(2));
+    let writer = capacity.acquire(Work::Bulk).await;
+    queued(capacity.acquire(Work::Ignore)).await;
+    queued(capacity.acquire(Work::Probe)).await;
+    let listing = capacity.acquire(Work::Browse).await;
+    drop(listing);
+    drop(writer);
+
+    let optional = capacity.acquire(Work::Ignore).await;
+    queued(capacity.acquire(Work::Bulk)).await;
+    drop(optional);
+    let _writer = capacity.acquire(Work::Bulk).await;
+}
+
+#[tokio::test]
 async fn a_waiting_listing_preempts_an_idle_measurement_and_unblocks_on_cancel() {
     let capacity = Capacity::default();
     let measurement = capacity.acquire(Work::Measure).await;

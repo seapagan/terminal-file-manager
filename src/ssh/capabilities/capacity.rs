@@ -27,6 +27,7 @@ pub(in crate::ssh) enum Work {
     Probe,
     Measure,
     Waiting,
+    Bulk,
 }
 
 #[derive(Clone)]
@@ -37,7 +38,7 @@ pub(in crate::ssh) struct Capacity {
 
 struct State {
     limit: usize,
-    active: [usize; 5],
+    active: [usize; 6],
     unconfirmed_release: bool,
     measure_deadline: Option<Instant>,
 }
@@ -47,7 +48,7 @@ impl Default for Capacity {
         Self {
             state: watch::channel(State {
                 limit: 1,
-                active: [0; 5],
+                active: [0; 6],
                 unconfirmed_release: false,
                 measure_deadline: None,
             })
@@ -63,18 +64,35 @@ impl State {
     }
 
     fn admits(&self, work: Work) -> bool {
-        use Work::{Browse, Ignore, Measure, Probe, Waiting};
+        use Work::{Browse, Bulk, Ignore, Measure, Probe, Waiting};
         let browsing = self.count(Browse);
         let background = self.count(Ignore) + self.count(Probe);
-        if self.count(Measure) != 0 || browsing + background >= self.limit {
+        let bulk = self.count(Bulk);
+        if self.count(Measure) != 0 || browsing + background + bulk >= self.limit {
             return false;
         }
         match work {
             Browse => browsing < 2,
-            Ignore | Probe => self.admits_background(work, background),
-            Measure => browsing + background + self.count(Waiting) == 0,
+            Ignore | Probe => self.admits_optional(work, background, bulk, browsing),
+            Measure => browsing + background + bulk + self.count(Waiting) == 0,
             Waiting => true,
+            Bulk => self.admits_bulk(browsing + background + bulk, bulk),
         }
+    }
+
+    fn leaves_interactive_slot(&self, occupied: usize) -> bool {
+        self.limit == 1 || occupied + 1 < self.limit
+    }
+
+    fn admits_optional(&self, work: Work, background: usize, bulk: usize, browsing: usize) -> bool {
+        (bulk == 0 || self.leaves_interactive_slot(browsing + background + bulk))
+            && self.admits_background(work, background)
+    }
+
+    fn admits_bulk(&self, occupied: usize, bulk: usize) -> bool {
+        bulk < self.limit.saturating_sub(1).max(1)
+            && self.leaves_interactive_slot(occupied)
+            && self.count(Work::Waiting) == 0
     }
 
     fn admits_background(&self, work: Work, background: usize) -> bool {
@@ -118,7 +136,7 @@ impl Capacity {
     }
 
     pub(in crate::ssh) async fn yield_to_browsing(&self, work: Work) {
-        if work == Work::Browse {
+        if matches!(work, Work::Browse | Work::Bulk) {
             return std::future::pending().await;
         }
         let _ = self
@@ -146,7 +164,7 @@ impl Capacity {
     }
 
     pub(in crate::ssh) async fn wait_for_unconfirmed_release(&self, work: Work) {
-        if work != Work::Browse {
+        if !matches!(work, Work::Browse | Work::Bulk) {
             return std::future::pending().await;
         }
         let _ = self
@@ -207,7 +225,7 @@ impl Drop for Slot {
     fn drop(&mut self) {
         self.capacity.state.send_modify(|state| {
             state.active[self.work as usize] -= 1;
-            if matches!(self.work, Work::Browse | Work::Ignore) {
+            if matches!(self.work, Work::Browse | Work::Ignore | Work::Bulk) {
                 state.unconfirmed_release = false;
             }
             if self.work == Work::Measure {

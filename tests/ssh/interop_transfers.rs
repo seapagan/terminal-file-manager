@@ -162,7 +162,30 @@ async fn same_host_one_slot_stream() {
     browser.finish(&[("Client streaming", "\r"), ("Job 1: 1 file copied", "q")]);
     assert_remote_bytes(&observer, SOURCE, BYTES).await;
     assert_remote_bytes(&observer, DESTINATION, BYTES).await;
+    check_one_slot_publication(&observer).await;
     observer.disconnect().await.unwrap();
+}
+
+async fn check_one_slot_publication(observer: &Session) {
+    use terminal_file_manager::ssh::{SftpCommit, SftpStageOptions};
+
+    let (home, _) = observer.list_sftp(None).await.unwrap();
+    let destination = [home.as_bytes(), b"/suite/staging/one-slot-published"].concat();
+    let stage = observer
+        .stage_sftp_destination(
+            &destination,
+            PAYLOAD,
+            PAYLOAD.len() as u64,
+            SftpStageOptions::default(),
+            None,
+        )
+        .await
+        .unwrap();
+    stage
+        .commit(&destination, SftpCommit::Publish, None)
+        .await
+        .unwrap();
+    assert_remote_bytes(observer, &destination, PAYLOAD).await;
 }
 
 fn same_host_browser(

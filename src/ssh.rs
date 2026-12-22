@@ -99,6 +99,13 @@ pub(crate) struct FilesystemIdentity {
 }
 
 impl Session {
+    fn is_openssh(&self) -> bool {
+        self.server_software
+            .get()
+            .and_then(Option::as_deref)
+            .is_some_and(|software| software.starts_with("OpenSSH_"))
+    }
+
     pub(crate) fn is_win32_openssh(&self) -> bool {
         self.server_software
             .get()

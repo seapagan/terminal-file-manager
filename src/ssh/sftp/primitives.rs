@@ -108,7 +108,7 @@ impl Session {
             ));
         }
         let mut bytes = Vec::with_capacity(length);
-        self.with_sftp_stream(Work::Browse, &mut cancelled, true, async |stream| {
+        self.with_sftp_stream(Work::Browse, &mut cancelled, async |stream| {
             timeout(
                 CONNECT_TIMEOUT,
                 range_over_stream(
@@ -141,7 +141,7 @@ impl Session {
         sink: &mut (impl AsyncWrite + Unpin),
         mut cancelled: Option<oneshot::Receiver<()>>,
     ) -> io::Result<()> {
-        self.with_sftp_stream(Work::Browse, &mut cancelled, true, async |stream| {
+        self.with_sftp_stream(Work::Bulk, &mut cancelled, async |stream| {
             let count =
                 range_over_stream(stream, SftpString::from(path), 0, size, true, sink).await?;
             if count != size {
