@@ -331,6 +331,7 @@ async fn assert_close_failure_receipt(
     fixture.wire.upload = Some(Err(SftpStageFailure {
         stage_removed: false,
         receipt: SftpReceipt {
+            write_window: None,
             last_acknowledged: Some(SftpRequest::Write),
             issues: expected_issues.to_vec(),
         },

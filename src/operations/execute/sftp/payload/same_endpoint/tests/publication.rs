@@ -60,6 +60,7 @@ async fn failed_copy_retains_the_exact_reserved_stage() {
     wire.upload = Some(Err(SftpStageFailure {
         stage_removed: false,
         receipt: SftpReceipt {
+            write_window: None,
             last_acknowledged: Some(SftpRequest::Close),
             issues: vec![(
                 SftpRequest::CopyData,

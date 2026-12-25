@@ -6,8 +6,6 @@ use serde::Serialize;
 const COPY_DATA: &str = "copy-data";
 // Bound server work between acknowledgements and cancellation checks.
 const COPY_BLOCK: u64 = 8 * 1024 * 1024;
-// DATA packet length, type, request ID and string length.
-const DATA_OVERHEAD: u64 = 13;
 
 impl Session {
     /// Stage a regular file using the approved route on a single SFTP channel.
@@ -311,12 +309,8 @@ async fn stream_bytes(
     write: StageWrite,
     pending: &mut Pending<'_>,
 ) -> Result<(), SftpMutation> {
-    let packet = u64::from(Config::default().max_packet_len);
-    let packet = packet.min(read_limits.packet_len.unwrap_or(packet));
-    let chunk = packet
-        .saturating_sub(DATA_OVERHEAD)
-        .min(read_limits.read_len.unwrap_or(CHUNK as u64))
-        .min(write_chunk(write.limits, stage.as_bytes().len()) as u64);
+    let chunk =
+        payload::read_chunk(read_limits).min(write_chunk(write.limits, stage.as_bytes().len()));
     if chunk == 0 && write.size != 0 {
         return Err(invalid(
             "SFTP packet limit leaves no room for streamed copy data",
@@ -325,43 +319,13 @@ async fn stream_bytes(
     while pending.progress.bytes < write.size {
         pending.check_stopping()?;
         let offset = pending.progress.bytes;
-        let count = (write.size - offset).min(chunk) as u32;
-        let data = read_block(reader, source, offset, count).await?;
-        let acknowledged = data.len() as u64;
-        pending
-            .request(SftpRequest::Write, sftp.write(stage, offset, data))
-            .await?;
-        pending.progress.bytes += acknowledged;
+        let lengths = payload::lengths(write.size - offset, chunk);
+        let chunks = payload::read_window(reader, source, offset, lengths, Some(pending.stopping))
+            .await
+            .map_err(SftpMutation::Failed)?;
+        pending.write_window(sftp, stage, chunks).await?;
     }
     Ok(())
-}
-
-async fn read_block(
-    sftp: &RawSftpSession,
-    source: &SftpHandle,
-    offset: u64,
-    count: u32,
-) -> Result<Vec<u8>, SftpMutation> {
-    let read = async {
-        match sftp.read(source, offset, count).await {
-            Ok(data) => Ok(data.data),
-            Err(Error::Status(status)) if status.status_code == StatusCode::Eof => Ok(Vec::new()),
-            Err(error) => Err(error),
-        }
-    };
-    let data = source_request("SFTP copy source read", read).await?;
-    if data.is_empty() {
-        return Err(SftpMutation::Failed(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "SFTP copy source ended before its approved size",
-        )));
-    }
-    if data.len() > count as usize {
-        return Err(invalid(
-            "SFTP copy source returned more data than requested",
-        ));
-    }
-    Ok(data)
 }
 
 #[derive(Serialize)]

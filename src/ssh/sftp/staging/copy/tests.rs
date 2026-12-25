@@ -84,7 +84,7 @@ async fn each_route_uses_one_channel_and_independently_rereads_both_files() {
             assert_eq!(state.closes.len(), 2);
             assert_eq!(state.bytes, CONTENT);
             let per_file = CONTENT.len().div_ceil(3);
-            assert_eq!(state.writes, if streamed { per_file } else { 0 });
+            assert_eq!(state.writes, usize::from(streamed));
             assert_eq!(
                 state.copies,
                 if streamed {
@@ -222,7 +222,7 @@ async fn truncation_short_copy_checksum_mismatch_and_changed_source_prevent_stag
             Fault::Truncated,
             true,
             false,
-            3,
+            0,
             io::ErrorKind::UnexpectedEof,
         ),
         (

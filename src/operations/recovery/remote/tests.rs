@@ -43,6 +43,7 @@ fn stage_failure(writer: SftpWriterState, bytes: u64, path: &[u8]) -> SftpStageF
     SftpStageFailure {
         stage_removed: false,
         receipt: SftpReceipt {
+            write_window: None,
             last_acknowledged,
             issues,
         },

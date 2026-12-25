@@ -86,6 +86,7 @@ impl SftpRecovery {
         let phase = failure
             .receipt
             .unresolved()
+            .or_else(|| (!failure.receipt.writes().is_empty()).then_some(SftpRequest::Write))
             .or_else(|| failure.receipt.issues.first().map(|&(purpose, _)| purpose))
             .or(failure.receipt.last_acknowledged)
             .map_or(SftpRecoveryPhase::StageCreation, stage_phase);
@@ -312,8 +313,24 @@ impl SftpRecovery {
         ] {
             visit(label, value)?;
         }
-        for &(request, issue) in &self.receipt.issues {
-            visit(request_issue_label(issue), request.to_string())?;
+        let requests = self
+            .receipt
+            .issues
+            .iter()
+            .map(|&(request, issue)| (request_issue_label(issue), request.to_string()));
+        let writes = self.receipt.writes().iter().map(|range| {
+            (
+                range
+                    .issue
+                    .map_or("Acknowledged write", request_issue_label),
+                format!(
+                    "SFTP write at byte {} ({} bytes)",
+                    range.offset, range.length
+                ),
+            )
+        });
+        for (label, detail) in writes.chain(requests) {
+            visit(label, detail)?;
         }
         Ok(())
     }

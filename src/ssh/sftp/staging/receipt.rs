@@ -1,4 +1,6 @@
 use super::*;
+use russh_sftp::client::rawsession::PendingWrite;
+use std::{future::poll_fn, pin::Pin, task::Poll};
 
 /// Purpose of an SFTP request whose acknowledgement affects recovery.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,13 +99,44 @@ pub enum SftpRequestIssue {
 pub struct SftpReceipt {
     pub last_acknowledged: Option<SftpRequest>,
     pub issues: Vec<(SftpRequest, SftpRequestIssue)>,
+    pub(crate) write_window: Option<Box<WriteWindowReceipt>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SftpWriteRange {
+    pub offset: u64,
+    pub length: u64,
+    /// `None` means the server acknowledged this range.
+    pub issue: Option<SftpRequestIssue>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WriteWindowReceipt {
+    ranges: [SftpWriteRange; payload::WINDOW],
+    count: usize,
 }
 
 impl SftpReceipt {
+    /// Exact write ranges in the incomplete window. Earlier bytes form a contiguous prefix.
+    pub fn writes(&self) -> &[SftpWriteRange] {
+        self.write_window
+            .as_ref()
+            .map_or(&[], |window| &window.ranges[..window.count])
+    }
+
     pub(crate) fn unresolved(&self) -> Option<SftpRequest> {
-        self.issues.iter().rev().find_map(|&(request, issue)| {
-            (issue == SftpRequestIssue::Unresolved && !request.observes()).then_some(request)
-        })
+        self.issues
+            .iter()
+            .rev()
+            .find_map(|&(request, issue)| {
+                (issue == SftpRequestIssue::Unresolved && !request.observes()).then_some(request)
+            })
+            .or_else(|| {
+                self.writes()
+                    .iter()
+                    .any(|write| write.issue == Some(SftpRequestIssue::Unresolved))
+                    .then_some(SftpRequest::Write)
+            })
     }
 }
 
@@ -122,6 +155,115 @@ pub(super) struct Pending<'a> {
 }
 
 impl Pending<'_> {
+    pub(super) async fn write_window(
+        &mut self,
+        sftp: &RawSftpSession,
+        handle: &SftpHandle,
+        chunks: [Vec<u8>; payload::WINDOW],
+    ) -> Result<(), SftpMutation> {
+        let mut requests = [const { None }; payload::WINDOW];
+        let mut offset = self.progress.bytes;
+        let mut failure = None;
+        for (chunk, slot) in chunks.into_iter().zip(&mut requests) {
+            if chunk.is_empty() {
+                break;
+            }
+            match self.submit_write(sftp, handle, offset, &chunk) {
+                Ok(request) => *slot = Some(request),
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+            offset += chunk.len() as u64;
+        }
+        self.drain_writes(&mut requests, &mut failure).await;
+        if let Some(error) = failure {
+            return Err(self.failure(error));
+        }
+        if let Some(window) = &mut self.progress.receipt.write_window {
+            window.count = 0;
+        }
+        self.check_stopping()
+    }
+
+    fn submit_write(
+        &mut self,
+        sftp: &RawSftpSession,
+        handle: &SftpHandle,
+        offset: u64,
+        chunk: &[u8],
+    ) -> io::Result<PendingWrite> {
+        let request = crate::fs::check_cancelled(self.stopping).and_then(|()| {
+            sftp.write_nowait(handle.as_bytes(), offset, chunk)
+                .map_err(|err| sftp_error(SftpRequest::Write.label(), err))
+        });
+        let window = self
+            .progress
+            .receipt
+            .write_window
+            .get_or_insert_with(Box::default);
+        window.ranges[window.count] = SftpWriteRange {
+            offset,
+            length: chunk.len() as u64,
+            issue: Some(if request.is_ok() {
+                SftpRequestIssue::Unresolved
+            } else {
+                SftpRequestIssue::NotSubmitted
+            }),
+        };
+        window.count += 1;
+        request
+    }
+
+    async fn drain_writes(
+        &mut self,
+        requests: &mut [Option<PendingWrite>; payload::WINDOW],
+        failure: &mut Option<io::Error>,
+    ) {
+        poll_fn(|cx| {
+            for (index, slot) in requests.iter_mut().enumerate() {
+                let Some(request) = slot else { continue };
+                if let Poll::Ready(reply) = Pin::new(request).poll(cx) {
+                    *slot = None;
+                    self.write_reply(index, reply, failure);
+                }
+            }
+            if requests.iter().any(Option::is_some) {
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        })
+        .await;
+    }
+
+    fn write_reply(
+        &mut self,
+        index: usize,
+        reply: Result<russh_sftp::protocol::Status, Error>,
+        failure: &mut Option<io::Error>,
+    ) {
+        let receipt = &mut self.progress.receipt;
+        let window = receipt
+            .write_window
+            .as_mut()
+            .expect("submitted payload window");
+        let range = &mut window.ranges[index];
+        range.issue = match reply {
+            Ok(_) => {
+                self.progress.bytes += range.length;
+                receipt.last_acknowledged = Some(SftpRequest::Write);
+                None
+            }
+            Err(error) => {
+                let issue = request_issue(false, &error);
+                failure.get_or_insert_with(|| sftp_error(SftpRequest::Write.label(), error));
+                Some(issue)
+            }
+        };
+    }
+
     pub(super) fn check_stopping(&self) -> Result<(), SftpMutation> {
         if self.stopping.load(Ordering::Relaxed) {
             return Err(SftpMutation::Failed(interrupted()));
@@ -223,91 +365,4 @@ fn request_issue(observing: bool, error: &Error) -> SftpRequestIssue {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use russh_sftp::protocol::Status;
-
-    fn denied() -> Error {
-        Error::Status(Status {
-            id: 1,
-            status_code: StatusCode::PermissionDenied,
-            error_message: String::new(),
-            language_tag: String::new(),
-        })
-    }
-
-    #[tokio::test]
-    async fn receipt_keeps_write_rejection_and_unconfirmed_close() {
-        use SftpRequest::{Close, Open, Write};
-        use SftpRequestIssue::{NotSubmitted, Rejected, Unresolved};
-        let stopping = AtomicBool::new(false);
-        let mut pending = Pending {
-            stopping: &stopping,
-            stage_to_close: None,
-            progress: WriterProgress::default(),
-        };
-        pending.request(Open, async { Ok(()) }).await.unwrap();
-        pending
-            .request::<()>(Write, async { Err(denied()) })
-            .await
-            .unwrap_err();
-        stopping.store(true, Ordering::Relaxed);
-        pending
-            .request::<()>(Write, async { panic!("unsent write polled") })
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            pending
-                .request::<()>(Close, async { Err(Error::UnexpectedPacket) })
-                .await,
-            Err(SftpMutation::OutcomeUnknown {
-                operation: Close,
-                ..
-            })
-        ));
-        assert_eq!(pending.progress.receipt.last_acknowledged, Some(Open));
-        assert_eq!(
-            pending.progress.receipt.issues,
-            [
-                (Write, Rejected),
-                (Write, NotSubmitted),
-                (Close, Unresolved)
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn observation_failure_does_not_add_or_erase_mutation_uncertainty() {
-        use SftpRequest::{StageFstat, Write};
-        use SftpRequestIssue::{ObservationFailed, Unresolved};
-        let mut pending = Pending {
-            stopping: &AtomicBool::new(false),
-            stage_to_close: None,
-            progress: WriterProgress::default(),
-        };
-        let fstat = || async { Err::<(), _>(Error::Timeout) };
-        assert!(matches!(
-            pending.request(StageFstat, fstat()).await,
-            Err(SftpMutation::Failed(_))
-        ));
-        pending
-            .request::<()>(Write, async { Err(Error::Timeout) })
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            pending.request(StageFstat, fstat()).await,
-            Err(SftpMutation::OutcomeUnknown {
-                operation: Write,
-                ..
-            })
-        ));
-        assert_eq!(
-            pending.progress.receipt.issues,
-            [
-                (StageFstat, ObservationFailed),
-                (Write, Unresolved),
-                (StageFstat, ObservationFailed),
-            ]
-        );
-    }
-}
+mod tests;

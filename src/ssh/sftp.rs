@@ -1,4 +1,5 @@
 mod handoff;
+mod payload;
 mod primitives;
 pub(super) mod rules;
 mod staging;
@@ -9,7 +10,7 @@ pub(crate) use staging::copy_peer;
 pub use staging::{
     SftpCommit, SftpMutation, SftpPublication, SftpPublicationFailure, SftpReceipt, SftpRequest,
     SftpRequestIssue, SftpStage, SftpStageFailure, SftpStageOptions, SftpVerification,
-    SftpWriterState,
+    SftpWriteRange, SftpWriterState,
 };
 pub(crate) use staging::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
 pub(crate) use staging::{private_sibling, private_sibling_name};

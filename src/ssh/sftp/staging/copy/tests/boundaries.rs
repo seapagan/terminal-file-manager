@@ -151,7 +151,7 @@ async fn streaming_honors_the_negotiated_read_and_write_bounds() {
 async fn empty_overlong_or_rejected_read_never_reaches_the_writer() {
     for (fault, kind) in [
         (Fault::EmptyRead, io::ErrorKind::UnexpectedEof),
-        (Fault::OversizedRead, io::ErrorKind::InvalidInput),
+        (Fault::OversizedRead, io::ErrorKind::InvalidData),
         (Fault::ReadDenied, io::ErrorKind::PermissionDenied),
     ] {
         let (session, state, peer) = start(State {
@@ -199,7 +199,21 @@ async fn resolved_and_uncertain_payload_failures_keep_exact_writer_evidence() {
             assert_stage_receipt(&failure, &state, operation.is_none());
             assert_eq!(state.writes, usize::from(sent));
             assert_eq!(state.closes.len(), 1 + usize::from(sent));
-            assert_eq!(state.bytes.len(), if retained { 3 } else { 0 });
+            assert_eq!(state.bytes.as_slice(), if retained { CONTENT } else { &[] });
+            if sent {
+                assert_eq!(
+                    failure.receipt.writes(),
+                    [SftpWriteRange {
+                        offset: 0,
+                        length: CONTENT.len() as u64,
+                        issue: Some(if retained {
+                            SftpRequestIssue::Unresolved
+                        } else {
+                            SftpRequestIssue::Rejected
+                        }),
+                    }]
+                );
+            }
         }
         finish(session, peer).await;
     }
@@ -403,23 +417,14 @@ async fn initialization_limits_and_source_open_rejection_leave_no_stage() {
 
 #[tokio::test]
 async fn cancellation_at_wire_boundaries_stops_further_mutations() {
+    let size = CONTENT.len() as u64;
     for (boundary, streamed, writer, bytes) in [
         (Boundary::Read, true, SftpWriterState::Closed, 0),
-        (Boundary::Write, true, SftpWriterState::Closed, 3),
+        (Boundary::Write, true, SftpWriterState::Closed, size),
         (Boundary::SourceLookup, false, SftpWriterState::Absent, 0),
         (Boundary::SourceFstat, false, SftpWriterState::Absent, 0),
-        (
-            Boundary::SourceClose,
-            false,
-            SftpWriterState::Closed,
-            CONTENT.len() as u64,
-        ),
-        (
-            Boundary::StageLookup,
-            false,
-            SftpWriterState::Closed,
-            CONTENT.len() as u64,
-        ),
+        (Boundary::SourceClose, false, SftpWriterState::Closed, size),
+        (Boundary::StageLookup, false, SftpWriterState::Closed, size),
     ] {
         let (cancel, cancelled) = oneshot::channel();
         let fixture = State {
@@ -427,7 +432,7 @@ async fn cancellation_at_wire_boundaries_stops_further_mutations() {
             ..Default::default()
         };
         let (session, state, peer) = start(fixture).await;
-        let attrs = source_attrs(CONTENT.len() as u64);
+        let attrs = source_attrs(size);
         let Err(failure) = session
             .stage_sftp_copy(
                 SOURCE,

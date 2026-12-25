@@ -161,10 +161,15 @@ async fn cancellation_during_handle_cleanup_preserves_the_write_error() {
     assert_eq!(failure.receipt.last_acknowledged, Some(SftpRequest::Open));
     assert_eq!(
         failure.receipt.issues,
-        [
-            (SftpRequest::Write, SftpRequestIssue::Rejected),
-            (SftpRequest::Close, SftpRequestIssue::Unresolved),
-        ]
+        [(SftpRequest::Close, SftpRequestIssue::Unresolved)]
+    );
+    assert_eq!(
+        failure.receipt.writes(),
+        [terminal_file_manager::ssh::SftpWriteRange {
+            offset: 0,
+            length: 8,
+            issue: Some(SftpRequestIssue::Rejected),
+        }]
     );
     {
         let state = state.lock().unwrap();
@@ -258,7 +263,7 @@ async fn checksum_rereads_the_stage_and_reports_unsupported_metadata() {
 }
 
 #[tokio::test]
-async fn cancellation_drains_the_acknowledged_write_and_closes_without_sending_more() {
+async fn cancellation_drains_the_write_window_and_closes_without_refilling_it() {
     use terminal_file_manager::ssh::SftpWriterState;
 
     let (entered, writing) = oneshot::channel();
@@ -266,7 +271,8 @@ async fn cancellation_drains_the_acknowledged_write_and_closes_without_sending_m
     let (cancel, cancelled) = oneshot::channel();
     let (peer, state, _) = start([Some(Failure::Hold(entered, blocked))]).await;
     let ssh = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
-    let source = vec![4; 64 * 1024];
+    const CHUNK: usize = 32 * 1024; // The fixture's negotiated write limit.
+    let source = vec![4; 5 * CHUNK];
     let (result, ()) = timeout(LIMIT, async {
         tokio::join!(
             ssh.stage_sftp_reader(STAGE, &source[..], source.len() as u64, Some(cancelled)),
@@ -283,13 +289,14 @@ async fn cancellation_drains_the_acknowledged_write_and_closes_without_sending_m
         panic!("cancelled upload completed")
     };
     assert_eq!(failure.writer, SftpWriterState::Closed);
-    assert_eq!(failure.acknowledged_bytes, 16 * 1024);
+    assert_eq!(failure.acknowledged_bytes, 4 * CHUNK as u64);
     assert!(
         matches!(failure.error, SftpMutation::Failed(error) if error.kind() == ErrorKind::Interrupted)
     );
     {
         let state = state.lock().unwrap();
-        assert_eq!(state.write_requests, 1);
+        assert_eq!(state.write_requests, 4);
+        assert_eq!(state.writes, &source[..4 * CHUNK]);
         assert_eq!(state.close_requests, 1);
         assert_eq!(state.remove_requests, 0);
     }

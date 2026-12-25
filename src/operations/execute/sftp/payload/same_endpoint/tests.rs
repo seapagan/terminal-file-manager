@@ -69,6 +69,7 @@ async fn lost_copy_data_reply_is_recorded_as_an_unresolved_stage_write() {
     wire.upload = Some(Err(SftpStageFailure {
         stage_removed: false,
         receipt: SftpReceipt {
+            write_window: None,
             last_acknowledged: Some(SftpRequest::Close),
             issues: vec![(
                 SftpRequest::CopyData,

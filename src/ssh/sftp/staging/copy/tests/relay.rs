@@ -167,7 +167,11 @@ async fn cancelling_either_relay_leg_stops_writes_and_drains_the_owned_stage() {
         assert_eq!(failure.writer, SftpWriterState::Closed);
         assert_eq!(
             failure.acknowledged_bytes,
-            if boundary == Boundary::Read { 0 } else { 3 }
+            if boundary == Boundary::Read {
+                0
+            } else {
+                CONTENT.len() as u64
+            }
         );
         {
             let state = evidence.lock().unwrap();

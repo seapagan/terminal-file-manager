@@ -1,9 +1,9 @@
 //! Read-only SFTP requests over the shared channel owner.
-use super::{CONNECT_TIMEOUT, Session, Work, has_yielded, sftp_error, timed_out, timeout};
+use super::{CONNECT_TIMEOUT, Session, Work, has_yielded, payload, sftp_error, timed_out, timeout};
 use russh_sftp::{
     client::{Config, RawSftpSession, SftpSession, error::Error, rawsession::Limits},
     extensions,
-    protocol::{FileAttributes, FileType, OpenFlags, SftpHandle, SftpString, StatusCode},
+    protocol::{FileAttributes, FileType, OpenFlags, SftpHandle, SftpString},
 };
 use std::{io, sync::atomic::AtomicBool};
 use tokio::{
@@ -13,6 +13,9 @@ use tokio::{
 };
 
 const MAX_RANGE: usize = 256 * 1024;
+// One download reply is framed and decoded while the receive bridge can hold data.
+// Two 216 KiB payload copies, the 64 KiB bridge and 8 KiB forwarding buffer fit.
+const DOWNLOAD_CHUNK: usize = 216 * 1024;
 // DATA frames carry a length, packet type, request ID and string length.
 const DATA_OVERHEAD: u64 = 13;
 
@@ -325,7 +328,9 @@ async fn raw_download(stream: DuplexStream) -> io::Result<(RawSftpSession, usize
         .min(limits.packet_len.unwrap_or(packet_len))
         .saturating_sub(DATA_OVERHEAD)
         .max(1);
-    let chunk = packet_budget.min(limits.read_len.unwrap_or(packet_budget)) as usize;
+    let chunk = packet_budget
+        .min(limits.read_len.unwrap_or(packet_budget))
+        .min(DOWNLOAD_CHUNK as u64) as usize;
     Ok((sftp, chunk))
 }
 
@@ -432,25 +437,9 @@ async fn read_bytes(
     let mut written = 0;
     while written < length {
         let request = (length - written).min(chunk as u64) as usize;
-        let reply = timeout(
-            CONNECT_TIMEOUT,
-            sftp.read(handle, offset + written, request as u32),
-        )
-        .await
-        .map_err(|_| timed_out("SFTP read request timed out"))?;
-        let data = match reply {
-            Ok(data) => data.data,
-            Err(Error::Status(status)) if status.status_code == StatusCode::Eof => break,
-            Err(error) => return Err(sftp_error("SFTP read", error)),
-        };
+        let data = payload::read_data(sftp, handle, offset + written, request).await?;
         if data.is_empty() {
             break;
-        }
-        if data.len() > request {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "SFTP server returned more data than requested",
-            ));
         }
         sink.write_all(&data).await?;
         written += data.len() as u64;
@@ -489,22 +478,13 @@ pub(super) async fn exact_file_bytes(
 }
 
 fn verification_chunk(limits: Limits, size: u64) -> io::Result<usize> {
-    let chunk = limits
-        .read_len
-        .unwrap_or(16_384)
-        .min(
-            limits
-                .packet_len
-                .unwrap_or(u64::from(Config::default().max_packet_len))
-                .saturating_sub(DATA_OVERHEAD),
-        )
-        .min(16_384);
+    let chunk = payload::read_chunk(limits);
     if chunk == 0 && size != 0 {
         return Err(io::Error::other(
             "SFTP packet limit leaves no room for verification read",
         ));
     }
-    Ok(chunk as usize)
+    Ok(chunk)
 }
 
 pub(super) async fn stage_digest(
@@ -516,42 +496,14 @@ pub(super) async fn stage_digest(
 ) -> io::Result<sha2::digest::Output<sha2::Sha256>> {
     use sha2::Digest;
     let chunk = verification_chunk(limits, size)?;
-    let mut sink = DigestSink(sha2::Sha256::new(), stopping);
-    let count = read_bytes(sftp, handle, 0, size, chunk, &mut sink).await?;
-    if count != size {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "SFTP checksum reread was short",
-        ));
+    let mut digest = sha2::Sha256::new();
+    let mut offset = 0;
+    while offset < size {
+        let lengths = payload::lengths(size - offset, chunk);
+        for bytes in payload::read_window(sftp, handle, offset, lengths, Some(stopping)).await? {
+            digest.update(&bytes);
+            offset += bytes.len() as u64;
+        }
     }
-    Ok(sink.0.finalize())
-}
-
-struct DigestSink<'a>(sha2::Sha256, &'a AtomicBool);
-
-impl AsyncWrite for DigestSink<'_> {
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-        bytes: &[u8],
-    ) -> std::task::Poll<io::Result<usize>> {
-        use sha2::Digest;
-        crate::fs::check_cancelled(self.1)?;
-        self.0.update(bytes);
-        std::task::Poll::Ready(Ok(bytes.len()))
-    }
-
-    fn poll_flush(
-        self: std::pin::Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::task::Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        self.poll_flush(cx)
-    }
+    Ok(digest.finalize())
 }

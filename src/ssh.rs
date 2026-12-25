@@ -29,7 +29,7 @@ mod symlink;
 pub use sftp::{
     SftpCommit, SftpMetadata, SftpMutation, SftpPublication, SftpPublicationFailure, SftpReceipt,
     SftpRequest, SftpRequestIssue, SftpStage, SftpStageFailure, SftpStageOptions, SftpVerification,
-    SftpWriterState,
+    SftpWriteRange, SftpWriterState,
 };
 pub(in crate::ssh) use symlink::SymlinkOrder;
 pub(crate) mod trust;

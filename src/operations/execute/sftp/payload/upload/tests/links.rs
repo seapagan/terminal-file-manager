@@ -153,6 +153,7 @@ async fn acknowledged_link_creation_with_mismatched_readback_preserves_stage_evi
     fixture.wire.upload = Some(Err(SftpStageFailure {
         stage_removed: false,
         receipt: SftpReceipt {
+            write_window: None,
             last_acknowledged: Some(SftpRequest::Symlink),
             issues: Vec::new(),
         },

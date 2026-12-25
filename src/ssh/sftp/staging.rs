@@ -18,11 +18,12 @@ mod receipt;
 mod relay;
 mod writer;
 use super::{
-    CONNECT_TIMEOUT, DISCONNECT_TIMEOUT, Session, Work, interrupted, sftp_error, timed_out, timeout,
+    CONNECT_TIMEOUT, DISCONNECT_TIMEOUT, Session, Work, interrupted, payload, sftp_error,
+    timed_out, timeout,
 };
 use crate::fs::remote::same_named_entry as same_stage;
 use receipt::{Pending, WriterProgress};
-pub use receipt::{SftpReceipt, SftpRequest, SftpRequestIssue};
+pub use receipt::{SftpReceipt, SftpRequest, SftpRequestIssue, SftpWriteRange};
 use russh_sftp::{
     client::{Config, RawSftpSession, error::Error, rawsession::Limits},
     extensions,
@@ -39,7 +40,6 @@ use tokio::{
 };
 use writer::{seal_writer, write_owned_stage};
 
-const CHUNK: usize = 16 * 1024;
 // Packet length and type, request ID, handle and data lengths, and file offset.
 const WRITE_OVERHEAD: u64 = 25;
 
@@ -136,7 +136,7 @@ impl Session {
             .map_err(|failure| failure.error)
     }
 
-    /// Stream an exact-size source into an exclusive SFTP stage with one bounded buffer.
+    /// Stream an exact-size source into an exclusive SFTP stage with a bounded write window.
     ///
     /// # Errors
     /// Reports source read or length failures, rejected requests and unknown outcomes.
@@ -338,10 +338,10 @@ async fn mutation_limits(sftp: &mut RawSftpSession, version: &Version) -> io::Re
 fn write_chunk(limits: Limits, handle_len: usize) -> usize {
     let local_packet = u64::from(Config::default().max_packet_len);
     let packet = limits.packet_len.unwrap_or(local_packet).min(local_packet);
-    let payload = packet.saturating_sub(WRITE_OVERHEAD + handle_len as u64);
-    payload
-        .min(limits.write_len.unwrap_or(CHUNK as u64))
-        .min(CHUNK as u64) as usize
+    packet
+        .saturating_sub(WRITE_OVERHEAD + handle_len as u64)
+        .min(limits.write_len.unwrap_or(payload::FALLBACK_CHUNK as u64))
+        .min(payload::CHUNK as u64) as usize
 }
 
 #[derive(Clone, Copy)]
@@ -391,23 +391,17 @@ async fn write_stage(
         return Err(invalid("SFTP packet limit leaves no room for write data"));
     }
     let mut digest = write.options.checksum.then(Sha256::new);
-    let mut buffer = vec![0; chunk_len.max(1)];
     while pending.progress.bytes < write.size {
-        pending.check_stopping()?;
-        let offset = pending.progress.bytes;
-        let count = (write.size - offset).min(chunk_len as u64) as usize;
-        let chunk = &mut buffer[..count];
-        source_request(source.read_exact(chunk)).await?;
-        pending
-            .request(
-                SftpRequest::Write,
-                sftp.write(handle, offset, chunk.to_vec()),
-            )
-            .await?;
-        pending.progress.bytes += count as u64;
-        if let Some(digest) = &mut digest {
-            digest.update(chunk);
+        let lengths = payload::lengths(write.size - pending.progress.bytes, chunk_len);
+        let mut chunks = lengths.map(|count| vec![0; count]);
+        for chunk in &mut chunks {
+            pending.check_stopping()?;
+            source_request(source.read_exact(chunk)).await?;
+            digest
+                .iter_mut()
+                .for_each(|digest| digest.update(chunk.as_slice()));
         }
+        pending.write_window(sftp, handle, chunks).await?;
     }
     pending.check_stopping()?;
     require_source_end(source).await?;

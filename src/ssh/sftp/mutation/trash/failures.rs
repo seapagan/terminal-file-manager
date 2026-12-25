@@ -11,10 +11,15 @@ async fn rejected_trash_write_and_lost_close_are_independent() {
     assert_eq!(failure.receipt.last_acknowledged, Some(SftpRequest::Open));
     assert_eq!(
         failure.receipt.issues,
-        [
-            (SftpRequest::Write, SftpRequestIssue::Rejected),
-            (SftpRequest::Close, SftpRequestIssue::Unresolved),
-        ]
+        [(SftpRequest::Close, SftpRequestIssue::Unresolved)]
+    );
+    assert_eq!(
+        failure.receipt.writes(),
+        [SftpWriteRange {
+            offset: 0,
+            length: CONTENT.len() as u64,
+            issue: Some(SftpRequestIssue::Rejected),
+        }]
     );
     assert!(state.metadata.is_some());
     assert!(!state.commands.contains(&"rename"));
