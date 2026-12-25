@@ -61,6 +61,7 @@ pub(in crate::operations::execute::sftp) async fn upload_leaf(
     .await?;
     if link_target.is_none() {
         report_upload_atime(source, &committed, result);
+        result.report_compression(source, None);
     }
     Ok(Uploaded {
         attributes: committed,

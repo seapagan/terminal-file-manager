@@ -205,6 +205,7 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         evidence.committed = transfer.as_ref().ok().cloned();
         result.recovery = Some(super::Recovery::Native(Box::new(evidence)));
         let committed = stage.finish(transfer)?;
+        result.report_compression(source, Some(&committed));
         if self.plan.operation == Operation::Move {
             let removal = self.remove_source(source, &committed, &guards);
             if let Err(error) = removal {

@@ -7,6 +7,8 @@ mod fixture;
 use fixture::*;
 mod native;
 mod retry;
+#[cfg(windows)]
+pub(crate) use native::native_compressed_upload;
 pub(crate) use native::{native_case_only_rename, native_recursive_collision};
 mod same_endpoint;
 mod transfer_boundaries;

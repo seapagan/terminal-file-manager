@@ -13,6 +13,22 @@ use std::{
 
 mod sparse;
 
+pub(super) fn compression(entry: &Entry) -> Option<bool> {
+    // FILE_ATTRIBUTE_COMPRESSED is available only for a native Windows entry.
+    entry.windows_attributes.map(|flags| flags & 0x800 != 0)
+}
+
+#[cfg(all(test, windows))]
+pub(super) fn compact_fixture(path: &std::path::Path, compressed: bool) {
+    let output = std::process::Command::new("compact.exe")
+        .args([if compressed { "/C" } else { "/U" }, "/I", "/Q"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(compression(&crate::fs::inspect(path)), Some(compressed));
+}
+
 pub(super) fn copy(
     source: &Entry,
     destination: &mut File,

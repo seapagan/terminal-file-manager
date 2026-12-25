@@ -193,6 +193,22 @@ impl EntryResult {
         self.detail.push_str(detail);
     }
 
+    pub(super) fn report_compression(&mut self, source: &Entry, target: Option<&Entry>) {
+        if self.kind != EntryKind::File {
+            return;
+        }
+        let before = super::transfer::compression(source);
+        match (before, target.map(super::transfer::compression)) {
+            (Some(a), Some(Some(b))) if a != b => {
+                self.note("The destination file's NTFS compression differs from the source.");
+            }
+            (Some(true), None) => {
+                self.note("SFTP does not carry the source file's NTFS compression attribute.");
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn source_removal_failed(&mut self, error: super::safety::Failure) {
         self.outcome = if error.outcome == Outcome::OutcomeUnknown {
             Outcome::OutcomeUnknown

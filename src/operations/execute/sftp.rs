@@ -44,6 +44,8 @@ use transport::{Endpoints, TransferTransport};
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, windows))]
+pub(crate) use tests::native_compressed_upload;
 #[cfg(test)]
 pub(crate) use tests::{native_case_only_rename, native_recursive_collision};
 

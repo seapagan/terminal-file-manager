@@ -28,8 +28,15 @@ async fn native_filesystem_operations() {
             Ok(())
         })
         .await;
-    ssh.disconnect().await.unwrap();
     result.unwrap();
+    #[cfg(windows)]
+    Box::pin(crate::operations::native_compressed_upload(
+        &ssh,
+        &staging,
+        &root.join("remote/suite/staging"),
+    ))
+    .await;
+    ssh.disconnect().await.unwrap();
 }
 
 async fn observe_ancestors(sftp: &RawSftpSession, path: &[u8]) -> bool {
@@ -150,12 +157,12 @@ async fn characterize(ssh: &Session, root: &std::path::Path, marker: &str) {
     let payload = b"source payload";
     let source = [staging.as_slice(), b"/R1b-Case"].concat();
     ssh.stage_sftp(&source, payload, None).await.unwrap();
-    let expected_insensitive = cfg!(any(target_os = "macos", windows));
     let local_root = root.join("remote/suite/staging");
     let case_insensitive = local_root.join("r1b-case").is_file();
     println!("Native case-insensitive lookup: {case_insensitive}");
     assert_eq!(
-        case_insensitive, expected_insensitive,
+        case_insensitive,
+        cfg!(any(target_os = "macos", windows)),
         "unexpected volume case semantics"
     );
     let leaf_alias = [staging.as_slice(), b"/r1b-case"].concat();

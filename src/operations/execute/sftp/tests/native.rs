@@ -1,6 +1,99 @@
 use super::*;
 use crate::operations::backend::SftpPlan;
 
+#[cfg(windows)]
+pub(crate) async fn native_compressed_upload(
+    ssh: &Session,
+    staging: &[u8],
+    local_store: &std::path::Path,
+) {
+    let input = tempfile::tempdir().unwrap();
+    let bytes = vec![23; 1024 * 1024];
+    for (name, operation, cancel_early) in [
+        ("compressed-copy", Operation::Copy, false),
+        ("compressed-move", Operation::Move, false),
+        ("compressed-cancel", Operation::Move, true),
+    ] {
+        let source = input.path().join(name);
+        fs::write(&source, &bytes).unwrap();
+        crate::operations::transfer::compact_fixture(&source, true);
+        let plan = compressed_upload_plan(&source, staging, operation);
+        let target = local_store.join(name);
+        let cancel = AtomicBool::new(false);
+        let record = execute_with_transport(
+            &plan,
+            Options { checksum: true },
+            &cancel,
+            ssh,
+            compressed_upload_events(&source, &target, &bytes, &cancel, cancel_early),
+        )
+        .await;
+        if cancel_early {
+            assert_eq!(outcomes(&record), [Outcome::Cancelled], "{record:?}");
+            assert_eq!(fs::read(&source).unwrap(), bytes);
+            assert!(!target.exists());
+        } else {
+            assert_compressed_upload(&record, bytes.len());
+            assert_eq!(fs::read(&target).unwrap(), bytes);
+            assert_eq!(source.exists(), operation == Operation::Copy);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn compressed_upload_events<'a>(
+    source: &'a std::path::Path,
+    target: &'a std::path::Path,
+    expected: &'a [u8],
+    cancel: &'a AtomicBool,
+    cancel_early: bool,
+) -> impl FnMut(Event) -> Decision + use<'a> {
+    move |event| match event {
+        Event::ReserveDestination(_) => Decision::Replace,
+        Event::Progress {
+            stage: Stage::Transferring,
+            bytes,
+            ..
+        } if cancel_early && bytes > 0 => {
+            cancel.store(true, Ordering::Relaxed);
+            Decision::Skip
+        }
+        Event::Progress {
+            stage: Stage::Removing,
+            ..
+        } => {
+            assert_eq!(fs::read(source).unwrap(), expected);
+            assert_eq!(fs::read(target).unwrap(), expected);
+            Decision::Skip
+        }
+        event => no_conflict(event),
+    }
+}
+
+#[cfg(windows)]
+fn assert_compressed_upload(record: &Record, size: usize) {
+    assert_eq!(outcomes(record), [Outcome::Completed], "{record:?}");
+    let entry = &record.entries[0];
+    assert!(entry.checksum_verified);
+    assert_eq!(entry.bytes, size as u64);
+    assert!(entry.detail.contains("NTFS compression attribute"));
+}
+
+#[cfg(windows)]
+fn compressed_upload_plan(source: &std::path::Path, staging: &[u8], operation: Operation) -> Plan {
+    let mut plan = Plan::mkdir(Default::default());
+    plan.operation = operation;
+    plan.destination = None;
+    plan.operands.push(crate::fs::inspect(source));
+    plan.sftp = Some(SftpPlan {
+        source: None,
+        destination: Some(remote_path(staging)),
+        route: SftpRoute::Upload,
+        options: Options { checksum: true },
+    });
+    plan
+}
+
 pub(crate) async fn native_case_only_rename(
     ssh: &Session,
     source: &[u8],

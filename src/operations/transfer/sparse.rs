@@ -88,12 +88,6 @@ pub(super) fn prepare(_source_file: &File, _target: &File, source: &Metadata) ->
 #[cfg(windows)]
 pub(super) fn prepare(source_file: &File, target: &File, source: &Metadata) -> io::Result<u64> {
     use std::os::windows::fs::MetadataExt;
-    if source.file_attributes() & 0x800 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "NTFS compression preservation is unsupported; transfer refused before staging payload",
-        ));
-    }
     if source.file_attributes() & 0x200 != 0 {
         windows::mark_sparse(target)?;
         windows::allocated(source_file)
@@ -123,7 +117,7 @@ fn verify_allocation(source_allocation: u64, target_allocation: u64) -> io::Resu
     if target_allocation.saturating_sub(source_allocation) > 64 * 1024 {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Destination allocation expanded; sparse/compressed fidelity unsupported on this filesystem; transfer refused",
+            "Destination allocation expanded; sparse fidelity unsupported on this filesystem; transfer refused",
         ));
     }
     Ok(())
