@@ -2,6 +2,20 @@ use super::*;
 use russh_sftp::extensions::{FsyncExtension, LimitsExtension};
 
 impl State {
+    pub(super) fn open_reader(
+        &self,
+        path: &SftpString,
+    ) -> Result<&'static [u8], wire::StatusReply> {
+        if matches!(path.as_bytes(), SOURCE | WIN32_SOURCE) {
+            if matches!(self.fault, Fault::SourceOpenDenied) {
+                return Err(StatusCode::PermissionDenied.into());
+            }
+            return Ok(SOURCE_HANDLE);
+        }
+        assert_eq!(self.stage.as_ref(), Some(path));
+        Ok(self.stage_handle)
+    }
+
     pub(super) fn record_stat(&mut self, path: &SftpString) -> bool {
         self.stats.push(path.clone());
         self.stat_fault.is_some_and(|(name, count)| {
@@ -100,7 +114,10 @@ impl State {
 
     pub(super) fn sync(&mut self, id: u32, data: Vec<u8>) -> Result<Packet, wire::StatusReply> {
         let request = de::from_bytes::<FsyncExtension>(&mut data.into()).unwrap();
-        assert_eq!(request.handle.as_bytes(), self.stage_handle);
+        assert!(
+            request.handle.as_bytes() == self.stage_handle
+                || request.handle.as_bytes() == METADATA_HANDLE
+        );
         self.syncs += 1;
         match self.fault {
             Fault::SyncDenied => Err(StatusCode::PermissionDenied.into()),
@@ -121,6 +138,18 @@ impl State {
             attrs.mtime = Some(8);
         }
         Attrs { id, attrs }
+    }
+
+    pub(super) fn handle_attributes(&self, id: u32, source: bool, reopened: bool) -> Attrs {
+        let mut response = self.attributes(id, source);
+        match (self.fault, source, reopened) {
+            (Fault::StageHandleMode, false, _) | (Fault::SourceHandleMode, true, _) => {
+                response.attrs.permissions = Some(0o100666);
+            }
+            (Fault::ReopenedStageChanged, _, true) => response.attrs.size = Some(0),
+            _ => {}
+        }
+        response
     }
 
     pub(super) fn apply_copy(&mut self, length: u64) {

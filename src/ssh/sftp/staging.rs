@@ -39,7 +39,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt},
     sync::oneshot,
 };
-use writer::{seal_writer, write_owned_stage};
+use writer::{Seal, StageWrite, seal_writer, write_owned_stage};
 
 // Packet length and type, request ID, handle and data lengths, and file offset.
 const WRITE_OVERHEAD: u64 = 25;
@@ -226,6 +226,7 @@ impl Session {
                     options,
                     sync: advertised(version, extensions::FSYNC),
                     verify_handle: guards.is_some(),
+                    reopen_for_metadata: options.reopen_for_metadata(self),
                 };
                 let parents = guards.as_ref().map(guards::Destination::parents);
                 let seal = stage(sftp, &path, &mut source, write, parents, pending).await?;
@@ -348,20 +349,6 @@ fn write_chunk(limits: Limits, handle_len: usize) -> usize {
         .min(payload::CHUNK as u64) as usize
 }
 
-#[derive(Clone, Copy)]
-struct StageWrite {
-    size: u64,
-    limits: Limits,
-    options: SftpStageOptions,
-    sync: bool,
-    verify_handle: bool,
-}
-
-struct Seal {
-    verification: SftpVerification,
-    attributes: Option<FileAttributes>,
-}
-
 async fn stage(
     sftp: &RawSftpSession,
     path: &SftpString,
@@ -373,12 +360,19 @@ async fn stage(
     write_owned_stage(
         sftp,
         path,
-        (write.options.checksum, parents),
+        (write, parents),
         pending,
         async |handle, pending| {
             let digest = write_stage(sftp, handle, source, write, pending).await?;
             pending.verifying();
-            seal_writer(sftp, handle, write, digest.map(Digest::finalize), pending).await
+            seal_writer(
+                sftp,
+                handle,
+                write.initial(),
+                digest.map(Digest::finalize),
+                pending,
+            )
+            .await
         },
     )
     .await

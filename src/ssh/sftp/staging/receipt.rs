@@ -44,7 +44,7 @@ pub enum SftpRequest {
 impl SftpRequest {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Open => "SFTP exclusive open",
+            Self::Open => "SFTP stage open",
             Self::Write => "SFTP write",
             Self::CopyData => "SFTP copy-data",
             Self::StageMetadata => "SFTP stage metadata",

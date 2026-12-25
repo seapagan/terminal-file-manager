@@ -38,6 +38,7 @@ impl Session {
                     options,
                     sync: advertised(version, extensions::FSYNC),
                     verify_handle: true,
+                    reopen_for_metadata: options.reopen_for_metadata(self),
                 };
                 let copy = CopySource {
                     path: &source,
@@ -196,7 +197,7 @@ impl CopySource<'_> {
         write_owned_stage(
             sftp,
             path,
-            (write.options.checksum, Some(guards.parents())),
+            (write, Some(guards.parents())),
             pending,
             async |stage, pending| {
                 if self.reader.is_none() && source == stage {
@@ -220,7 +221,7 @@ impl CopySource<'_> {
                 pending.verifying();
                 self.verify_handle(reader, source).await?;
                 let digest = self.checksum_source(reader, source, write, pending).await?;
-                seal_writer(sftp, stage, write, digest, pending).await
+                seal_writer(sftp, stage, write.initial(), digest, pending).await
             },
         )
         .await

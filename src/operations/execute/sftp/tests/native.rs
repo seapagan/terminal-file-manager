@@ -2,6 +2,9 @@ use super::*;
 use crate::operations::backend::SftpPlan;
 
 #[cfg(windows)]
+const UPLOAD_TIME: Duration = Duration::from_secs(1_700_000_000);
+
+#[cfg(windows)]
 pub(crate) async fn native_compressed_upload(
     ssh: &Session,
     staging: &[u8],
@@ -43,10 +46,7 @@ pub(crate) async fn native_compressed_upload(
     }
     assert_eq!(outcomes(&control), [Outcome::Completed], "{control:?}");
     assert!(control.entries[0].checksum_verified);
-    assert_eq!(
-        fs::read(local_store.join("uncompressed-copy")).unwrap(),
-        bytes
-    );
+    assert_uploaded_file(&local_store.join("uncompressed-copy"), &bytes);
     assert_eq!(fs::read(&plain).unwrap(), bytes);
 }
 
@@ -65,16 +65,25 @@ fn assert_compressed_result(
         assert!(!target.exists());
     } else {
         assert_compressed_upload(record, bytes.len());
-        assert_eq!(fs::read(target).unwrap(), bytes);
+        assert_uploaded_file(target, bytes);
         assert_eq!(source.exists(), operation == Operation::Copy);
     }
+}
+
+#[cfg(windows)]
+fn assert_uploaded_file(target: &std::path::Path, bytes: &[u8]) {
+    assert_eq!(
+        fs::metadata(target).unwrap().modified().unwrap(),
+        std::time::UNIX_EPOCH + UPLOAD_TIME
+    );
+    assert_eq!(fs::read(target).unwrap(), bytes);
 }
 
 #[cfg(windows)]
 fn prepare_upload(source: &std::path::Path, bytes: &[u8], compressed: bool) {
     fs::write(source, bytes).unwrap();
     crate::operations::transfer::compact_fixture(source, compressed);
-    let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let time = std::time::UNIX_EPOCH + UPLOAD_TIME;
     fs::File::options()
         .write(true)
         .open(source)

@@ -144,6 +144,7 @@ impl RelayStage<'_> {
                     options: self.options,
                     sync: advertised(version, extensions::FSYNC),
                     verify_handle: true,
+                    reopen_for_metadata: self.options.reopen_for_metadata(writer),
                 };
                 copy.stage(sftp, self.destination, self.path, write, pending)
                     .await

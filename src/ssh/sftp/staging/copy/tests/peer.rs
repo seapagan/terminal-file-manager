@@ -16,6 +16,7 @@ pub(super) const WIN32_SOURCE: &[u8] = b"/parent/source";
 pub(super) const WIN32_FINAL: &[u8] = b"/parent/destination";
 pub(super) const SOURCE_HANDLE: &[u8] = b"src-\xff";
 pub(super) const STAGE_HANDLE: &[u8] = b"stage-\xfe";
+pub(super) const METADATA_HANDLE: &[u8] = b"metadata";
 pub(crate) const CONTENT: &[u8] = b"remote payload";
 pub(crate) const EMPTY_FILE: &[u8] = b"/parent/empty-file";
 
@@ -44,8 +45,11 @@ pub(crate) enum Fault {
     WriteDenied,
     WriteLost,
     MetadataDenied,
+    MetadataFailure,
     MetadataLost,
     MetadataIgnored,
+    Win32MetadataSharing,
+    ReopenedStageChanged,
     SyncDenied,
     SyncLost,
     StageFstatDenied,
@@ -85,6 +89,7 @@ pub(crate) struct State {
     pub(super) stage_handle: &'static [u8],
     pub(super) advertise_sync: bool,
     pub(super) syncs: usize,
+    pub(super) metadata_requests: usize,
     pub(super) cancel_after: Option<(Boundary, oneshot::Sender<()>)>,
     pub(super) stat_fault: Option<(&'static [u8], usize)>,
     pub(super) stats: Vec<SftpString>,
@@ -128,6 +133,7 @@ impl Default for State {
             stage_handle: STAGE_HANDLE,
             advertise_sync: false,
             syncs: 0,
+            metadata_requests: 0,
             cancel_after: None,
             stat_fault: None,
             stats: Vec::new(),
@@ -271,16 +277,22 @@ impl wire::Handler for Wire {
     ) -> Result<Handle, Self::Error> {
         let mut state = self.0.lock().unwrap();
         state.opens += 1;
+        if flags.bits() == OpenFlags::WRITE.bits() {
+            assert!(attrs.is_empty());
+            assert_eq!(state.stage.as_ref(), Some(&path));
+            assert!(
+                state
+                    .closes
+                    .iter()
+                    .any(|handle| handle.as_bytes() == state.stage_handle)
+            );
+            return Ok(Handle {
+                id,
+                handle: METADATA_HANDLE.into(),
+            });
+        }
         let handle = if flags.bits() == OpenFlags::READ.bits() {
-            if matches!(path.as_bytes(), SOURCE | WIN32_SOURCE) {
-                if matches!(state.fault, Fault::SourceOpenDenied) {
-                    return Err(StatusCode::PermissionDenied.into());
-                }
-                SOURCE_HANDLE
-            } else {
-                assert_eq!(state.stage.as_ref(), Some(&path));
-                state.stage_handle
-            }
+            state.open_reader(&path)?
         } else {
             assert_eq!(
                 (flags - OpenFlags::READ).bits(),
@@ -335,7 +347,8 @@ impl wire::Handler for Wire {
     async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, Self::Error> {
         let mut state = self.0.lock().unwrap();
         let source = handle.as_bytes() == SOURCE_HANDLE;
-        assert!(source || handle.as_bytes() == state.stage_handle);
+        let reopened = handle.as_bytes() == METADATA_HANDLE;
+        assert!(source || reopened || handle.as_bytes() == state.stage_handle);
         if source {
             state.cancel_at(Boundary::SourceFstat);
             if matches!(state.fault, Fault::SourceFstatDenied) {
@@ -344,14 +357,7 @@ impl wire::Handler for Wire {
         } else if matches!(state.fault, Fault::StageFstatDenied) {
             return Err(StatusCode::PermissionDenied.into());
         }
-        let mut response = state.attributes(id, source);
-        if !source && matches!(state.fault, Fault::StageHandleMode) {
-            response.attrs.permissions = Some(0o100666);
-        }
-        if source && matches!(state.fault, Fault::SourceHandleMode) {
-            response.attrs.permissions = Some(0o100666);
-        }
-        Ok(response)
+        Ok(state.handle_attributes(id, source, reopened))
     }
 
     async fn fsetstat(
@@ -361,10 +367,16 @@ impl wire::Handler for Wire {
         attrs: FileAttributes,
     ) -> Result<Status, Self::Error> {
         let mut state = self.0.lock().unwrap();
-        assert_eq!(handle.as_bytes(), state.stage_handle);
+        let reopened = handle.as_bytes() == METADATA_HANDLE;
+        assert!(reopened || handle.as_bytes() == state.stage_handle);
+        state.metadata_requests += 1;
+        if !reopened && matches!(state.fault, Fault::Win32MetadataSharing) {
+            return Err(StatusCode::Failure.into());
+        }
         match state.fault {
             Fault::MetadataUnsupported => return Err(StatusCode::OpUnsupported.into()),
             Fault::MetadataDenied => return Err(StatusCode::PermissionDenied.into()),
+            Fault::MetadataFailure => return Err(StatusCode::Failure.into()),
             Fault::MetadataLost => return Err(StatusCode::ConnectionLost.into()),
             Fault::MetadataIgnored => return Ok(ok(id)),
             _ => {}

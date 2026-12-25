@@ -1,12 +1,68 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) struct StageWrite {
+    pub(super) size: u64,
+    pub(super) limits: Limits,
+    pub(super) options: SftpStageOptions,
+    pub(super) sync: bool,
+    pub(super) verify_handle: bool,
+    pub(super) reopen_for_metadata: bool,
+}
+
+pub(super) struct Seal {
+    pub(super) verification: SftpVerification,
+    pub(super) attributes: Option<FileAttributes>,
+}
+
+impl SftpStageOptions {
+    pub(super) fn reopen_for_metadata(self, session: &Session) -> bool {
+        self.checksum && self.times.is_some() && session.is_win32_openssh()
+    }
+}
+
+impl StageWrite {
+    pub(super) fn initial(mut self) -> Self {
+        if self.reopen_for_metadata {
+            self.options.mode = None;
+            self.options.times = None;
+            self.sync = false;
+            self.verify_handle = true;
+        }
+        self
+    }
+}
+
 pub(super) async fn write_owned_stage(
     sftp: &RawSftpSession,
     path: &SftpString,
-    (checksum, parents): (bool, Option<&guards::Parents>),
+    (write, parents): (StageWrite, Option<&guards::Parents>),
     pending: &mut Pending<'_>,
     finish: impl AsyncFnOnce(&SftpHandle, &mut Pending<'_>) -> Result<Seal, SftpMutation>,
 ) -> Result<Seal, SftpMutation> {
+    let extra_parents = if write.reopen_for_metadata && parents.is_none() {
+        Some(guards::Parents::capture(sftp, path.as_bytes()).await?)
+    } else {
+        None
+    };
+    let handle = create_stage(sftp, path, write.options.checksum, pending).await?;
+    let result = finish(&handle, pending).await;
+    let seal = close_writer(sftp, handle, (path, parents), pending, result).await?;
+    if let Some(guard) = parents.or(extra_parents.as_ref())
+        && write.reopen_for_metadata
+    {
+        guard.validate(sftp).await?;
+        return reopen_metadata(sftp, path, (write, parents), pending, seal).await;
+    }
+    Ok(seal)
+}
+
+async fn create_stage(
+    sftp: &RawSftpSession,
+    path: &SftpString,
+    checksum: bool,
+    pending: &mut Pending<'_>,
+) -> Result<SftpHandle, SftpMutation> {
     pending.check_stopping()?;
     pending.progress.state = SftpWriterState::CreateUnconfirmed;
     let mut flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
@@ -31,7 +87,16 @@ pub(super) async fn write_owned_stage(
     }
     let handle = opened?.handle;
     pending.progress.state = SftpWriterState::Open;
-    let result = finish(&handle, pending).await;
+    Ok(handle)
+}
+
+async fn close_writer(
+    sftp: &RawSftpSession,
+    handle: SftpHandle,
+    (path, parents): (&SftpString, Option<&guards::Parents>),
+    pending: &mut Pending<'_>,
+    result: Result<Seal, SftpMutation>,
+) -> Result<Seal, SftpMutation> {
     match result {
         Ok(verified) => {
             pending.close(sftp, handle).await?;
@@ -45,6 +110,49 @@ pub(super) async fn write_owned_stage(
             Err(error)
         }
     }
+}
+
+async fn reopen_metadata(
+    sftp: &RawSftpSession,
+    path: &SftpString,
+    (mut write, cleanup): (StageWrite, Option<&guards::Parents>),
+    pending: &mut Pending<'_>,
+    mut seal: Seal,
+) -> Result<Seal, SftpMutation> {
+    // Win32 OpenSSH implements timestamp FSETSTAT by reopening the name
+    // with write sharing. Its read/write checksum handle forbids that open.
+    let checksum_verified = seal.verification.checksum_verified;
+    seal.verification.metadata_supported = false;
+    let named = verify_stage(sftp, path, write, seal).await;
+    let (named, _) = pending.observed(SftpRequest::StageInspection, named)?;
+    let handle = pending
+        .request(
+            SftpRequest::Open,
+            sftp.open(path.clone(), OpenFlags::WRITE, FileAttributes::default()),
+        )
+        .await?
+        .handle;
+    pending.progress.state = SftpWriterState::Open;
+    let opened = stage_fstat(sftp, &handle, pending).await.and_then(|attrs| {
+        if same_stage_stamp(&named, &attrs) {
+            Ok(())
+        } else {
+            Err(invalid(
+                "SFTP metadata writer differs from the verified stage",
+            ))
+        }
+    });
+    let (result, owned) = match opened {
+        Ok(()) => {
+            write.verify_handle = true;
+            let result = seal_writer(sftp, &handle, write, None, pending).await;
+            (result, cleanup)
+        }
+        Err(error) => (Err(error), None),
+    };
+    let mut seal = close_writer(sftp, handle, (path, owned), pending, result).await?;
+    seal.verification.checksum_verified = checksum_verified;
+    Ok(seal)
 }
 
 pub(super) struct FailedWriter {
@@ -114,12 +222,7 @@ pub(super) async fn seal_writer(
             .await?;
     }
     let attributes = if write.verify_handle {
-        Some(
-            pending
-                .request(SftpRequest::StageFstat, sftp.fstat(handle))
-                .await?
-                .attrs,
-        )
+        Some(stage_fstat(sftp, handle, pending).await?)
     } else {
         None
     };
@@ -131,6 +234,17 @@ pub(super) async fn seal_writer(
             file_synced: write.sync,
         },
     })
+}
+
+async fn stage_fstat(
+    sftp: &RawSftpSession,
+    handle: &SftpHandle,
+    pending: &mut Pending<'_>,
+) -> Result<FileAttributes, SftpMutation> {
+    Ok(pending
+        .request(SftpRequest::StageFstat, sftp.fstat(handle))
+        .await?
+        .attrs)
 }
 
 async fn verify_checksum(

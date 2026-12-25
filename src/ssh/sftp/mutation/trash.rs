@@ -197,6 +197,7 @@ impl<'a> Trash<'a> {
             options: SftpStageOptions::default(),
             sync,
             verify_handle: true,
+            reopen_for_metadata: false,
         };
         let seal = stage(
             sftp,
