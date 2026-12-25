@@ -19,6 +19,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         if self.plan.operation == Operation::Rename {
             return standalone_rename(source, previous);
         }
+        compatible_replacement(&source.entry, previous.map(|item| &item.entry))?;
         if self.route() != SftpRoute::SameEndpoint || self.plan.operation != Operation::Move {
             return Ok(false);
         }
@@ -27,14 +28,8 @@ impl<T: TransferTransport> Worker<'_, T> {
                 invalid("Independent SHA-256 requires the approved client-streamed move").into(),
             );
         }
-        if source.entry.may_recurse() && previous.is_some_and(|item| item.entry.may_recurse()) {
+        if source.entry.may_recurse() && previous.is_some() {
             return Ok(false);
-        }
-        if previous.is_some_and(|item| source.entry.may_recurse() || item.entry.may_recurse()) {
-            return Err(invalid(
-                "File/directory replacement unsupported; choose Keep both or Skip",
-            )
-            .into());
         }
         Ok(true)
     }

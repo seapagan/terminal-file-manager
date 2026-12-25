@@ -137,7 +137,7 @@ async fn depth_boundary_rejects_the_next_child_without_transfer() {
         remote.stat(source_path.as_bytes()).await.unwrap(),
     );
     let destination = OperationPath::Sftp(remote_path(b"/target/file"));
-    let mut result = entry_result(source.path.clone(), source.entry.kind);
+    let mut result = EntryResult::new(source.path.clone(), source.entry.kind);
     let mut worker = Worker {
         endpoints: Endpoints {
             source: &remote,

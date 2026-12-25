@@ -1,3 +1,4 @@
+use super::sftp_time;
 use super::{
     publication::{abort_upload, publish_upload, retain_stage, verified_upload},
     *,
@@ -162,8 +163,8 @@ async fn stage_regular_upload<T: Transport>(
     destination: &SftpPath,
     result: &mut EntryResult,
 ) -> safety::Result<(T::Stage, SftpRecovery)> {
-    let file = open_upload(source)?;
-    let size = file.metadata()?.len();
+    let (file, metadata) = crate::operations::transfer::open_regular(source)?;
+    let size = metadata.len();
     let options = upload_options(source, worker.checksum(), result);
     let path = reserve_stage(worker, transport, destination)?;
     let stage = {
@@ -185,10 +186,7 @@ async fn stage_regular_upload<T: Transport>(
     result.bytes = size;
     result.checksum_verified = stage.verification().checksum_verified;
     if !stage.verification().metadata_supported {
-        note(
-            result,
-            "The server does not support the requested file metadata.",
-        );
+        result.note("The server does not support the requested file metadata.");
     }
     let evidence = verified_upload(worker, path, result);
     Ok((stage, evidence))
@@ -232,19 +230,6 @@ pub(super) fn reserve_stage(
     Ok(path)
 }
 
-fn open_upload(source: &Entry) -> safety::Result<File> {
-    safety::revalidate(source, true)?;
-    let file = staging::open_source(source.local_path())?;
-    safety::opened_object(source, &file)?;
-    let metadata = file.metadata()?;
-    if Some(metadata.len()) != source.size || metadata.modified().ok() != source.modified {
-        return Err(safety::changed(
-            "Opened source differs from the approved file",
-        ));
-    }
-    Ok(file)
-}
-
 pub(super) fn upload_options(
     source: &Entry,
     checksum: bool,
@@ -255,13 +240,10 @@ pub(super) fn upload_options(
         .and_then(sftp_time)
         .zip(source.modified.and_then(sftp_time));
     if times.is_none() {
-        note(
-            result,
-            "Source timestamps are unavailable or outside the SFTP v3 range.",
-        );
+        result.note("Source timestamps are unavailable or outside the SFTP v3 range.");
     }
     if source.mode.is_none() {
-        note(result, "Source Unix permission bits are unavailable.");
+        result.note("Source Unix permission bits are unavailable.");
     }
     SftpStageOptions {
         checksum,
@@ -280,19 +262,8 @@ pub(super) fn report_upload_atime(
         .and_then(sftp_time)
         .is_some_and(|time| committed.atime != Some(time))
     {
-        note(
-            result,
-            "The server did not retain the requested access timestamp.",
-        );
+        result.note("The server did not retain the requested access timestamp.");
     }
-}
-
-fn sftp_time(time: SystemTime) -> Option<u32> {
-    time.duration_since(SystemTime::UNIX_EPOCH)
-        .ok()?
-        .as_secs()
-        .try_into()
-        .ok()
 }
 
 struct NativeReader<'a> {

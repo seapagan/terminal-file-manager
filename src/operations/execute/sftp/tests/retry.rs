@@ -51,6 +51,10 @@ async fn partial_copy() -> (Remote, Plan, Record) {
 async fn retry_completes_the_original_keep_both_tree_and_defers_only_owned_metadata() {
     let (remote, plan, record) = partial_copy().await;
     let retry = plan.retry(&record).unwrap();
+    remote.stat_faults.borrow_mut().insert(
+        b"/source/tree/nested/file".to_vec(),
+        io::ErrorKind::PermissionDenied,
+    );
     let record = run(&retry, &remote, &AtomicBool::new(false), no_conflict).await;
     assert_eq!(outcomes(&record), [Outcome::Completed; 3]);
     assert_eq!(*remote.copy_routes.borrow(), [true]);

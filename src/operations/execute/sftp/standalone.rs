@@ -10,7 +10,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             unreachable!("approved SFTP creation")
         };
         let outcome = self.create_at(&target, &mut result).await;
-        finish_result(&mut result, outcome);
+        result.finish(outcome);
         self.push_result(result);
     }
 
@@ -122,7 +122,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             .entry
             .kind;
         let path = OperationPath::Sftp(entry.path.clone());
-        let mut child = entry_result(path, kind);
+        let mut child = EntryResult::new(path, kind);
         let outcome = self.delete_entry(entry, &mut child).await;
         let root_outcome = outcome.as_ref().map(|_| ()).map_err(|error| {
             if error.outcome == Outcome::OutcomeUnknown {
@@ -134,7 +134,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                 }
             }
         });
-        finish_result(&mut child, outcome);
+        child.finish(outcome);
         self.push_result(child);
         root_outcome
     }

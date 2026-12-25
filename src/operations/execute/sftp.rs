@@ -1,4 +1,4 @@
-use super::{conflict_decision, keep_both};
+use super::{compatible_replacement, conflict_decision, keep_both};
 use crate::{
     fs::{
         Entry, EntryKind,
@@ -204,10 +204,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             let Ok(path) = self.plan.operation_source(operand) else {
                 continue;
             };
-            if self.plan.already_transferred(&path) {
-                continue;
-            }
-            let mut result = entry_result(path.clone(), operand.kind);
+            let mut result = EntryResult::new(path.clone(), operand.kind);
             let outcome = match self.unstarted() {
                 Some(failure) => Err(failure),
                 None if self
@@ -220,7 +217,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                 }
                 None => self.transfer_root(operand, &path, &mut result).await,
             };
-            finish_result(&mut result, outcome);
+            result.finish(outcome);
             self.push_result(result);
         }
         if self.record.entries.is_empty() && self.cancel.load(Ordering::Relaxed) {
@@ -299,14 +296,10 @@ impl<T: TransferTransport> Worker<'_, T> {
         depth: usize,
     ) -> Pin<Box<dyn Future<Output = bool> + 'a>> {
         Box::pin(async move {
-            if self.plan.already_transferred(&source.path) {
-                return true;
-            }
-            let mut result = entry_result(source.path.clone(), source.entry.kind);
+            let mut result = EntryResult::new(source.path.clone(), source.entry.kind);
             result.destination = Some(destination.clone());
             let outcome = self.transfer(source, destination, depth, &mut result).await;
-            finish_result(&mut result, outcome);
-            let complete = result.outcome == Outcome::Completed;
+            let complete = result.finish(outcome);
             self.push_result(result);
             complete
         })
@@ -380,11 +373,6 @@ impl<T: TransferTransport> Worker<'_, T> {
         previous: Option<&Item>,
         result: &mut EntryResult,
     ) -> Result<()> {
-        if previous.is_some_and(|entry| entry.entry.may_recurse()) {
-            return Err(
-                invalid("Directory replacement unsupported; choose Keep both or Skip").into(),
-            );
-        }
         let local = native_parents(&source.path, destination)?;
         let committed = match (&source.path, destination) {
             (OperationPath::Local(_), OperationPath::Sftp(path)) => {
@@ -479,17 +467,6 @@ fn native_parents(source: &OperationPath, destination: &OperationPath) -> Result
         .or_else(|| destination.as_local())
         .map(Parents::capture)
         .transpose()
-}
-
-fn entry_result(source: OperationPath, kind: EntryKind) -> EntryResult {
-    EntryResult::new(source, kind)
-}
-
-fn finish_result(result: &mut EntryResult, outcome: Result<()>) {
-    if let Err(error) = outcome {
-        result.outcome = error.outcome;
-        result.detail = error.detail;
-    }
 }
 
 async fn cancellable<T, F: Future<Output = T>>(

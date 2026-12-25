@@ -7,6 +7,7 @@ use super::{
 };
 use crate::fs::{Entry, EntryKind};
 use std::{
+    cmp::Ordering as Age,
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -81,9 +82,6 @@ struct Worker<'a, F> {
 impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
     fn run(&mut self) {
         for entry in &self.plan.operands {
-            if self.plan.completed.contains(entry.local_path()) {
-                continue;
-            }
             let destination = self.plan.target(entry);
             self.entry(entry, destination.as_deref(), 0);
             if self.record.unresolved() || self.cancel.load(Ordering::Relaxed) {
@@ -93,36 +91,18 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
     }
 
     fn entry(&mut self, source: &Entry, destination: Option<&Path>, depth: usize) -> bool {
-        if self.plan.completed.contains(source.local_path()) {
-            return true;
-        }
-        let mut result = EntryResult {
-            recovery: None,
-            trash: None,
-            source: source.local_path().clone().into(),
-            destination: destination.map(|path| path.to_owned().into()),
-            kind: source.kind,
-            outcome: Outcome::Completed,
-            bytes: 0,
-            checksum_verified: false,
-            destination_committed: false,
-            created_directory: false,
-            retry_directory: None,
-            inspection: None,
-            detail: String::new(),
-        };
-        if let Err(error) = self.perform(source, destination, depth, &mut result) {
-            let error = directory::failure(&result, error, self.record.unresolved());
-            result.outcome = error.outcome;
-            result.detail = error.detail;
-        }
+        let mut result = EntryResult::new(source.local_path().clone().into(), source.kind);
+        result.destination = destination.map(|path| path.to_owned().into());
+        let outcome = self
+            .perform(source, destination, depth, &mut result)
+            .map_err(|error| directory::failure(&result, error, self.record.unresolved()));
+        let complete = result.finish(outcome);
         if !matches!(
             result.outcome,
             Outcome::OutcomeUnknown | Outcome::CopiedSourceRetained
         ) {
             result.recovery = None;
         }
-        let complete = result.outcome == Outcome::Completed;
         self.record.entries.push(result);
         complete
     }
@@ -140,6 +120,7 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
             return Ok(());
         };
         result.destination = Some(destination.clone().into());
+        compatible_replacement(source, previous.as_ref())?;
         if source.may_recurse() {
             return self.directory(source, &destination, previous.as_ref(), depth, result);
         }
@@ -182,27 +163,18 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         destination: &Path,
         previous: Entry,
     ) -> Result<Option<(PathBuf, Option<Entry>)>> {
-        let newer_available = newer_available(source, &previous);
+        let age = modified_order(source, &previous, Some);
         let decision = conflict_decision(
             &mut self.policies,
             self.notify,
             source,
             &previous,
-            newer_available,
+            age.is_some(),
             None,
         );
-        self.check_cancel()?;
-        match decision {
+        match apply_conflict(decision, age, self.cancel)? {
             Decision::Replace => Ok(Some((destination.into(), Some(previous)))),
-            Decision::Newer if newer_available && source.modified > previous.modified => {
-                Ok(Some((destination.into(), Some(previous))))
-            }
             Decision::KeepBoth => Ok(Some((keep_both(destination)?, None))),
-            Decision::Cancel => {
-                self.cancel.store(true, Ordering::Relaxed);
-                self.check_cancel()?;
-                Ok(None)
-            }
             _ => Ok(None),
         }
     }
@@ -217,12 +189,6 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         if !matches!(source.kind, EntryKind::File | EntryKind::Link) {
             return Err(super::plan::invalid(
                 "Unsupported special/reparse entry; no stream opened",
-            )
-            .into());
-        }
-        if previous.is_some_and(|entry| entry.may_recurse()) {
-            return Err(super::plan::invalid(
-                "Atomic directory/file replacement unsupported; choose Keep both or Skip",
             )
             .into());
         }
@@ -242,12 +208,7 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         if self.plan.operation == Operation::Move {
             let removal = self.remove_source(source, &committed, &guards);
             if let Err(error) = removal {
-                result.outcome = if error.outcome == Outcome::OutcomeUnknown {
-                    Outcome::OutcomeUnknown
-                } else {
-                    Outcome::CopiedSourceRetained
-                };
-                result.detail = error.detail;
+                result.source_removal_failed(error);
             }
         }
         Ok(())
@@ -444,6 +405,35 @@ fn prepare_source(source: &Entry, depth: usize) -> Result<()> {
     safety::revalidate(source, true)
 }
 
-fn newer_available(source: &Entry, destination: &Entry) -> bool {
-    source.modified.is_some() && destination.modified.is_some() && source.kind == destination.kind
+fn modified_order<T: Ord>(
+    source: &Entry,
+    target: &Entry,
+    normalize: impl Fn(std::time::SystemTime) -> Option<T>,
+) -> Option<Age> {
+    if source.kind != target.kind {
+        return None;
+    }
+    Some(normalize(source.modified?)?.cmp(&normalize(target.modified?)?))
+}
+
+fn apply_conflict(decision: Decision, age: Option<Age>, cancel: &AtomicBool) -> Result<Decision> {
+    if matches!(decision, Decision::Cancel) {
+        cancel.store(true, Ordering::Relaxed);
+    }
+    crate::fs::check_cancelled(cancel)?;
+    Ok(match decision {
+        Decision::Newer if age == Some(Age::Greater) => Decision::Replace,
+        Decision::Newer => Decision::Skip,
+        other => other,
+    })
+}
+
+fn compatible_replacement(source: &Entry, previous: Option<&Entry>) -> Result<()> {
+    if previous.is_some_and(|target| source.may_recurse() != target.may_recurse()) {
+        return Err(super::plan::invalid(
+            "File/directory replacement unsupported; choose Keep both or Skip",
+        )
+        .into());
+    }
+    Ok(())
 }

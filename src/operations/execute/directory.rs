@@ -11,12 +11,6 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         depth: usize,
         result: &mut EntryResult,
     ) -> Result<()> {
-        if previous.is_some_and(|entry| !entry.may_recurse()) {
-            return Err(crate::operations::plan::invalid(
-                "Atomic file/directory replacement unsupported; choose Keep both or Skip",
-            )
-            .into());
-        }
         let source_parents = Parents::capture(source.local_path())?;
         let target_parents = Parents::capture(destination)?;
         safety::destination_matches(destination, previous)?;
@@ -29,11 +23,7 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         let evidence = super::super::recovery::NativeRecovery::directory(source, &target, &guards);
         result.recovery = Some(crate::operations::Recovery::Native(Box::new(evidence)));
         let complete = self.children(source, &target, depth, [&guards[0], &guards[1]])?;
-        if !complete {
-            return Err(safety::changed(
-                "Child transfer incomplete; directory finalisation deferred",
-            ));
-        }
+        require_complete_children(complete)?;
         let finished = self.finish_directory(
             source,
             &mut target,
@@ -58,14 +48,17 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         guards: [&Parents; 2],
     ) -> Result<bool> {
         let mut complete = true;
-        let entries: std::io::Result<Vec<_>> = fs::read_dir(source.local_path())?.collect();
-        for item in entries? {
+        let paths: std::io::Result<Vec<_>> = fs::read_dir(source.local_path())?
+            .map(|item| item.map(|item| item.path()))
+            .collect();
+        let completed = &self.plan.completed;
+        for path in paths?.into_iter().filter(|path| !completed.contains(path)) {
             self.check_cancel()?;
             guards[0].validate()?;
             safety::revalidate(source, false)?;
             guards[1].validate()?;
             safety::revalidate(target, false)?;
-            let entry = crate::fs::inspect(&item.path());
+            let entry = crate::fs::inspect(&path);
             complete &= self.entry(
                 &entry,
                 Some(&target.local_path().join(&entry.name)),
@@ -121,6 +114,16 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         safety::revalidate(source, false)?;
         safety::acknowledged_remove(source, |path| fs::remove_dir(path))?;
         Ok(())
+    }
+}
+
+pub(super) fn require_complete_children(complete: bool) -> Result<()> {
+    if complete {
+        Ok(())
+    } else {
+        Err(safety::changed(
+            "Child transfer incomplete; source directory retained",
+        ))
     }
 }
 

@@ -12,7 +12,7 @@ async fn denied_stage_reservation_never_opens_a_real_sftp_subsystem() {
     let source = root.path().join("source");
     std::fs::write(&source, CONTENT).unwrap();
     let source = crate::fs::inspect(&source);
-    let mut result = crate::operations::execute::sftp::entry_result(
+    let mut result = crate::operations::execute::sftp::EntryResult::new(
         OperationPath::Local(source.local_path().clone()),
         EntryKind::File,
     );

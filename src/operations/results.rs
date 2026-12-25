@@ -177,6 +177,30 @@ impl EntryResult {
             detail: String::new(),
         }
     }
+
+    pub(super) fn finish(&mut self, outcome: super::safety::Result<()>) -> bool {
+        if let Err(error) = outcome {
+            self.outcome = error.outcome;
+            self.detail = error.detail;
+        }
+        self.outcome == Outcome::Completed
+    }
+
+    pub(super) fn note(&mut self, detail: &str) {
+        if !self.detail.is_empty() {
+            self.detail.push(' ');
+        }
+        self.detail.push_str(detail);
+    }
+
+    pub(super) fn source_removal_failed(&mut self, error: super::safety::Failure) {
+        self.outcome = if error.outcome == Outcome::OutcomeUnknown {
+            Outcome::OutcomeUnknown
+        } else {
+            Outcome::CopiedSourceRetained
+        };
+        self.note(&error.detail);
+    }
 }
 
 /// Recursive inventory was validated before the single top-level Trash move.

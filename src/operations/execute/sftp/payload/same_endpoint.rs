@@ -112,10 +112,7 @@ async fn stage_copy<T: Transport>(
     let verification = stage.verification();
     result.checksum_verified = verification.checksum_verified;
     if !verification.metadata_supported {
-        note(
-            result,
-            "The server does not support the requested file metadata.",
-        );
+        result.note("The server does not support the requested file metadata.");
     }
     let evidence = verified_upload(worker, path, result);
     Ok((stage, evidence))

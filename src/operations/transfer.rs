@@ -20,8 +20,7 @@ pub(super) fn copy(
     cancel: &AtomicBool,
     progress: &mut impl FnMut(u64),
 ) -> Result<u64> {
-    let mut input = opened(source)?;
-    let metadata = input.metadata()?;
+    let (mut input, metadata) = open_regular(source)?;
     let allocation = sparse::prepare(&input, destination, &metadata)?;
     let (bytes, digest) =
         file_payload(&mut input, destination, options.checksum, cancel, progress)?;
@@ -63,17 +62,15 @@ fn finish_metadata(
     Ok(())
 }
 
-fn opened(source: &Entry) -> Result<File> {
+pub(super) fn open_regular(source: &Entry) -> Result<(File, Metadata)> {
     let file = staging::open_source(source.local_path())?;
     safety::opened_object(source, &file)?;
     safety::revalidate(source, true)?;
     let metadata = file.metadata()?;
-    if metadata.len() != source.size.unwrap_or(u64::MAX)
-        || metadata.modified().ok() != source.modified
-    {
+    if Some(metadata.len()) != source.size || metadata.modified().ok() != source.modified {
         return Err(safety::changed("Opened source differs from approved entry"));
     }
-    Ok(file)
+    Ok((file, metadata))
 }
 
 fn payload(

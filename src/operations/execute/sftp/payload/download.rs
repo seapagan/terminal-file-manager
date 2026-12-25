@@ -349,10 +349,7 @@ fn preserve_timestamps(
     let accessed = expected.atime.map(native_time);
     let modified = expected.mtime.map(native_time);
     if accessed.is_none() || modified.is_none() {
-        note(
-            result,
-            "The SFTP server omitted one or more file timestamps.",
-        );
+        result.note("The SFTP server omitted one or more file timestamps.");
     }
     if let Err(error) = file.set_times(file_times(accessed, modified)) {
         return metadata_error(error, result);
@@ -361,10 +358,7 @@ fn preserve_timestamps(
     if accessed.is_some_and(|time| actual.accessed().ok() != Some(time))
         || modified.is_some_and(|time| actual.modified().ok() != Some(time))
     {
-        note(
-            result,
-            "The native filesystem did not preserve the exact SFTP timestamps.",
-        );
+        result.note("The native filesystem did not preserve the exact SFTP timestamps.");
     }
     Ok(())
 }
@@ -384,7 +378,7 @@ fn metadata_error(error: io::Error, result: &mut EntryResult) -> safety::Result<
     if error.kind() != io::ErrorKind::Unsupported {
         return Err(error.into());
     }
-    note(result, &format!("Native metadata is unsupported. {error}"));
+    result.note(&format!("Native metadata is unsupported. {error}"));
     Ok(())
 }
 

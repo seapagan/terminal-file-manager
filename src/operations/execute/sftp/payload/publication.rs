@@ -73,7 +73,7 @@ async fn verify_publication(
     if let Some(stage) = remaining
         && let Err(error) = discard_upload(stage, evidence.clone(), result).await
     {
-        note(result, &error.detail);
+        result.note(&error.detail);
     }
     let actual = observe_committed(worker, transport, destination, expected, link_target).await;
     if actual

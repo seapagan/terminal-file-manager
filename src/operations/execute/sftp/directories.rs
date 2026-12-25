@@ -1,5 +1,5 @@
 use super::*;
-use crate::operations::execute::directory::PRIVATE_MODE;
+use crate::operations::execute::directory::{PRIVATE_MODE, require_complete_children};
 
 impl<T: TransferTransport> Worker<'_, T> {
     pub(super) async fn directory(
@@ -57,11 +57,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             OperationPath::Local(path) => self.local_children(source, target, path, depth).await?,
             OperationPath::Sftp(path) => self.remote_children(source, target, path, depth).await?,
         };
-        if !complete || self.stopped() {
-            return Err(safety::changed(
-                "Child transfer incomplete; source directory retained",
-            ));
-        }
+        require_complete_children(complete && !self.stopped())?;
         if *finalize {
             self.finish_directory(source, target, local.as_ref(), result)
                 .await?;
@@ -90,11 +86,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         result: &mut EntryResult,
     ) -> Result<Item> {
         match previous {
-            Some(target) if target.entry.may_recurse() => Ok(target.clone()),
-            Some(_) => Err(invalid(
-                "File/directory replacement unsupported; choose Keep both or Skip",
-            )
-            .into()),
+            Some(target) => Ok(target.clone()),
             None => self.create_directory(destination, result).await,
         }
     }
@@ -109,6 +101,12 @@ impl<T: TransferTransport> Worker<'_, T> {
         let mut complete = true;
         for child in fs::read_dir(path)? {
             let path = child?.path();
+            if self
+                .plan
+                .already_transferred(&OperationPath::Local(path.clone()))
+            {
+                continue;
+            }
             let child = Item::local(&path, crate::fs::inspect(&path));
             complete &= self.child(source, target, child, depth).await?;
             if self.stopped() {
@@ -146,8 +144,8 @@ impl<T: TransferTransport> Worker<'_, T> {
             let item = match self.listed_source(&child_path, &entry, attributes).await {
                 Ok(item) => item,
                 Err(error) => {
-                    let mut result = entry_result(exact, entry.kind);
-                    finish_result(&mut result, Err(error));
+                    let mut result = EntryResult::new(exact, entry.kind);
+                    result.finish(Err(error));
                     self.push_result(result);
                     complete = false;
                     if self.stopped() {
@@ -172,9 +170,6 @@ impl<T: TransferTransport> Worker<'_, T> {
         depth: usize,
     ) -> Result<bool> {
         self.check_cancel()?;
-        if self.plan.already_transferred(&child.path) {
-            return Ok(true);
-        }
         if self.plan.sftp.as_ref().map(|plan| plan.route) != Some(SftpRoute::Download) {
             self.validate(source, false).await?;
         }
@@ -194,15 +189,15 @@ impl<T: TransferTransport> Worker<'_, T> {
         };
         match destination {
             Ok(None) => {
-                let mut result = entry_result(child.path, child.entry.kind);
+                let mut result = EntryResult::new(child.path, child.entry.kind);
                 result.outcome = Outcome::Skipped;
                 self.push_result(result);
                 Ok(false)
             }
             Ok(Some(destination)) => Ok(self.entry(&child, &destination, depth + 1).await),
             Err(error) => {
-                let mut result = entry_result(child.path, child.entry.kind);
-                finish_result(&mut result, Err(error));
+                let mut result = EntryResult::new(child.path, child.entry.kind);
+                result.finish(Err(error));
                 self.push_result(result);
                 Ok(false)
             }
@@ -378,12 +373,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             (prior, removal) => removal.or(prior),
         };
         if let Err(error) = removal {
-            result.outcome = if error.outcome == Outcome::OutcomeUnknown {
-                Outcome::OutcomeUnknown
-            } else {
-                Outcome::CopiedSourceRetained
-            };
-            payload::note(result, &error.detail);
+            result.source_removal_failed(error);
         }
         Ok(())
     }
@@ -491,7 +481,7 @@ mod recovery_tests {
         let source = Item::local(&path, crate::fs::inspect(&path));
         let parents = Parents::capture(&path).unwrap();
         let remote = super::super::tests::recovery_destination();
-        let mut result = entry_result(source.path.clone(), EntryKind::File);
+        let mut result = EntryResult::new(source.path.clone(), EntryKind::File);
         result.destination = Some(OperationPath::Sftp(remote.clone()));
         result.destination_committed = true;
         fs::remove_file(&path).unwrap();

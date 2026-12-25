@@ -1,5 +1,5 @@
 use super::*;
-use std::{cmp::Ordering as Age, time::SystemTime};
+use crate::operations::execute::{apply_conflict, modified_order};
 
 impl<T: TransferTransport> Worker<'_, T> {
     pub(super) fn review_destination_name(
@@ -127,7 +127,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         previous: Item,
         committed: bool,
     ) -> Result<Option<(OperationPath, Option<Item>)>> {
-        let age = modified_order(&source.entry, &previous.entry);
+        let age = modified_order(&source.entry, &previous.entry, super::payload::sftp_time);
         let decision = if committed {
             protected_conflict(self.notify, source, &previous)
         } else {
@@ -140,16 +140,9 @@ impl<T: TransferTransport> Worker<'_, T> {
                 Some([&source.path, &previous.path]),
             )
         };
-        self.check_cancel()?;
-        match decision {
-            Decision::Newer if age != Some(Age::Greater) => Ok(None),
-            Decision::Replace | Decision::Newer => Ok(Some((target.clone(), Some(previous)))),
+        match apply_conflict(decision, age, self.cancel)? {
+            Decision::Replace => Ok(Some((target.clone(), Some(previous)))),
             Decision::KeepBoth => Ok(Some((self.keep_both(target).await?, None))),
-            Decision::Cancel => {
-                self.cancel.store(true, Ordering::Relaxed);
-                self.check_cancel()?;
-                Ok(None)
-            }
             _ => Ok(None),
         }
     }
@@ -311,24 +304,11 @@ fn can_review_conflict(
             .is_err_and(|error| error.outcome == Outcome::Changed)
 }
 
-fn modified_order(source: &Entry, target: &Entry) -> Option<Age> {
-    fn sftp_seconds(time: Option<SystemTime>) -> Option<u32> {
-        time?
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .ok()?
-            .as_secs()
-            .try_into()
-            .ok()
-    }
-    if source.kind != target.kind {
-        return None;
-    }
-    Some(sftp_seconds(source.modified)?.cmp(&sftp_seconds(target.modified)?))
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::payload::sftp_time;
     use super::*;
+    use std::{cmp::Ordering as Age, time::SystemTime};
 
     #[test]
     fn newer_uses_the_common_sftp_timestamp_precision() {
@@ -340,10 +320,16 @@ mod tests {
         let epoch = SystemTime::UNIX_EPOCH;
         remote.modified = Some(epoch + Duration::from_secs(42));
         native.modified = Some(epoch + Duration::from_millis(42_999));
-        assert_eq!(modified_order(&native, &remote), Some(Age::Equal));
+        assert_eq!(
+            modified_order(&native, &remote, sftp_time),
+            Some(Age::Equal)
+        );
         native.modified = Some(epoch + Duration::from_secs(43));
-        assert_eq!(modified_order(&native, &remote), Some(Age::Greater));
+        assert_eq!(
+            modified_order(&native, &remote, sftp_time),
+            Some(Age::Greater)
+        );
         native.modified = Some(epoch - Duration::from_secs(1));
-        assert_eq!(modified_order(&native, &remote), None);
+        assert_eq!(modified_order(&native, &remote, sftp_time), None);
     }
 }

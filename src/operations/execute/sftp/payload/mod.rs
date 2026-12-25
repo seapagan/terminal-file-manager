@@ -8,7 +8,7 @@ use crate::{
         Decision, EntryResult, Event, OperationPath, Outcome, Recovery, SftpPath, SftpRecovery,
         SftpRecoveryPhase, Stage,
         safety::{self, Failure},
-        staging::{self, OwnedStage},
+        staging::OwnedStage,
     },
     ssh::{
         PayloadProgress, SftpCommit, SftpMutation, SftpReceipt, SftpRequest, SftpStage,
@@ -109,11 +109,12 @@ fn transfer_estimate(
     })
 }
 
-pub(super) fn note(result: &mut EntryResult, detail: &str) {
-    if !result.detail.is_empty() {
-        result.detail.push(' ');
-    }
-    result.detail.push_str(detail);
+pub(super) fn sftp_time(time: std::time::SystemTime) -> Option<u32> {
+    time.duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_secs()
+        .try_into()
+        .ok()
 }
 
 pub(super) fn classify_remote_mutation(
