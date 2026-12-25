@@ -105,6 +105,7 @@ pub(super) struct SessionTransport<'session, 'scope> {
     pub scope: Option<SftpDownloadScope<'scope>>,
 }
 
+#[cfg(test)]
 impl<'session> SessionTransport<'session, 'static> {
     pub(super) fn single(source: &'session Session) -> Self {
         Self {

@@ -21,7 +21,10 @@ pub(in crate::operations::execute::sftp) async fn upload(
     previous: Option<&FileAttributes>,
     result: &mut EntryResult,
 ) -> safety::Result<Uploaded> {
-    let mut session = super::transport::SessionTransport::single(worker.endpoints.source);
+    let mut session = super::transport::SessionTransport {
+        endpoints: worker.endpoints,
+        scope: None,
+    };
     upload_leaf(worker, &mut session, source, destination, previous, result).await
 }
 
