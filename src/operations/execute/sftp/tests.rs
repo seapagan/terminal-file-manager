@@ -214,7 +214,7 @@ async fn changed_committed_destination_retains_the_move_source() {
     let record = run(&plan, &remote, &AtomicBool::new(false), |event| {
         assert!(matches!(
             event,
-            Event::SftpProgress {
+            Event::Progress {
                 stage: Stage::Removing,
                 ..
             }
@@ -429,7 +429,7 @@ async fn changed_source_after_upload_retains_both_the_new_source_and_committed_c
     let record = run(&plan, &remote, &AtomicBool::new(false), |event| {
         assert!(matches!(
             event,
-            Event::SftpProgress {
+            Event::Progress {
                 stage: Stage::Removing,
                 ..
             }
@@ -465,7 +465,7 @@ async fn move_revalidates_committed_symlink_bytes_before_removing_native_source(
         let record = run(&plan, &remote, &AtomicBool::new(false), |event| {
             assert!(matches!(
                 event,
-                Event::SftpProgress {
+                Event::Progress {
                     stage: Stage::Removing,
                     ..
                 }

@@ -19,16 +19,18 @@ async fn write_window_keeps_out_of_order_acks_when_an_earlier_reply_is_lost() {
     let (version, ()) = tokio::join!(sftp.init(), accept_init(&mut peer));
     assert_eq!(version.unwrap().version, 3);
     let stopping = AtomicBool::new(false);
-    let mut pending = Pending {
-        stopping: &stopping,
-        stage_to_close: None,
-        progress: WriterProgress::default(),
-    };
+    let (reports, mut report_seen) = tokio::sync::mpsc::unbounded_channel();
+    let mut progress = |update| reports.send(update).unwrap();
+    let mut pending = Pending::new(&stopping, Some(&mut progress));
     let handle = SftpHandle::from(b"file".as_slice());
     let write = pending.write_window(&sftp, &handle, [vec![1], vec![2], vec![3], vec![4]]);
     let replies = async {
         let ids = read_write_ids(&mut peer).await;
         send_status(&mut peer, ids[3], StatusCode::Ok).await;
+        assert!(matches!(
+            report_seen.recv().await,
+            Some(PayloadProgress::Acknowledged(1))
+        ));
         send_status(&mut peer, ids[2], StatusCode::PermissionDenied).await;
         send_status(&mut peer, ids[1], StatusCode::Ok).await;
     };
@@ -42,25 +44,22 @@ async fn write_window_keeps_out_of_order_acks_when_an_earlier_reply_is_lost() {
         pending.progress.receipt.unresolved(),
         Some(SftpRequest::Write)
     );
-    let issues = [Some(Unresolved), None, Some(Rejected), None];
-    for (offset, (range, issue)) in pending
+    let ranges: Vec<_> = pending
         .progress
         .receipt
         .writes()
         .iter()
-        .zip(issues)
-        .enumerate()
-    {
-        assert_eq!(
-            *range,
-            SftpWriteRange {
-                offset: offset as u64,
-                length: 1,
-                issue
-            }
-        );
-    }
-    assert_eq!(pending.progress.receipt.writes().len(), issues.len());
+        .map(|range| (range.offset, range.length, range.issue))
+        .collect();
+    assert_eq!(
+        ranges,
+        [
+            (0, 1, Some(Unresolved)),
+            (1, 1, None),
+            (2, 1, Some(Rejected)),
+            (3, 1, None)
+        ]
+    );
 }
 
 async fn accept_init(peer: &mut tokio::io::DuplexStream) {
@@ -104,11 +103,7 @@ async fn receipt_keeps_write_rejection_and_unconfirmed_close() {
     use SftpRequest::{Close, Open, Write};
     use SftpRequestIssue::{NotSubmitted, Rejected, Unresolved};
     let stopping = AtomicBool::new(false);
-    let mut pending = Pending {
-        stopping: &stopping,
-        stage_to_close: None,
-        progress: WriterProgress::default(),
-    };
+    let mut pending = Pending::new(&stopping, None);
     pending.request(Open, async { Ok(()) }).await.unwrap();
     pending
         .request::<()>(Write, async { Err(denied()) })
@@ -143,11 +138,8 @@ async fn receipt_keeps_write_rejection_and_unconfirmed_close() {
 async fn observation_failure_does_not_add_or_erase_mutation_uncertainty() {
     use SftpRequest::{StageFstat, Write};
     use SftpRequestIssue::{ObservationFailed, Unresolved};
-    let mut pending = Pending {
-        stopping: &AtomicBool::new(false),
-        stage_to_close: None,
-        progress: WriterProgress::default(),
-    };
+    let stopping = AtomicBool::new(false);
+    let mut pending = Pending::new(&stopping, None);
     let fstat = || async { Err::<(), _>(Error::Timeout) };
     assert!(matches!(
         pending.request(StageFstat, fstat()).await,

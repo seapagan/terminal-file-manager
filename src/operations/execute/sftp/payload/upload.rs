@@ -166,18 +166,22 @@ async fn stage_regular_upload<T: Transport>(
     let size = file.metadata()?.len();
     let options = upload_options(source, worker.checksum(), result);
     let path = reserve_stage(worker, transport, destination)?;
-    let (cancel, notify) = worker.stream_context();
-    let reading = reading_progress(notify, result);
-    let reader = NativeReader {
-        file,
-        cancel,
-        bytes: 0,
-        progress: reading,
+    let stage = {
+        let (cancel, notify) = worker.stream_context();
+        let mut report = transfer_progress(notify, result, size);
+        let reader = NativeReader { file, cancel };
+        transport
+            .stage(
+                (destination, &path),
+                reader,
+                size,
+                options,
+                (cancel, Some(&mut report)),
+            )
+            .await
     };
-    let stage = transport
-        .stage((destination, &path), reader, size, options, cancel)
-        .await
-        .map_err(|failure| record_stage_failure(worker, destination, failure, result))?;
+    let stage =
+        stage.map_err(|failure| record_stage_failure(worker, destination, failure, result))?;
     result.bytes = size;
     result.checksum_verified = stage.verification().checksum_verified;
     if !stage.verification().metadata_supported {
@@ -291,14 +295,12 @@ fn sftp_time(time: SystemTime) -> Option<u32> {
         .ok()
 }
 
-struct NativeReader<'a, F> {
+struct NativeReader<'a> {
     file: File,
     cancel: &'a AtomicBool,
-    bytes: u64,
-    progress: F,
 }
 
-impl<F: FnMut(u64) + Unpin> AsyncRead for NativeReader<'_, F> {
+impl AsyncRead for NativeReader<'_> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
@@ -308,9 +310,6 @@ impl<F: FnMut(u64) + Unpin> AsyncRead for NativeReader<'_, F> {
         let capacity = output.remaining().min(CHUNK);
         let count = self.file.read(output.initialize_unfilled_to(capacity))?;
         output.advance(count);
-        self.bytes += count as u64;
-        let bytes = self.bytes;
-        (self.progress)(bytes);
         Poll::Ready(Ok(()))
     }
 }

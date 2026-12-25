@@ -110,36 +110,27 @@ pub(super) fn details(app: &App) -> Vec<Row> {
 }
 
 fn add_progress(job: &Job, rows: &mut Vec<Row>) {
-    match &job.progress {
-        Some(Event::Progress {
-            source,
-            stage,
-            bytes,
-            ..
-        }) => {
-            rows.push(progress_row(&source.display(), *stage, *bytes));
-        }
-        Some(Event::SftpProgress {
-            source,
-            destination,
-            stage,
-            bytes,
-        }) => {
-            rows.push(progress_row(source, *stage, *bytes));
-            rows.push(Row::key_value(
-                "Current destination",
-                destination.to_string(),
-            ));
-        }
-        _ => {}
+    let Some(Event::Progress {
+        source,
+        destination,
+        stage,
+        bytes,
+        estimate,
+    }) = &job.progress
+    else {
+        return;
+    };
+    rows.push(Row::plain(format!(
+        "Last observed stage: {} · {source} · {}",
+        stage_name(*stage),
+        super::jobs_summary::progress_bytes(*stage, *bytes, *estimate, "observed"),
+    )));
+    if source.as_local().is_none() || destination.as_local().is_none() {
+        rows.push(Row::key_value(
+            "Current destination",
+            destination.to_string(),
+        ));
     }
-}
-
-fn progress_row(source: &impl std::fmt::Display, stage: Stage, bytes: u64) -> Row {
-    Row::plain(format!(
-        "Last observed stage: {} · {source} · {bytes} current-file bytes observed",
-        stage_name(stage),
-    ))
 }
 
 fn results(record: &crate::operations::Record, operands: &[crate::fs::Entry]) -> Vec<Row> {
@@ -431,6 +422,9 @@ pub(super) fn outcome(outcome: Outcome) -> &'static str {
 pub(super) fn stage_name(stage: Stage) -> &'static str {
     match stage {
         Stage::Reading => "Reading",
+        Stage::Transferring => "Transferring",
+        Stage::Verifying => "Verifying",
+        Stage::Publishing => "Publishing",
         Stage::Verified => "Verified",
         Stage::Committed => "Committed",
         Stage::Removing => "Removing source",

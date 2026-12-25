@@ -15,7 +15,7 @@ async fn source_initialization_rejection_leaves_destination_unmutated() {
             (&source, SOURCE, &expected),
             (FINAL, &private_sibling(FINAL).unwrap()),
             SftpStageOptions::default(),
-            None,
+            (None, None),
         )
         .await
     else {

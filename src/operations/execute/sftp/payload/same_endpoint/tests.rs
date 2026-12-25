@@ -271,7 +271,7 @@ async fn cancellation_after_stage_verification_cleans_the_owned_stage() {
     let mut job = Job::new(false, |event| {
         if matches!(
             event,
-            Event::SftpProgress {
+            Event::Progress {
                 stage: Stage::Verified,
                 ..
             }

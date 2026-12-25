@@ -26,7 +26,7 @@ impl Session {
             destination,
             previous,
         )?;
-        self.sftp_mutation(cancelled, async |sftp, version, _, pending| {
+        self.sftp_mutation((cancelled, None), async |sftp, version, _, pending| {
             rename.execute(sftp, version, pending).await
         })
         .await
@@ -57,7 +57,7 @@ impl Session {
             ));
         }
         rename.previous = Some(expected);
-        self.sftp_mutation(cancelled, async |sftp, version, _, pending| {
+        self.sftp_mutation((cancelled, None), async |sftp, version, _, pending| {
             if !advertised(version, extensions::POSIX_RENAME) {
                 return Err(SftpMutation::Failed(io::Error::new(
                     io::ErrorKind::Unsupported,

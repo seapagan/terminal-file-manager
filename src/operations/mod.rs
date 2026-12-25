@@ -34,7 +34,8 @@ pub use locks::Coordinator;
 pub use plan::{Operation, Plan};
 pub(crate) use results::destination_name_error;
 pub use results::{
-    Decision, EntryResult, Event, Options, Outcome, Record, RetryDirectory, Stage, TrashResult,
+    Decision, EntryResult, Event, Options, Outcome, Record, RetryDirectory, Stage,
+    TransferEstimate, TrashResult,
 };
 
 // Existing operation callers share the application notification vocabulary.

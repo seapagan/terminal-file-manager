@@ -423,11 +423,12 @@ impl<T: TransferTransport> Worker<'_, T> {
     }
 
     fn progress(&mut self, source: &Item, destination: &OperationPath, stage: Stage, bytes: u64) {
-        (self.notify)(Event::SftpProgress {
-            source: source.path.clone(),
-            destination: destination.clone(),
+        (self.notify)(Event::Progress {
+            source: source.path.clone().into(),
+            destination: destination.clone().into(),
             stage,
             bytes,
+            estimate: None,
         });
     }
 

@@ -1,4 +1,6 @@
-use super::{Decision, EntryResult, Event, Operation, Options, Outcome, Plan, Record, Stage};
+use super::{
+    Decision, EntryResult, Event, Operation, OperationPath, Options, Outcome, Plan, Record, Stage,
+};
 use super::{
     safety::{self, Failure, Parents, Result},
     staging,
@@ -267,12 +269,12 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         safety::destination_matches(destination, previous)?;
         stage.commit(destination, previous.is_some())?;
         let committed = stage.committed(destination)?;
-        (self.notify)(Event::Progress {
-            source: source.local_path().clone(),
-            destination: destination.into(),
-            stage: Stage::Committed,
-            bytes: result.bytes,
-        });
+        (self.notify)(Event::native_progress(
+            source.local_path(),
+            destination,
+            Stage::Committed,
+            result.bytes,
+        ));
         if let Err(error) = safety::revalidate(&committed, true) {
             result.outcome = Outcome::CopiedSourceRetained;
             return Err(Failure {
@@ -296,12 +298,12 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         self.claim_stage(stage)?;
         self.stage_payload(source, destination, stage, result)?;
         stage.seal()?;
-        (self.notify)(Event::Progress {
-            source: source.local_path().clone(),
-            destination: destination.into(),
-            stage: Stage::Verified,
-            bytes: result.bytes,
-        });
+        (self.notify)(Event::native_progress(
+            source.local_path(),
+            destination,
+            Stage::Verified,
+            result.bytes,
+        ));
         Ok(())
     }
 
@@ -323,6 +325,8 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         result: &mut EntryResult,
     ) -> Result<()> {
         if source.kind == EntryKind::File {
+            let from = std::sync::Arc::new(OperationPath::Local(source.local_path().clone()));
+            let to = std::sync::Arc::new(OperationPath::Local(destination.to_path_buf()));
             result.bytes = super::transfer::copy(
                 source,
                 stage.file.as_mut().expect("regular stage"),
@@ -330,10 +334,11 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
                 self.cancel,
                 &mut |bytes| {
                     (self.notify)(Event::Progress {
-                        source: source.local_path().clone(),
-                        destination: destination.into(),
+                        source: from.clone(),
+                        destination: to.clone(),
                         stage: Stage::Reading,
                         bytes,
+                        estimate: None,
                     });
                 },
             )?;
@@ -352,12 +357,12 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         validate_guards(guards)?;
         safety::revalidate(source, true)?;
         safety::revalidate(destination, true)?;
-        (self.notify)(Event::Progress {
-            source: source.local_path().clone(),
-            destination: destination.local_path().clone(),
-            stage: Stage::Removing,
-            bytes: source.size.unwrap_or(0),
-        });
+        (self.notify)(Event::native_progress(
+            source.local_path(),
+            destination.local_path(),
+            Stage::Removing,
+            source.size.unwrap_or(0),
+        ));
         self.check_cancel()?;
         validate_guards(guards)?;
         safety::revalidate(source, true)?;

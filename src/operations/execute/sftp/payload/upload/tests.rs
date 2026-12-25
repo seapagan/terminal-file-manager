@@ -73,17 +73,7 @@ async fn upload_streams_verifies_and_publishes_bounded_chunks() {
     assert_eq!(*ops.borrow(), ["publish", "discard"]);
     assert_upload_options(&fixture);
     assert!(fixture.result.recovery.is_none());
-    assert_eq!(
-        progress,
-        [
-            (Stage::Reading, CHUNK as u64),
-            (Stage::Reading, 2 * CHUNK as u64),
-            (Stage::Reading, size),
-            (Stage::Reading, size),
-            (Stage::Verified, size),
-            (Stage::Committed, size)
-        ]
-    );
+    super::super::tests::assert_transfer_progress(&progress, size);
 }
 
 fn assert_upload_options(fixture: &Fixture) {
@@ -162,7 +152,7 @@ async fn upload_destination_mismatch_and_cancel_at_verification_discard_stage() 
             if approves
                 && matches!(
                     event,
-                    Event::SftpProgress {
+                    Event::Progress {
                         stage: Stage::Verified,
                         ..
                     }
@@ -367,15 +357,15 @@ async fn assert_close_failure_receipt(
 }
 
 #[tokio::test]
-async fn upload_cancel_during_read_preserves_only_acknowledged_bytes() {
+async fn upload_cancel_after_a_payload_ack_preserves_acknowledged_bytes() {
     let mut fixture = Fixture::new();
     fixture.wire.upload = Some(Ok(fixture.stage()));
     let cancel = Rc::new(AtomicBool::new(false));
     let mut job = Job::new(false, |event| {
         if matches!(
             event,
-            Event::SftpProgress {
-                stage: Stage::Reading,
+            Event::Progress {
+                stage: Stage::Transferring,
                 ..
             }
         ) {

@@ -106,16 +106,7 @@ async fn download_streams_verifies_metadata_and_publishes_regular_replacement() 
     assert_eq!(fixture.result.bytes, size);
     assert!(fixture.result.recovery.is_none());
     fixture.assert_directory(1);
-    assert_eq!(
-        progress,
-        [
-            (Stage::Reading, CHUNK as u64),
-            (Stage::Reading, 2 * CHUNK as u64),
-            (Stage::Reading, size),
-            (Stage::Verified, size),
-            (Stage::Committed, size)
-        ]
-    );
+    super::super::tests::assert_transfer_progress(&progress, size);
 }
 
 fn assert_replacement_stage(root: &Entry, payload: &Entry, destination: &Path) {
@@ -269,8 +260,8 @@ async fn download_partial_stream_and_size_mismatch_clean_up_without_replacing() 
             assert!(matches!(
                 event,
                 Event::OwnedStage { .. }
-                    | Event::SftpProgress {
-                        stage: Stage::Reading,
+                    | Event::Progress {
+                        stage: Stage::Transferring | Stage::Verifying,
                         ..
                     }
             ));
@@ -299,12 +290,16 @@ async fn download_independent_checksum_rejects_same_length_stage_corruption() {
     let mut job = Job::new(true, |event| {
         match event {
             Event::OwnedStage { payload, .. } => stage_path = payload.path.clone(),
-            Event::SftpProgress {
-                stage: Stage::Reading,
+            Event::Progress {
+                stage: Stage::Transferring,
                 ..
             } => {
                 std::fs::write(stage_path.as_ref().unwrap(), b"evil").unwrap();
             }
+            Event::Progress {
+                stage: Stage::Verifying,
+                ..
+            } => {}
             _ => panic!("unverified stage advanced"),
         }
         Decision::Replace
@@ -323,7 +318,7 @@ async fn download_source_change_or_disappearance_after_verification_prevents_com
         fixture.wire.stats[1] = observation;
         let mut stages = Vec::new();
         let mut job = Job::new(false, |event| {
-            if let Event::SftpProgress { stage, .. } = event {
+            if let Event::Progress { stage, .. } = event {
                 stages.push(stage);
             }
             Decision::Replace
@@ -331,7 +326,10 @@ async fn download_source_change_or_disappearance_after_verification_prevents_com
         let error = fixture.run(&mut job, None).await.unwrap_err();
         assert_eq!(error.outcome, Outcome::Changed);
         assert_eq!(fixture.wire.parent_checks, 1);
-        assert_eq!(stages, [Stage::Reading, Stage::Verified]);
+        assert_eq!(
+            stages,
+            [Stage::Transferring, Stage::Verifying, Stage::Verified]
+        );
         fixture.assert_directory(0);
     }
 }
@@ -343,7 +341,7 @@ async fn download_late_collision_preserves_new_occupant() {
     let mut job = Job::new(false, |event| {
         if matches!(
             event,
-            Event::SftpProgress {
+            Event::Progress {
                 stage: Stage::Verified,
                 ..
             }
@@ -384,8 +382,8 @@ async fn download_cancellation_during_stream_stops_writes_and_removes_stage() {
     let mut job = Job::new(true, |event| {
         if matches!(
             event,
-            Event::SftpProgress {
-                stage: Stage::Reading,
+            Event::Progress {
+                stage: Stage::Transferring,
                 ..
             }
         ) {
@@ -451,7 +449,7 @@ async fn download_broken_raw_link_is_published_only_if_target_still_matches() {
         fixture.wire.links = [Ok(raw.into()), Ok(current.into())].into();
         let mut stages = Vec::new();
         let mut job = Job::new(false, |event| {
-            if let Event::SftpProgress { stage, bytes, .. } = event {
+            if let Event::Progress { stage, bytes, .. } = event {
                 assert_eq!(bytes, 0);
                 stages.push(stage);
             }
@@ -474,7 +472,10 @@ async fn download_broken_raw_link_is_published_only_if_target_still_matches() {
                     .as_bytes(),
                 raw
             );
-            assert_eq!(stages, [Stage::Verified, Stage::Committed]);
+            assert_eq!(
+                stages,
+                [Stage::Verified, Stage::Publishing, Stage::Committed]
+            );
             fixture.assert_directory(1);
         }
     }

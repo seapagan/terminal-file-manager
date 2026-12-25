@@ -183,7 +183,7 @@ async fn acknowledged_same_object_noop_does_not_remove_either_name() {
         &AtomicBool::new(false),
         |event| match event {
             Event::Conflict { .. } => Decision::Replace,
-            Event::SftpProgress {
+            Event::Progress {
                 stage: Stage::Committed,
                 ..
             } => Decision::Skip,
@@ -210,7 +210,7 @@ async fn changed_destination_after_acknowledged_rename_needs_reconciliation() {
     let record = run(&plan, &remote, &AtomicBool::new(false), |event| {
         assert!(matches!(
             event,
-            Event::SftpProgress {
+            Event::Progress {
                 stage: Stage::Committed,
                 ..
             }
@@ -264,7 +264,7 @@ async fn approved_streamed_move_copies_before_removal() {
     let record = run(&plan, &remote, &AtomicBool::new(false), |event| {
         assert!(matches!(
             event,
-            Event::SftpProgress {
+            Event::Progress {
                 stage: Stage::Removing,
                 ..
             }

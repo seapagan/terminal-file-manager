@@ -214,7 +214,7 @@ async fn download_link(session: &Session, entry: Entry) {
         &AtomicBool::new(false),
         session,
         |event| {
-            if let Event::SftpProgress { stage, .. } = event {
+            if let Event::Progress { stage, .. } = event {
                 phases.push(stage);
             }
             Decision::Replace

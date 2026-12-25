@@ -18,13 +18,13 @@ async fn reciprocal_relay_stages_use_one_channel_per_endpoint_and_verify_both_pa
                 (&right, SOURCE, &expected),
                 (FINAL, &stage_path),
                 options(true),
-                None
+                (None, None)
             ),
             right.stage_sftp_relay(
                 (&left, SOURCE, &expected),
                 (FINAL, &stage_path),
                 options(true),
-                None
+                (None, None)
             )
         )
     })
@@ -67,7 +67,7 @@ async fn relay_read_denial_and_lost_write_keep_distinct_destination_receipts() {
                 (&source, SOURCE, &expected),
                 (FINAL, &private_sibling(FINAL).unwrap()),
                 options(false),
-                None,
+                (None, None),
             )
             .await
         else {
@@ -117,7 +117,7 @@ async fn relay_refuses_cancelled_and_unqualified_requests_before_creating_a_stag
                 (reader, SOURCE, attrs),
                 (FINAL, &private_sibling(FINAL).unwrap()),
                 options(false),
-                cancellation,
+                (cancellation, None),
             )
             .await
         else {
@@ -155,7 +155,7 @@ async fn cancelling_either_relay_leg_stops_writes_and_drains_the_owned_stage() {
                 (&source, SOURCE, &expected),
                 (FINAL, &private_sibling(FINAL).unwrap()),
                 options(false),
-                Some(stopped),
+                (Some(stopped), None),
             )
             .await
         else {

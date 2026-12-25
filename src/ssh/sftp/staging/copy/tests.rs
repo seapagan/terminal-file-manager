@@ -24,7 +24,7 @@ async fn stage(
             (FINAL, &private_sibling(FINAL).unwrap()),
             options(checksum),
             streamed,
-            None,
+            (None, None),
         )
         .await
 }
@@ -131,7 +131,7 @@ async fn win32_read_handle_mode_does_not_block_streamed_copy() {
             (WIN32_FINAL, &private_sibling(WIN32_FINAL).unwrap()),
             options(true),
             true,
-            None,
+            (None, None),
         )
         .await
         .unwrap();
@@ -330,7 +330,7 @@ async fn cancellation_drains_the_copy_block_without_sending_another() {
             (FINAL, &private_sibling(FINAL).unwrap()),
             options(false),
             false,
-            Some(cancelled),
+            (Some(cancelled), None),
         )
         .await
     else {
@@ -358,7 +358,7 @@ async fn empty_server_copy_does_not_send_the_to_eof_command() {
             (FINAL, &private_sibling(FINAL).unwrap()),
             options(false),
             false,
-            None,
+            (None, None),
         )
         .await
         .unwrap();

@@ -52,7 +52,7 @@ async fn changed_committed_relay_target_blocks_source_removal() {
         |event| {
             if matches!(
                 event,
-                Event::SftpProgress {
+                Event::Progress {
                     stage: Stage::Committed,
                     ..
                 }

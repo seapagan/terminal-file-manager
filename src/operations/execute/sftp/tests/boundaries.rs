@@ -192,7 +192,7 @@ async fn source_inspection_failure_after_rename_ack_preserves_uncertainty() {
     let record = run(&plan, &remote, &AtomicBool::new(false), |event| {
         assert!(matches!(
             event,
-            Event::SftpProgress {
+            Event::Progress {
                 stage: Stage::Committed,
                 ..
             }
@@ -282,7 +282,7 @@ async fn cancellation_after_streamed_commit_retains_source_and_stops_later_roots
     let record = run(&plan, &remote, &cancel, |event| {
         assert!(matches!(
             event,
-            Event::SftpProgress {
+            Event::Progress {
                 stage: Stage::Removing,
                 ..
             }

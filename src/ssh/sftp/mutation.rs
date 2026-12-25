@@ -23,7 +23,7 @@ impl Session {
             permissions,
             ..FileAttributes::default()
         };
-        self.sftp_mutation(cancelled, async |sftp, _, _, pending| {
+        self.sftp_mutation((cancelled, None), async |sftp, _, _, pending| {
             create_directory(sftp, path, attrs, pending).await
         })
         .await
@@ -43,7 +43,7 @@ impl Session {
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<(), SftpMutation> {
         self.validate_mutation_path(path)?;
-        self.sftp_mutation(cancelled, async |sftp, _, _, pending| {
+        self.sftp_mutation((cancelled, None), async |sftp, _, _, pending| {
             remove_source(sftp, path, expected, link_target, directory, pending).await
         })
         .await
@@ -333,11 +333,7 @@ mod tests {
     }
 
     fn pending_request(stopping: &AtomicBool) -> Pending<'_> {
-        Pending {
-            stopping,
-            stage_to_close: None,
-            progress: WriterProgress::default(),
-        }
+        Pending::new(stopping, None)
     }
 
     fn assert_removal(

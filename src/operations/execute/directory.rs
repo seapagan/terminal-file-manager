@@ -108,12 +108,12 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         target: &Entry,
         guards: [&Parents; 2],
     ) -> Result<()> {
-        (self.notify)(Event::Progress {
-            source: source.local_path().clone(),
-            destination: target.local_path().clone(),
-            stage: Stage::Removing,
-            bytes: 0,
-        });
+        (self.notify)(Event::native_progress(
+            source.local_path(),
+            target.local_path(),
+            Stage::Removing,
+            0,
+        ));
         self.check_cancel()?;
         guards[0].validate()?;
         guards[1].validate()?;

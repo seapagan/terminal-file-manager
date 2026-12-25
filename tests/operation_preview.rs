@@ -81,7 +81,7 @@ fn destructive_traversal_never_adopts_a_replacement_after_the_counted_preview() 
         if let terminal_file_manager::operations::Event::Progress { source, .. } = event
             && replaced.is_none()
         {
-            let other = selected.join(if source.file_name().unwrap() == "a" {
+            let other = selected.join(if source.as_local().unwrap().file_name().unwrap() == "a" {
                 "b"
             } else {
                 "a"

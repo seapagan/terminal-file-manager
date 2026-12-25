@@ -62,7 +62,7 @@ async fn session_payload_adapter_stages_the_selected_remote_route() {
                 ..Default::default()
             },
             streamed,
-            &cancel,
+            (&cancel, None),
         ))
         .await
         .unwrap();
@@ -103,7 +103,7 @@ async fn stage_regular_file() {
         CONTENT,
         CONTENT.len() as u64,
         SftpStageOptions::default(),
-        &AtomicBool::new(false),
+        (&AtomicBool::new(false), None),
     ))
     .await
     .unwrap();
@@ -184,7 +184,7 @@ async fn relay_adapter_uses_both_sessions_for_regular_file_verification() {
             ..Default::default()
         },
         true,
-        &AtomicBool::new(false),
+        (&AtomicBool::new(false), None),
     ))
     .await
     .unwrap();

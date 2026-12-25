@@ -208,6 +208,7 @@ async fn download_stage(
     check_remote_source(worker, transport, source, expected).await?;
     let file = stage.file.as_mut().expect("regular owned stage");
     let digest = stream_download(worker, transport, source, size, file, result).await?;
+    progress(worker, result, Stage::Verifying);
     verify_download(file, expected, size, digest, worker.cancel(), result)?;
     stage.seal()?;
     progress(worker, result, Stage::Verified);
@@ -231,6 +232,8 @@ fn commit_download(
 ) -> safety::Result<Entry> {
     fs::check_cancelled(worker.cancel())?;
     safety::destination_matches(destination, previous)?;
+    progress(worker, result, Stage::Publishing);
+    fs::check_cancelled(worker.cancel())?;
     if let Err(error) = stage.commit(destination, previous.is_some()) {
         if error.outcome == Outcome::Failed {
             safety::destination_matches(destination, previous)?;
@@ -279,22 +282,22 @@ async fn stream_download(
     result: &mut EntryResult,
 ) -> safety::Result<Option<Sha256>> {
     let digest = worker.checksum().then(Sha256::new);
-    let (cancel, notify) = worker.stream_context();
-    let progress = reading_progress(notify, result);
-    let mut sink = NativeWriter {
-        file,
-        digest,
-        bytes: &mut result.bytes,
-        cancel,
-        progress,
+    let (transfer, digest) = {
+        let (cancel, notify) = worker.stream_context();
+        let mut report = transfer_progress(notify, result, size);
+        let mut sink = NativeWriter {
+            file,
+            digest,
+            bytes: &mut result.bytes,
+            cancel,
+            progress: |bytes| report(PayloadProgress::Acknowledged(bytes)),
+        };
+        let transfer = transport.read(source, size, &mut sink, cancel).await;
+        (transfer, sink.digest)
     };
-    let transfer = transport.read(source, size, &mut sink, cancel).await;
-    if let Err(error) = transfer {
-        drop(sink);
-        return Err(worker.remote_error(error));
-    }
-    sink.file.flush()?;
-    Ok(sink.digest)
+    transfer.map_err(|error| worker.remote_error(error))?;
+    file.flush()?;
+    Ok(digest)
 }
 
 fn verify_download(

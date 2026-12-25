@@ -89,7 +89,7 @@ impl<'a> SftpStage<'a> {
         {
             Ok(()) => {
                 self.session
-                    .sftp_mutation(cancelled, async |sftp, version, _, pending| {
+                    .sftp_mutation((cancelled, None), async |sftp, version, _, pending| {
                         self.publish_stage(sftp, version, &path, mode, pending)
                             .await
                     })
@@ -134,7 +134,7 @@ impl<'a> SftpStage<'a> {
             .as_ref()
             .ok_or_else(|| invalid("No guarded SFTP stage to discard"))?;
         self.session
-            .sftp_mutation(cancelled, async |sftp, _, _, pending| {
+            .sftp_mutation((cancelled, None), async |sftp, _, _, pending| {
                 guards.validate_parent(sftp).await?;
                 self.validate_stage(sftp).await?;
                 pending

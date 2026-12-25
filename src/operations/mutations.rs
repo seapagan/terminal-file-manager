@@ -160,12 +160,12 @@ fn rename(
         return Ok(());
     }
     let parents = Parents::capture(destination)?;
-    (notify)(Event::Progress {
-        source: source.local_path().clone(),
-        destination: destination.into(),
-        stage: Stage::Verified,
-        bytes: 0,
-    });
+    (notify)(Event::native_progress(
+        source.local_path(),
+        destination,
+        Stage::Verified,
+        0,
+    ));
     crate::fs::check_cancelled(cancel)?;
     source_parents.validate()?;
     parents.validate()?;
@@ -401,12 +401,12 @@ fn remove(
     parents: &Parents,
 ) -> Result<()> {
     crate::fs::check_cancelled(cancel)?;
-    (notify)(Event::Progress {
-        source: source.local_path().clone(),
-        destination: source.local_path().clone(),
-        stage: Stage::Removing,
-        bytes: 0,
-    });
+    (notify)(Event::native_progress(
+        source.local_path(),
+        source.local_path(),
+        Stage::Removing,
+        0,
+    ));
     crate::fs::check_cancelled(cancel)?;
     parents.validate()?;
     safety::revalidate(source, !source.may_recurse())?;
@@ -436,12 +436,12 @@ fn recycle(
         .ok_or_else(|| io::Error::other("Validated Trash inventory required"))?;
     let (files, directories) = approval.inventory(source.local_path());
     crate::fs::check_cancelled(cancel)?;
-    (notify)(Event::Progress {
-        source: source.local_path().clone(),
-        destination: source.local_path().clone(),
-        stage: Stage::Removing,
-        bytes: 0,
-    });
+    (notify)(Event::native_progress(
+        source.local_path(),
+        source.local_path(),
+        Stage::Removing,
+        0,
+    ));
     #[cfg(not(windows))]
     let receipt = super::trash::put(source, cancel, approval)?;
     #[cfg(windows)]

@@ -177,11 +177,7 @@ async fn run(
     server::run(stream, peer.clone()).await;
     let sftp = RawSftpSession::new(client);
     let version = sftp.init().await.unwrap();
-    let mut pending = Pending {
-        stopping: &peer.stopping,
-        stage_to_close: None,
-        progress: WriterProgress::default(),
-    };
+    let mut pending = Pending::new(&peer.stopping, None);
     let result = rename.execute(&sftp, &version, &mut pending).await;
     if let Err(SftpMutation::OutcomeUnknown { operation, .. }) = &result {
         assert_eq!(pending.progress.receipt.unresolved(), Some(*operation));

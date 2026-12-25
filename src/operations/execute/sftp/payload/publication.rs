@@ -27,6 +27,7 @@ pub(super) async fn publish_upload(
     (mut evidence, link_target): (SftpRecovery, Option<&SftpString>),
 ) -> safety::Result<FileAttributes> {
     let expected = stage.attributes().clone();
+    progress(worker, result, Stage::Publishing);
     let publication = stage.publish(destination, mode, worker.cancel()).await;
     let publication = match publication {
         Ok(publication) => publication,

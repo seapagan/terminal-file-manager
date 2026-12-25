@@ -92,17 +92,22 @@ async fn stage_copy<T: Transport>(
     let expected = source.attributes.as_ref().expect("remote source");
     let options = upload_options(&source.entry, worker.checksum(), result);
     let path = reserve_stage(worker, transport, destination)?;
-    let stage = transport
-        .stage_remote(
-            from,
-            expected,
-            (destination, &path),
-            options,
-            streamed,
-            worker.cancel(),
-        )
-        .await
-        .map_err(|failure| record_stage_failure(worker, destination, failure, result))?;
+    let stage = {
+        let (cancel, notify) = worker.stream_context();
+        let mut report = transfer_progress(notify, result, expected.size.unwrap_or_default());
+        transport
+            .stage_remote(
+                from,
+                expected,
+                (destination, &path),
+                options,
+                streamed,
+                (cancel, Some(&mut report)),
+            )
+            .await
+    };
+    let stage =
+        stage.map_err(|failure| record_stage_failure(worker, destination, failure, result))?;
     result.bytes = stage.attributes().size.unwrap_or_default();
     let verification = stage.verification();
     result.checksum_verified = verification.checksum_verified;

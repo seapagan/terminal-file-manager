@@ -1,3 +1,4 @@
+use super::transport::TransferControl;
 use super::{transport::Publication, *};
 use crate::ssh::{Authentication, FilesystemIdentity, SftpVerification, endpoint::Endpoint};
 use russh::keys::ssh_key::Fingerprint;
@@ -75,17 +76,43 @@ pub(super) fn record_progress(
     route: &(OperationPath, OperationPath),
     progress: &mut Vec<(Stage, u64)>,
 ) {
-    let Event::SftpProgress {
+    let Event::Progress {
         source,
         destination,
         stage,
         bytes,
+        ..
     } = event
     else {
         panic!("expected progress event");
     };
-    assert_eq!((source, destination), *route);
+    assert_eq!(
+        (source.as_ref(), destination.as_ref()),
+        (&route.0, &route.1)
+    );
     progress.push((stage, bytes));
+}
+
+pub(super) fn assert_transfer_progress(progress: &[(Stage, u64)], size: u64) {
+    let (payload, stages) = progress.split_at(progress.len().checked_sub(4).unwrap());
+    assert_eq!(payload.first(), Some(&(Stage::Transferring, CHUNK as u64)));
+    assert_eq!(payload.last(), Some(&(Stage::Transferring, size)));
+    assert!(
+        payload
+            .iter()
+            .all(|&(stage, _)| stage == Stage::Transferring)
+    );
+    assert!(payload.windows(2).all(|pair| pair[0].1 < pair[1].1));
+    assert_eq!(
+        stages,
+        [
+            Stage::Verifying,
+            Stage::Verified,
+            Stage::Publishing,
+            Stage::Committed
+        ]
+        .map(|stage| (stage, size))
+    );
 }
 
 pub(in crate::operations::execute::sftp) struct Job<F> {
@@ -192,8 +219,9 @@ impl Transport for Wire {
         paths: (&SftpPath, &SftpPath),
         options: SftpStageOptions,
         streamed: bool,
-        cancel: &AtomicBool,
+        control: TransferControl<'_>,
     ) -> Result<Self::Stage, SftpStageFailure> {
+        let (cancel, _) = control;
         let (destination, stage) = paths;
         assert_eq!(source.as_bytes(), SAME_SOURCE);
         assert_eq!(destination.as_bytes(), REMOTE);
@@ -226,12 +254,14 @@ impl Transport for Wire {
 
     async fn stage(
         &mut self,
-        (destination, path): (&SftpPath, &SftpPath),
+        paths: (&SftpPath, &SftpPath),
         mut reader: impl AsyncRead + Unpin,
         size: u64,
         options: SftpStageOptions,
-        cancel: &AtomicBool,
+        control: TransferControl<'_>,
     ) -> Result<Self::Stage, SftpStageFailure> {
+        let (cancel, mut report) = control;
+        let (destination, path) = paths;
         assert_eq!(destination.as_bytes(), REMOTE);
         assert_eq!(path.as_bytes(), STAGE);
         self.options = Some(options);
@@ -244,6 +274,9 @@ impl Transport for Wire {
                 (size - self.uploaded.len() as u64).min(CHUNK as u64)
             );
             self.uploaded.extend_from_slice(&buffer[..count]);
+            if let Some(report) = &mut report {
+                report(PayloadProgress::Acknowledged(self.uploaded.len() as u64));
+            }
             if cancel.load(Ordering::Relaxed) {
                 let error = reader.read(&mut buffer).await.unwrap_err();
                 return Err(SftpStageFailure {
@@ -257,6 +290,9 @@ impl Transport for Wire {
             }
         }
         assert_eq!(reader.read(&mut buffer).await.unwrap(), 0);
+        if let Some(report) = report {
+            report(PayloadProgress::Verifying(size));
+        }
         Ok(stage)
     }
 }

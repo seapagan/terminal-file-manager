@@ -324,11 +324,7 @@ async fn run(fault: Fault) -> (Result<(), SftpTrashFailure>, State) {
     let sftp = RawSftpSession::new(client);
     sftp.init().await.unwrap();
     let stopping = AtomicBool::new(false);
-    let mut pending = Pending {
-        stopping: &stopping,
-        stage_to_close: None,
-        progress: WriterProgress::default(),
-    };
+    let mut pending = Pending::new(&stopping, None);
     let mut progress = TransactionProgress::default();
     let expected = attrs(0o120777, UID, TARGET.len() as u64);
     let transaction = Trash::new(request(&expected)).unwrap();

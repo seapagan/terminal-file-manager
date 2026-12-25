@@ -366,7 +366,7 @@ fn partial_delete(controller: &mut Controller, queue: &mut Queue, root: &Path) {
             stage: Stage::Removing,
             ..
         } = event
-            && source.starts_with(&pending)
+            && source.as_local().unwrap().starts_with(&pending)
         {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }

@@ -173,6 +173,7 @@ const CONFLICT: &[&str] = &[
 ];
 const JOBS: &[&str] = &[
     "Choose a job with `Up` / `Down` or a click. Press `e` ‘Evidence’ to see entry details, receipts and recovery paths; press it again for the summary.",
+    "SFTP progress counts acknowledged file bytes. When a rate and time estimate appear, they cover the transfer stage. Verification and publication appear separately.",
     "`c` ‘Cancel’ requests a safe stop. Use `r` ‘Retry’ for unfinished work, or `x` to ‘Reconcile’ a native result or ‘Inspect recovery paths’ for an SFTP job. Only available actions are enabled. `Enter` opens a pending file conflict; `Esc` closes ‘Jobs’.",
     "Scroll details with `PageUp` / `PageDown` or the mouse wheel. Action letters work in either case. Close Help to return to the selected job and scroll position.",
 ];

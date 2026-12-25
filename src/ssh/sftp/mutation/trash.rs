@@ -84,7 +84,7 @@ impl Session {
             TransactionProgress::default().failure(error, WriterProgress::default())
         })?;
         let (result, writer) = self
-            .sftp_mutation(cancelled, async |sftp, version, limits, pending| {
+            .sftp_mutation((cancelled, None), async |sftp, version, limits, pending| {
                 let sync = advertised(version, extensions::FSYNC);
                 transaction
                     .execute(sftp, limits, sync, verify_placement, pending, &mut progress)

@@ -31,7 +31,7 @@ impl Session {
             })?;
 
         let (result, progress) = self
-            .sftp_mutation(cancelled, async |sftp, version, _, pending| {
+            .sftp_mutation((cancelled, None), async |sftp, version, _, pending| {
                 let order = self
                     .symlink_order(&version.extensions)
                     .map_err(SftpMutation::Failed)?;

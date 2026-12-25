@@ -22,7 +22,8 @@ use super::{
     timed_out, timeout,
 };
 use crate::fs::remote::same_named_entry as same_stage;
-use receipt::{Pending, WriterProgress};
+pub(crate) use receipt::PayloadProgress;
+use receipt::{Pending, ProgressObserver, WriterProgress};
 pub use receipt::{SftpReceipt, SftpRequest, SftpRequestIssue, SftpWriteRange};
 use russh_sftp::{
     client::{Config, RawSftpSession, error::Error, rawsession::Limits},
@@ -163,7 +164,7 @@ impl Session {
         options: SftpStageOptions,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<SftpStage<'_>, SftpStageFailure> {
-        self.stage_upload(path, source, size, options, None, cancelled)
+        self.stage_upload(path, source, size, options, None, (cancelled, None))
             .await
     }
 
@@ -182,7 +183,7 @@ impl Session {
         let path = private_sibling(destination).map_err(|error| {
             copy::stage_failure(destination.into(), WriterProgress::default(), error)
         })?;
-        self.stage_sftp_reserved(destination, &path, source, size, options, cancelled)
+        self.stage_sftp_reserved(destination, &path, source, size, options, (cancelled, None))
             .await
     }
 
@@ -193,11 +194,11 @@ impl Session {
         source: impl AsyncRead + Unpin,
         size: u64,
         options: SftpStageOptions,
-        cancelled: Option<oneshot::Receiver<()>>,
+        control: (Option<oneshot::Receiver<()>>, ProgressObserver<'_>),
     ) -> Result<SftpStage<'_>, SftpStageFailure> {
         self.validate_mutation_path(destination)
             .map_err(|error| copy::stage_failure(path.into(), WriterProgress::default(), error))?;
-        self.stage_upload(path, source, size, options, Some(destination), cancelled)
+        self.stage_upload(path, source, size, options, Some(destination), control)
             .await
     }
 
@@ -208,13 +209,13 @@ impl Session {
         size: u64,
         options: SftpStageOptions,
         destination: Option<&[u8]>,
-        cancelled: Option<oneshot::Receiver<()>>,
+        control: (Option<oneshot::Receiver<()>>, ProgressObserver<'_>),
     ) -> Result<SftpStage<'_>, SftpStageFailure> {
         let path = SftpString::from(path);
         let (result, progress) = if let Err(error) = self.validate_mutation_path(path.as_bytes()) {
             (Err(error), WriterProgress::default())
         } else {
-            self.sftp_mutation(cancelled, async |sftp, version, limits, pending| {
+            self.sftp_mutation(control, async |sftp, version, limits, pending| {
                 let guards = match destination {
                     Some(path) => Some(guards::Destination::capture(sftp, path).await?),
                     None => None,
@@ -252,7 +253,7 @@ impl Session {
 
     async fn sftp_mutation<T>(
         &self,
-        mut cancelled: Option<oneshot::Receiver<()>>,
+        (mut cancelled, report): (Option<oneshot::Receiver<()>>, ProgressObserver<'_>),
         work: impl AsyncFnOnce(
             &RawSftpSession,
             &Version,
@@ -264,13 +265,14 @@ impl Session {
             Ok(opened) => opened,
             Err(error) => return (Err(SftpMutation::Failed(error)), WriterProgress::default()),
         };
-        self.sftp_mutation_on(opened, cancelled, work).await
+        self.sftp_mutation_on(opened, (cancelled, report), work)
+            .await
     }
 
     async fn sftp_mutation_on<T>(
         &self,
         opened: super::OpenedSession,
-        mut cancelled: Option<oneshot::Receiver<()>>,
+        (mut cancelled, report): (Option<oneshot::Receiver<()>>, ProgressObserver<'_>),
         work: impl AsyncFnOnce(
             &RawSftpSession,
             &Version,
@@ -279,11 +281,11 @@ impl Session {
         ) -> Result<T, SftpMutation>,
     ) -> (Result<T, SftpMutation>, WriterProgress) {
         let stopping = AtomicBool::new(false);
-        let mut pending = Pending {
-            stopping: &stopping,
-            stage_to_close: None,
-            progress: WriterProgress::default(),
-        };
+        let mut report = report;
+        let observer = report
+            .as_mut()
+            .map(|callback| &mut **callback as &mut dyn FnMut(PayloadProgress));
+        let mut pending = Pending::new(&stopping, observer);
         let mut receipt = None;
         let transport = self
             .exchange_sftp(
@@ -373,6 +375,7 @@ async fn stage(
         pending,
         async |handle, pending| {
             let digest = write_stage(sftp, handle, source, write, pending).await?;
+            pending.verifying();
             seal_writer(sftp, handle, write, digest.map(Digest::finalize), pending).await
         },
     )

@@ -22,6 +22,7 @@ mod private_key;
 use private_key::private_key;
 pub(crate) use private_key::{key_load_error, read_private_key};
 mod sftp;
+pub(crate) use sftp::PayloadProgress;
 pub(crate) use sftp::SftpDownloadScope;
 pub(crate) use sftp::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
 pub(crate) use sftp::{private_sibling, private_sibling_name};

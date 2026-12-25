@@ -10,7 +10,7 @@ async fn native_filesystem_operations() {
     let ssh = connect(&root).await;
     let staging = staging_path(&ssh, &marker).await;
     let (result, _) = ssh
-        .sftp_mutation(None, async |sftp, _, _, _| {
+        .sftp_mutation((None, None), async |sftp, _, _, _| {
             if let Ok(legacy) = env::var("TFM_SSH_INTEROP_LEGACY_TEMP") {
                 println!("Legacy fixture ancestry under {legacy:?}");
                 observe_ancestors(sftp, legacy.as_bytes()).await;
@@ -262,7 +262,7 @@ async fn characterize_windows_pathnames(ssh: &Session, source: &[u8]) {
 
 async fn characterize_handle(ssh: &Session, source: &[u8], payload: &[u8]) {
     let (result, _) = ssh
-        .sftp_mutation(None, async |sftp, _, _, _| {
+        .sftp_mutation((None, None), async |sftp, _, _, _| {
             let path = SftpString::from(source);
             let named = sftp.lstat(path.clone()).await.unwrap().attrs;
             let handle = sftp
@@ -309,7 +309,7 @@ async fn verify_streamed_copy(
             (&destination, &private_sibling(&destination).unwrap()),
             SftpStageOptions::default(),
             true,
-            None,
+            (None, None),
         )
         .await
         .unwrap();

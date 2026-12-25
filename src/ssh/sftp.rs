@@ -5,6 +5,7 @@ pub(super) mod rules;
 mod staging;
 pub(crate) use primitives::SftpDownloadScope;
 pub use primitives::SftpMetadata;
+pub(crate) use staging::PayloadProgress;
 #[cfg(test)]
 pub(crate) use staging::copy_peer;
 pub use staging::{

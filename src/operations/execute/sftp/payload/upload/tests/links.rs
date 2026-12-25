@@ -129,7 +129,7 @@ async fn link_changed_during_verification_discards_only_the_private_stage() {
     let mut job = Job::new(false, |event| {
         if matches!(
             event,
-            Event::SftpProgress {
+            Event::Progress {
                 stage: Stage::Verified,
                 ..
             }

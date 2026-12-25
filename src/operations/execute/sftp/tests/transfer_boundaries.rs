@@ -45,7 +45,7 @@ async fn cancellation_during_final_remote_validation_retains_native_source() {
     let job = run(&plan, &remote, &cancel, |event| {
         assert!(matches!(
             event,
-            Event::SftpProgress {
+            Event::Progress {
                 stage: Stage::Removing,
                 ..
             }

@@ -11,8 +11,8 @@ use crate::{
         staging::{self, OwnedStage},
     },
     ssh::{
-        SftpCommit, SftpMutation, SftpReceipt, SftpRequest, SftpStage, SftpStageFailure,
-        SftpStageOptions, SftpWriterState,
+        PayloadProgress, SftpCommit, SftpMutation, SftpReceipt, SftpRequest, SftpStage,
+        SftpStageFailure, SftpStageOptions, SftpWriterState,
     },
 };
 use russh_sftp::protocol::{FileAttributes, FileType};
@@ -24,7 +24,7 @@ use std::{
     pin::Pin,
     sync::atomic::AtomicBool,
     task::{Context, Poll},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -43,28 +43,70 @@ pub(super) use download::download;
 pub(super) use upload::upload;
 
 fn progress(worker: &mut impl JobContext, result: &EntryResult, stage: Stage) {
-    worker.notify()(Event::SftpProgress {
-        source: result.source.clone(),
-        destination: result.destination.clone().expect("approved destination"),
+    worker.notify()(Event::Progress {
+        source: result.source.clone().into(),
+        destination: result
+            .destination
+            .clone()
+            .expect("approved destination")
+            .into(),
         stage,
         bytes: result.bytes,
+        estimate: None,
     });
 }
 
-fn reading_progress<'a>(
+fn transfer_progress<'a>(
     notify: &'a mut dyn FnMut(Event) -> Decision,
     result: &EntryResult,
-) -> impl FnMut(u64) + use<'a> {
-    let source = result.source.clone();
-    let destination = result.destination.clone().expect("approved destination");
-    move |bytes| {
-        notify(Event::SftpProgress {
+    size: u64,
+) -> impl FnMut(PayloadProgress) + use<'a> {
+    let source = std::sync::Arc::new(result.source.clone());
+    let destination =
+        std::sync::Arc::new(result.destination.clone().expect("approved destination"));
+    let mut first = None;
+    let mut last: Option<Instant> = None;
+    move |update| {
+        let now = Instant::now();
+        let (stage, bytes, estimate) = match update {
+            PayloadProgress::Verifying(bytes) => (Stage::Verifying, bytes, None),
+            PayloadProgress::Acknowledged(bytes) => {
+                if bytes < size && last.is_some_and(|at| now - at < Duration::from_millis(100)) {
+                    return;
+                }
+                let (at, initial) = *first.get_or_insert((now, bytes));
+                (
+                    Stage::Transferring,
+                    bytes,
+                    transfer_estimate(now - at, initial, bytes, size),
+                )
+            }
+        };
+        last = Some(now);
+        notify(Event::Progress {
             source: source.clone(),
             destination: destination.clone(),
-            stage: Stage::Reading,
+            stage,
             bytes,
+            estimate,
         });
     }
+}
+
+fn transfer_estimate(
+    elapsed: Duration,
+    initial: u64,
+    bytes: u64,
+    size: u64,
+) -> Option<crate::operations::TransferEstimate> {
+    if elapsed < Duration::from_millis(100) || bytes <= initial || bytes >= size {
+        return None;
+    }
+    let bytes_per_second = (bytes - initial) as f64 / elapsed.as_secs_f64();
+    Some(crate::operations::TransferEstimate {
+        bytes_per_second,
+        seconds_remaining: (size - bytes) as f64 / bytes_per_second,
+    })
 }
 
 pub(super) fn note(result: &mut EntryResult, detail: &str) {

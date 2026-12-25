@@ -20,7 +20,7 @@ impl Session {
         let mut change = PermissionChange::new(path, expected, link_target, mode)?;
         change.win32 = self.is_win32_openssh();
         let (result, progress) = self
-            .sftp_mutation(cancelled, async |sftp, version, _, pending| {
+            .sftp_mutation((cancelled, None), async |sftp, version, _, pending| {
                 change
                     .apply(sftp, advertised(version, LSETSTAT), pending)
                     .await

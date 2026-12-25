@@ -7,6 +7,9 @@ mod tests;
 
 // The leaf owns verification, publication policy and recovery. The transport
 // supplies observations and performs individual requests.
+pub(in crate::operations::execute::sftp) type TransferControl<'a> =
+    (&'a AtomicBool, Option<&'a mut dyn FnMut(PayloadProgress)>);
+
 pub(in crate::operations::execute::sftp) trait Transport {
     type Stage: UploadStage;
 
@@ -28,7 +31,7 @@ pub(in crate::operations::execute::sftp) trait Transport {
         destination: (&SftpPath, &SftpPath),
         options: SftpStageOptions,
         streamed: bool,
-        cancel: &AtomicBool,
+        control: TransferControl<'_>,
     ) -> Result<Self::Stage, SftpStageFailure>;
     async fn read(
         &mut self,
@@ -43,7 +46,7 @@ pub(in crate::operations::execute::sftp) trait Transport {
         reader: impl AsyncRead + Unpin,
         size: u64,
         options: SftpStageOptions,
-        cancel: &AtomicBool,
+        control: TransferControl<'_>,
     ) -> Result<Self::Stage, SftpStageFailure>;
 }
 
@@ -183,8 +186,9 @@ impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
         paths: (&SftpPath, &SftpPath),
         options: SftpStageOptions,
         streamed: bool,
-        cancel: &AtomicBool,
+        control: TransferControl<'_>,
     ) -> Result<Self::Stage, SftpStageFailure> {
+        let (cancel, report) = control;
         let (destination, stage) = paths;
         let session = self.endpoints.for_path(destination);
         if self.endpoints.destination.is_some() {
@@ -193,7 +197,7 @@ impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
                     (self.endpoints.source, source.as_bytes(), expected),
                     (destination.as_bytes(), stage.as_bytes()),
                     options,
-                    cancelled,
+                    (cancelled, report),
                 )
             })
             .await;
@@ -205,7 +209,7 @@ impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
                 (destination.as_bytes(), stage.as_bytes()),
                 options,
                 streamed,
-                cancelled,
+                (cancelled, report),
             )
         })
         .await
@@ -236,8 +240,9 @@ impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
         reader: impl AsyncRead + Unpin,
         size: u64,
         options: SftpStageOptions,
-        cancel: &AtomicBool,
+        control: TransferControl<'_>,
     ) -> Result<Self::Stage, SftpStageFailure> {
+        let (cancel, report) = control;
         let (destination, stage) = paths;
         let session = self.endpoints.for_path(destination);
         cancellable(cancel, |cancelled| {
@@ -247,7 +252,7 @@ impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
                 reader,
                 size,
                 options,
-                cancelled,
+                (cancelled, report),
             )
         })
         .await

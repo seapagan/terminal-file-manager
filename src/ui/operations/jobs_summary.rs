@@ -5,7 +5,7 @@ use super::{
 use crate::{
     app::App,
     color::Role,
-    operations::{Event, Job, JobState, Outcome},
+    operations::{Event, Job, JobState, Outcome, Stage},
 };
 
 pub(super) fn safety(app: &App) -> Vec<Row> {
@@ -207,17 +207,53 @@ fn completed_verb(operation: crate::operations::Operation) -> &'static str {
 }
 
 fn progress(job: &Job) -> Vec<Row> {
-    let mut rows = Vec::new();
-    if let Some(Event::Progress { stage, bytes, .. } | Event::SftpProgress { stage, bytes, .. }) =
-        &job.progress
-        && job.active()
-    {
-        rows.push(Row::plain(format!(
-            "Last observed: {} · {bytes} current-file bytes (not verified)",
-            stage_name(*stage)
-        )));
+    let Some(Event::Progress {
+        source,
+        destination,
+        stage,
+        bytes,
+        estimate,
+    }) = &job.progress
+    else {
+        return Vec::new();
+    };
+    if !job.active() {
+        return Vec::new();
     }
-    rows
+    let observed = if source.as_local().is_some() && destination.as_local().is_some() {
+        "(not verified)"
+    } else {
+        "observed"
+    };
+    vec![Row::plain(format!(
+        "Last observed: {} · {}",
+        stage_name(*stage),
+        progress_bytes(*stage, *bytes, *estimate, observed),
+    ))]
+}
+
+pub(super) fn progress_bytes(
+    stage: Stage,
+    bytes: u64,
+    estimate: Option<crate::operations::TransferEstimate>,
+    observed: &str,
+) -> String {
+    let detail = if stage == Stage::Transferring {
+        "acknowledged"
+    } else {
+        observed
+    };
+    let mut text = format!("{bytes} current-file bytes {detail}");
+    if let Some(estimate) = estimate {
+        use std::fmt::Write as _;
+        let rate = crate::ui::listing::size(Some(estimate.bytes_per_second as u64));
+        let _ = write!(
+            text,
+            " · {rate}/s · {:.0}s remaining",
+            estimate.seconds_remaining.ceil()
+        );
+    }
+    text
 }
 
 pub(super) fn footer(

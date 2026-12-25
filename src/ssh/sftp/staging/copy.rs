@@ -20,7 +20,7 @@ impl Session {
         (destination, path): (&[u8], &[u8]),
         options: SftpStageOptions,
         streamed: bool,
-        cancelled: Option<oneshot::Receiver<()>>,
+        control: (Option<oneshot::Receiver<()>>, ProgressObserver<'_>),
     ) -> Result<SftpStage<'_>, SftpStageFailure> {
         self.validate_mutation_path(source)
             .and_then(|()| self.validate_mutation_path(destination))
@@ -30,7 +30,7 @@ impl Session {
         let path = SftpString::from(path);
         let source = SftpString::from(source);
         let (result, progress) = self
-            .sftp_mutation(cancelled, async |sftp, version, limits, pending| {
+            .sftp_mutation(control, async |sftp, version, limits, pending| {
                 let size = qualify(version, source.as_bytes(), expected, destination, streamed)?;
                 let write = StageWrite {
                     size,
@@ -217,6 +217,7 @@ impl CopySource<'_> {
                 } else {
                     copy_data(sftp, source, stage, write.size, pending).await?;
                 }
+                pending.verifying();
                 self.verify_handle(reader, source).await?;
                 let digest = self.checksum_source(reader, source, write, pending).await?;
                 seal_writer(sftp, stage, write, digest, pending).await
@@ -365,7 +366,7 @@ async fn copy_data(
                 }
             })
             .await?;
-        pending.progress.bytes += length;
+        pending.acknowledged(length);
     }
     Ok(())
 }

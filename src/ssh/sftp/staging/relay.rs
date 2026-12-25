@@ -10,7 +10,7 @@ impl Session {
         source: (&Session, &[u8], &FileAttributes),
         (destination, path): (&[u8], &[u8]),
         options: SftpStageOptions,
-        mut cancelled: Option<oneshot::Receiver<()>>,
+        (mut cancelled, report): (Option<oneshot::Receiver<()>>, ProgressObserver<'_>),
     ) -> Result<SftpStage<'_>, SftpStageFailure> {
         let (reader, source_path, expected) = source;
         let failed = |error| stage_failure(destination.into(), WriterProgress::default(), error);
@@ -41,7 +41,7 @@ impl Session {
             .run(
                 (reader, source_channel),
                 (self, destination_channel),
-                cancelled,
+                (cancelled, report),
             )
             .await;
         let (attributes, verification, guards) =
@@ -73,7 +73,7 @@ impl RelayStage<'_> {
         &self,
         (reader, source_channel): (&Session, OpenedSession),
         (writer, destination_channel): (&Session, OpenedSession),
-        cancelled: Option<oneshot::Receiver<()>>,
+        control: (Option<oneshot::Receiver<()>>, ProgressObserver<'_>),
     ) -> (Result<StageResult, SftpMutation>, WriterProgress) {
         let mut destination_channel = Some(destination_channel);
         let mut receipt = None;
@@ -100,7 +100,7 @@ impl RelayStage<'_> {
                             (&sftp, limits),
                             writer,
                             opened,
-                            cancelled,
+                            control,
                             reader.is_win32_openssh(),
                         )
                         .await,
@@ -126,7 +126,7 @@ impl RelayStage<'_> {
         reader: (&RawSftpSession, Limits),
         writer: &Session,
         opened: OpenedSession,
-        cancelled: Option<oneshot::Receiver<()>>,
+        control: (Option<oneshot::Receiver<()>>, ProgressObserver<'_>),
         win32: bool,
     ) -> (Result<StageResult, SftpMutation>, WriterProgress) {
         let copy = CopySource {
@@ -137,7 +137,7 @@ impl RelayStage<'_> {
             win32,
         };
         writer
-            .sftp_mutation_on(opened, cancelled, async |sftp, version, limits, pending| {
+            .sftp_mutation_on(opened, control, async |sftp, version, limits, pending| {
                 let write = StageWrite {
                     size: self.size,
                     limits,

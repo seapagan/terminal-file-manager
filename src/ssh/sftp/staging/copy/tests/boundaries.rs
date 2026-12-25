@@ -57,7 +57,7 @@ async fn invalid_operands_send_no_path_requests() {
                 (destination, b"/parent/.tfm-stage-boundary"),
                 options(false),
                 true,
-                None,
+                (None, None),
             )
             .await
         else {
@@ -440,7 +440,7 @@ async fn cancellation_at_wire_boundaries_stops_further_mutations() {
                 (FINAL, &private_sibling(FINAL).unwrap()),
                 options(false),
                 streamed,
-                Some(cancelled),
+                (Some(cancelled), None),
             )
             .await
         else {

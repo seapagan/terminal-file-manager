@@ -22,7 +22,7 @@ async fn stage_empty_file(
             tokio::io::empty(),
             0,
             SftpStageOptions::default(),
-            worker.cancel(),
+            (worker.cancel(), None),
         )
         .await
         .map_err(|failure| record_stage_failure(worker, destination, failure, result))?;

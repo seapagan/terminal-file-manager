@@ -1,5 +1,7 @@
 use crate::fs::{Entry, EntryKind};
-use std::path::PathBuf;
+use std::{path::Path, sync::Arc};
+
+use super::OperationPath;
 
 /// Stronger verification is opt-in; metadata never proves byte equality.
 #[derive(Clone, Copy, Debug, Default)]
@@ -11,9 +13,19 @@ pub struct Options {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stage {
     Reading,
+    Transferring,
+    Verifying,
+    Publishing,
     Verified,
     Committed,
     Removing,
+}
+
+/// Observed payload rate and remaining transfer time.
+#[derive(Clone, Copy, Debug)]
+pub struct TransferEstimate {
+    pub bytes_per_second: f64,
+    pub seconds_remaining: f64,
 }
 
 /// Conflict responses are scoped by the worker to one job and conflict class.
@@ -36,18 +48,13 @@ pub enum Event {
         payload: Box<Entry>,
     },
     Progress {
-        source: PathBuf,
-        destination: PathBuf,
+        source: Arc<OperationPath>,
+        destination: Arc<OperationPath>,
         stage: Stage,
         bytes: u64,
+        estimate: Option<TransferEstimate>,
     },
-    ReserveDestination(super::OperationPath),
-    SftpProgress {
-        source: super::OperationPath,
-        destination: super::OperationPath,
-        stage: Stage,
-        bytes: u64,
-    },
+    ReserveDestination(OperationPath),
     Conflict {
         source: Box<Entry>,
         destination: Box<Entry>,
@@ -73,6 +80,21 @@ pub(crate) fn destination_name_error(text: &str, win32_remote: bool) -> Option<&
 }
 
 impl Event {
+    pub(super) fn native_progress(
+        source: &Path,
+        destination: &Path,
+        stage: Stage,
+        bytes: u64,
+    ) -> Self {
+        Self::Progress {
+            source: Arc::new(source.to_path_buf().into()),
+            destination: Arc::new(destination.to_path_buf().into()),
+            stage,
+            bytes,
+            estimate: None,
+        }
+    }
+
     pub(crate) fn destination_is_protected(&self) -> bool {
         matches!(
             self,

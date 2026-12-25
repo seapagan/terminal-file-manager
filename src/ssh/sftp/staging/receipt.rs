@@ -2,6 +2,14 @@ use super::*;
 use russh_sftp::client::rawsession::PendingWrite;
 use std::{future::poll_fn, pin::Pin, task::Poll};
 
+#[derive(Clone, Copy)]
+pub(crate) enum PayloadProgress {
+    Acknowledged(u64),
+    Verifying(u64),
+}
+
+pub(super) type ProgressObserver<'a> = Option<&'a mut dyn FnMut(PayloadProgress)>;
+
 /// Purpose of an SFTP request whose acknowledgement affects recovery.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SftpRequest {
@@ -150,11 +158,34 @@ pub(super) struct WriterProgress {
 
 pub(super) struct Pending<'a> {
     pub(super) stopping: &'a AtomicBool,
+    pub(super) report: ProgressObserver<'a>,
     pub(super) stage_to_close: Option<super::writer::FailedWriter>,
     pub(super) progress: WriterProgress,
 }
 
-impl Pending<'_> {
+impl<'a> Pending<'a> {
+    pub(super) fn new(stopping: &'a AtomicBool, report: ProgressObserver<'a>) -> Self {
+        Self {
+            stopping,
+            report,
+            stage_to_close: None,
+            progress: WriterProgress::default(),
+        }
+    }
+
+    pub(super) fn acknowledged(&mut self, bytes: u64) {
+        self.progress.bytes += bytes;
+        if let Some(report) = &mut self.report {
+            report(PayloadProgress::Acknowledged(self.progress.bytes));
+        }
+    }
+
+    pub(super) fn verifying(&mut self) {
+        if let Some(report) = &mut self.report {
+            report(PayloadProgress::Verifying(self.progress.bytes));
+        }
+    }
+
     pub(super) async fn write_window(
         &mut self,
         sftp: &RawSftpSession,
@@ -250,18 +281,18 @@ impl Pending<'_> {
             .as_mut()
             .expect("submitted payload window");
         let range = &mut window.ranges[index];
-        range.issue = match reply {
+        match reply {
             Ok(_) => {
-                self.progress.bytes += range.length;
+                let bytes = range.length;
+                range.issue = None;
                 receipt.last_acknowledged = Some(SftpRequest::Write);
-                None
+                self.acknowledged(bytes);
             }
             Err(error) => {
-                let issue = request_issue(false, &error);
+                range.issue = Some(request_issue(false, &error));
                 failure.get_or_insert_with(|| sftp_error(SftpRequest::Write.label(), error));
-                Some(issue)
             }
-        };
+        }
     }
 
     pub(super) fn check_stopping(&self) -> Result<(), SftpMutation> {

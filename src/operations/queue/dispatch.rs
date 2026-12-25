@@ -94,7 +94,7 @@ fn execute_job(
         Event::Conflict { .. } | Event::DestinationName { .. } => {
             conflict(job.id, event, events, &job.cancel)
         }
-        Event::Progress { .. } | Event::SftpProgress { .. } => {
+        Event::Progress { .. } => {
             *progress.lock().expect("owned progress") = Some(event);
             Decision::Skip
         }

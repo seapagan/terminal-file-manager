@@ -1,10 +1,20 @@
 use super::super::{jobs, jobs_summary};
 use super::{Theme, jobs_app};
+use crate::operations::Stage;
+
+const STAGES: [(Stage, &str); 6] = [
+    (Stage::Transferring, "Transferring"),
+    (Stage::Verifying, "Verifying"),
+    (Stage::Publishing, "Publishing"),
+    (Stage::Verified, "Verified"),
+    (Stage::Committed, "Committed"),
+    (Stage::Removing, "Removing source"),
+];
 
 #[test]
 fn jobs_summary_and_evidence_show_sftp_progress_without_losing_remote_identity() {
     use crate::{
-        operations::{Event, JobState, OperationPath, SftpPath, Stage, Update},
+        operations::{Event, JobState, OperationPath, SftpPath, Update},
         ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint},
     };
 
@@ -27,19 +37,20 @@ fn jobs_summary_and_evidence_show_sftp_progress_without_losing_remote_identity()
         crate::input::Bindings::new(&Default::default()).unwrap(),
         Default::default(),
     );
-    for (stage, label) in [
-        (Stage::Reading, "Reading"),
-        (Stage::Verified, "Verified"),
-        (Stage::Committed, "Committed"),
-        (Stage::Removing, "Removing source"),
-    ] {
+    for (stage, label) in STAGES {
         controller.complete_operation(Update::Progress {
             id: 1,
-            event: Event::SftpProgress {
-                source: OperationPath::Sftp(source.clone()),
-                destination: destination.clone().into(),
+            event: Event::Progress {
+                source: OperationPath::Sftp(source.clone()).into(),
+                destination: OperationPath::Local(destination.clone()).into(),
                 stage,
                 bytes: 42,
+                estimate: (stage == Stage::Transferring).then_some(
+                    crate::operations::TransferEstimate {
+                        bytes_per_second: 2048.0,
+                        seconds_remaining: 7.0,
+                    },
+                ),
             },
         });
         assert_progress_rows(&controller.app, &destination, label);
@@ -57,6 +68,11 @@ fn assert_progress_rows(app: &crate::app::App, destination: &std::path::Path, la
         row.text
             .contains(&format!("{label} · 42 current-file bytes"))
     }));
+    if label == "Transferring" {
+        assert!(summary.iter().any(
+            |row| row.text.contains("bytes acknowledged") && row.text.contains("7s remaining")
+        ));
+    }
     let evidence = jobs::details(app);
     assert!(evidence.iter().any(|row| {
         row.text
