@@ -599,6 +599,20 @@ committed destination and its source before removal. Incomplete branches
 retain the source directory. Retry skips committed entries and requires the
 original verified endpoint and authentication identity.
 
+The SFTP worker walks directory transfers with a stack of frames. Each frame
+holds its child iterator, destination, completion status and pending metadata
+finalisation. The worker resolves one child at a time, then finalises and
+removes each directory after its children complete. The 128-directory bound
+applies without nesting worker futures. Conflict review, retained retry
+destinations and cancellation use the same walk.
+
+The approved endpoint context selects the source or relay destination session
+for both the worker and payload adapter. A regular download opens one scoped
+SFTP exchange for source checks and bytes. Production and payload tests share
+stage reservation, verification, publication and cleanup. The worker transport
+seam still supplies deterministic traversal faults, while the payload seam
+tests request and stage failures. Neither selects another endpoint.
+
 At SFTP writer close, match the open handle and the staged path on file
 type, exact size, modification time and UID/GID. Win32 OpenSSH reports
 permission bits through different APIs for the handle and path. Check
