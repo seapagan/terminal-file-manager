@@ -84,34 +84,50 @@ async fn session_payload_adapter_stages_the_selected_remote_route() {
 }
 
 #[tokio::test]
-async fn session_payload_adapter_reads_and_stages_exact_bytes() {
+async fn session_worker_downloads_and_uploads_exact_bytes() {
     download_regular_file(copy_peer::Fault::None, Outcome::Completed).await;
     download_regular_file(copy_peer::Fault::ReadDenied, Outcome::Failed).await;
-    stage_regular_file().await;
+    upload_regular_file().await;
 }
 
-async fn stage_regular_file() {
+async fn upload_regular_file() {
+    use crate::operations::execute::sftp::execute_with_transport;
+    use crate::operations::{Operation, Options, Plan, SftpRoute, backend::SftpPlan};
+
     let (wire, state) = copy_peer::adapter_peer(copy_peer::State::default());
     let (session, peer) = test_sftp::connect(wire).await;
-    let destination = remote_path(&session, FINAL);
-    let mut transport = SessionTransport::single(&session);
-    let stage = destination
-        .raw_sibling(&transport.stage_path(&destination).unwrap())
-        .unwrap();
-    let staged = Box::pin(transport.stage(
-        (&destination, &stage),
-        CONTENT,
-        CONTENT.len() as u64,
-        SftpStageOptions::default(),
-        (&AtomicBool::new(false), None),
-    ))
-    .await
+    let local = tempfile::tempdir().unwrap();
+    let source = local.path().join("empty-file");
+    std::fs::write(&source, CONTENT).unwrap();
+    let mut plan = Plan::paths(
+        Operation::Copy,
+        vec![source.clone()],
+        Some(local.path().into()),
+    )
     .unwrap();
-    assert_eq!(
-        UploadStage::attributes(&staged).size,
-        Some(CONTENT.len() as u64)
-    );
-    assert_eq!(state.lock().unwrap().bytes, CONTENT);
+    plan.destination = None;
+    plan.sftp = Some(SftpPlan {
+        source: None,
+        destination: remote_path(&session, copy_peer::EMPTY_FILE).parent(),
+        route: SftpRoute::Upload,
+        options: Options::default(),
+    });
+    let record = execute_with_transport(
+        &plan,
+        Options::default(),
+        &AtomicBool::new(false),
+        &session,
+        |_| Decision::Replace,
+    )
+    .await;
+    assert_eq!(record.entries[0].outcome, Outcome::Completed, "{record:?}");
+    assert_eq!(record.entries[0].bytes, CONTENT.len() as u64);
+    {
+        let state = state.lock().unwrap();
+        assert!(state.published);
+        assert_eq!(state.bytes, CONTENT);
+    }
+    assert_eq!(std::fs::read(source).unwrap(), CONTENT);
     test_sftp::finish(session, peer).await;
 }
 
