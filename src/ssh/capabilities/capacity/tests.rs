@@ -119,3 +119,33 @@ async fn a_waiting_listing_preempts_an_idle_measurement_and_unblocks_on_cancel()
     drop(listing);
     let _measurement = capacity.acquire(Work::Measure).await;
 }
+
+#[tokio::test]
+async fn a_waiting_transfer_preempts_measurement_without_consuming_the_browsing_slot() {
+    let capacity = Capacity::default();
+    let measurement = capacity.acquire(Work::Measure).await;
+    let job = capacity.prioritize_transfer();
+    let mut transfer = Box::pin(capacity.acquire(Work::Bulk));
+    queued(&mut transfer).await;
+    capacity.yield_to_browsing(Work::Measure).await;
+    drop(measurement);
+    let transfer = transfer.await;
+    queued(capacity.acquire(Work::Browse)).await;
+    drop(transfer);
+    let browse = capacity.acquire(Work::Browse).await;
+    drop(browse);
+    queued(capacity.acquire(Work::Measure)).await;
+    drop(job);
+    drop(capacity.acquire(Work::Measure).await);
+
+    let capacity = Capacity::default();
+    let measurement = capacity.acquire(Work::Measure).await;
+    let job = capacity.prioritize_transfer();
+    let mut cancelled = Box::pin(capacity.acquire(Work::Bulk));
+    queued(&mut cancelled).await;
+    drop(cancelled);
+    drop(measurement);
+    queued(capacity.acquire(Work::Measure)).await;
+    drop(job);
+    drop(capacity.acquire(Work::Measure).await);
+}

@@ -133,6 +133,9 @@ async fn execute_with_pair<T: TransferTransport>(
         Ok(mounts) => mounts,
         Err(error) => return queue::unsuccessful(plan, Outcome::Failed, &error.to_string()),
     };
+    let _transfer = session.prioritize_transfer();
+    let _destination_transfer =
+        destination_session.and_then(TransferTransport::prioritize_transfer);
     let mut worker = Worker {
         endpoints: Endpoints::new(session, destination_session, plan),
         options,

@@ -362,6 +362,22 @@ async fn channel_admission_can_cancel_or_release_before_starting_sftp() {
     };
     assert_eq!(error.kind(), io::ErrorKind::Interrupted);
 
+    let measurement = session.capacity.acquire(Work::Measure).await;
+    let (stop, stopped) = oneshot::channel();
+    let mut cancelled = Some(stopped);
+    let mut waiting = Box::pin(session.acquire_sftp(Work::Bulk, &mut cancelled));
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("foreground admission bypassed the owned measurement"),
+        () = std::future::ready(()) => {}
+    }
+    stop.send(()).unwrap();
+    let Err(error) = waiting.await else {
+        panic!("cancelled foreground admission succeeded");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    drop(measurement);
+
     let opened = session.acquire_sftp(Work::Browse, &mut None).await.unwrap();
     session.finish_sftp(opened, None, Ok(())).await.unwrap();
     crate::ssh::test_sftp::finish(session, peer).await;

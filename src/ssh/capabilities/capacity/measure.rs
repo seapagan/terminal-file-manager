@@ -19,32 +19,39 @@ pub(in crate::ssh::capabilities) async fn measure(
     session: &Session,
     cancelled: &mut Option<oneshot::Receiver<()>>,
 ) -> Evidence {
-    measure_until(session, cancelled, Instant::now() + PROBE_TIMEOUT).await
+    loop {
+        tokio::select! {
+            biased;
+            () = cancellation(cancelled) => return Evidence::Inconclusive,
+            () = session.capacity.wait_for_transfer_end() => {}
+        }
+        if let Some(evidence) =
+            measure_until(session, cancelled, Instant::now() + PROBE_TIMEOUT).await
+        {
+            return evidence;
+        }
+    }
 }
 
 async fn measure_until(
     session: &Session,
     cancelled: &mut Option<oneshot::Receiver<()>>,
     deadline: Instant,
-) -> Evidence {
-    loop {
-        let Some(measurement) = admission(session, cancelled, deadline).await else {
-            return Evidence::Inconclusive;
-        };
-        measurement.mark_measurement(deadline);
-        let (evidence, channels) = reserve(session, cancelled, deadline, &measurement).await;
-        if !release(channels).await {
-            return Evidence::Inconclusive;
-        }
-        // Queued foreground OPENs follow the empty-channel CLOSEs on the wire.
-        drop(measurement);
-        if let Some(evidence) = evidence {
-            if matches!(evidence, Evidence::Usable(_)) && !processed(session, deadline).await {
-                return Evidence::Inconclusive;
-            }
-            return evidence;
-        }
+) -> Option<Evidence> {
+    let Some(measurement) = admission(session, cancelled, deadline).await else {
+        return (!session.capacity.transfer_active()).then_some(Evidence::Inconclusive);
+    };
+    measurement.mark_measurement(deadline);
+    let (evidence, channels) = reserve(session, cancelled, deadline, &measurement).await;
+    if !release(channels).await {
+        return Some(Evidence::Inconclusive);
     }
+    // Queued foreground OPENs follow the empty-channel CLOSEs on the wire.
+    drop(measurement);
+    if matches!(evidence, Some(Evidence::Usable(_))) && !processed(session, deadline).await {
+        return Some(Evidence::Inconclusive);
+    }
+    evidence
 }
 
 async fn admission(

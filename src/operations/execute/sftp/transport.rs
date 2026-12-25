@@ -44,6 +44,9 @@ impl<'a, T> Endpoints<'a, T> {
 
 pub(super) trait TransferTransport: Sized {
     fn is_closed(&self) -> bool;
+    fn prioritize_transfer(&self) -> Option<crate::ssh::capabilities::TransferGuard> {
+        None
+    }
     fn is_win32_openssh(&self) -> bool {
         false
     }
@@ -180,6 +183,10 @@ pub(super) trait TransferTransport: Sized {
 }
 
 impl TransferTransport for Session {
+    fn prioritize_transfer(&self) -> Option<crate::ssh::capabilities::TransferGuard> {
+        Some(self.prioritize_transfer())
+    }
+
     fn is_closed(&self) -> bool {
         Session::is_closed(self)
     }
