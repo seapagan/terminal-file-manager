@@ -106,7 +106,7 @@ fn large_job_details_scroll_beyond_u16_rows_and_reach_the_final_result() {
         Bindings::new(&Default::default()).unwrap(),
         Default::default(),
     );
-    for (code, expected) in [(KeyCode::PageDown, 8), (KeyCode::PageUp, 0)] {
+    for (code, expected) in [(KeyCode::PageDown, 10), (KeyCode::PageUp, 0)] {
         controller.handle(
             Event::Key(KeyEvent::new(code, KeyModifiers::NONE)),
             &geometry,

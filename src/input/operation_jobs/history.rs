@@ -27,8 +27,6 @@ fn navigate_history(state: &mut crate::operations::State, key: KeyCode) -> bool 
             state.jobs_evidence = !state.jobs_evidence;
             state.scroll = 0;
         }
-        KeyCode::PageUp => state.scroll = state.scroll.saturating_sub(8),
-        KeyCode::PageDown => state.scroll = state.scroll.saturating_add(8),
         _ => return false,
     }
     true

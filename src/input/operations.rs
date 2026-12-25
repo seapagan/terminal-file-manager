@@ -351,19 +351,24 @@ fn scroll(controller: &mut Controller, event: &Event, geometry: &Geometry) -> bo
     }
     let limit = geometry.operation_scroll_limit;
     state.scroll = state.scroll.min(limit);
-    let Some(delta) = scroll_delta(event, geometry) else {
+    let page = if state.show_history && state.dialog.is_none() {
+        geometry.operation_page_height()
+    } else {
+        8
+    };
+    let Some(delta) = scroll_delta(event, geometry, page) else {
         return false;
     };
     state.scroll = state.scroll.saturating_add_signed(delta).min(limit);
     true
 }
 
-fn scroll_delta(event: &Event, geometry: &Geometry) -> Option<isize> {
+fn scroll_delta(event: &Event, geometry: &Geometry, page: isize) -> Option<isize> {
     match event {
         Event::Key(key) => match key.code {
             KeyCode::PageUp | KeyCode::PageDown if key.kind != KeyEventKind::Press => Some(0),
-            KeyCode::PageUp => Some(-8),
-            KeyCode::PageDown => Some(8),
+            KeyCode::PageUp => Some(-page),
+            KeyCode::PageDown => Some(page),
             _ => None,
         },
         Event::Mouse(mouse) => {

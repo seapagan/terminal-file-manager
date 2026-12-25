@@ -161,6 +161,44 @@ fn evidence_toggle_is_reversible_and_keeps_each_receipt_and_full_source() {
     assert_eq!(c.app.operations.scroll, 0);
 }
 
+#[test]
+fn evidence_pages_cover_all_rows_at_twenty_four_lines() {
+    let (root, mut app) = fixture();
+    app.operations.jobs_evidence = true;
+    let mut c = Controller::new(
+        app,
+        Bindings::new(&Default::default()).unwrap(),
+        Default::default(),
+    );
+    let (_, initial) = draw(&c.app, 100, 24);
+    let limit = initial.operation_scroll_limit;
+    assert!(limit > 14);
+    let columns = initial
+        .operation_controls
+        .iter()
+        .find_map(|control| {
+            matches!(control.target, OperationTarget::Job(_)).then_some(control.area.width)
+        })
+        .unwrap();
+    let mut evidence = String::new();
+    for start in (0..limit).step_by(7).chain([limit]) {
+        let (text, geometry) = draw(&c.app, 100, 24);
+        evidence.push_str(&text);
+        assert_eq!(c.app.operations.scroll, start);
+        key(&mut c, &geometry, KeyCode::PageDown);
+        assert_eq!(c.app.operations.scroll, (start + 7).min(limit));
+    }
+    assert_receipts(&root, &evidence, columns);
+    for start in std::iter::successors(Some(limit), |offset| {
+        (*offset > 0).then_some(offset.saturating_sub(7))
+    }) {
+        let geometry = ui::geometry(&c.app, Rect::new(0, 0, 100, 24));
+        assert_eq!(c.app.operations.scroll, start);
+        key(&mut c, &geometry, KeyCode::PageUp);
+        assert_eq!(c.app.operations.scroll, start.saturating_sub(7));
+    }
+}
+
 fn key(c: &mut Controller, g: &ui::Geometry, code: KeyCode) {
     c.handle(
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE)),
