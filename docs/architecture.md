@@ -389,7 +389,7 @@ conflicts at the chosen destination.
 `operations::Plan` captures native operands from the visible working set at
 submission. It rejects pending listings, unresolved ignore-hidden scope and
 changed marked objects. The shared coordinator acquires source-read and
-destructive subtree/object claims together, with at most two active jobs.
+destructive subtree/object claims together, with two active jobs by default.
 Workers revalidate the captured objects; they do not consult later pane state.
 
 The local transfer executor recursively merges directories and stages regular
@@ -407,9 +407,9 @@ hard-link/unlink or cross-volume copy/delete fallback.
 Regular-file transfers coalesce zero sectors into destination holes while
 verifying logical bytes and optional SHA-256. Windows marks only the held owned
 stage sparse when the source has the sparse attribute. Allocation validation
-refuses substantial expansion of a sparse/compressed source before commit.
-This preserves tested sparse space behaviour without promising identical extent
-maps or compression. Destination access and modification times come from held
+refuses substantial expansion of a sparse source before commit. NTFS-compressed
+files transfer as logical bytes and inherit the destination filesystem's
+compression behaviour. Destination access and modification times come from held
 source metadata captured before content reads; timestamps are applied after
 checksum reads. Metadata/allocation failures preserve the source.
 

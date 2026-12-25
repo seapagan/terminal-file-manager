@@ -139,6 +139,10 @@ Conflict prompts default to **Skip**, including with a quick shortcut.
 If the destination cannot represent a filename, edit the suggested name,
 skip the entry or cancel the job.
 
+Copy and Move transfer the logical contents of NTFS-compressed files. The
+destination filesystem applies its own compression settings. Transfer progress
+shows logical bytes, and Jobs reports known compression differences.
+
 Within the same authenticated SSH endpoint, use **F5** to copy or **F6** to
 move. TFM uses server-side transfers where supported. If TFM offers to
 stream the data through your client, approve that route before starting.
