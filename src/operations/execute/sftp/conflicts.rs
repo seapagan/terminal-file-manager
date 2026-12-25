@@ -68,11 +68,27 @@ impl<T: TransferTransport> Worker<'_, T> {
         depth: usize,
         result: &mut EntryResult,
     ) -> Result<()> {
+        let directory = self
+            .attempt_step(source, destination, depth, result)
+            .await?;
+        if let Some(start) = directory {
+            self.directory(source, start, result).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn attempt_step(
+        &mut self,
+        source: &Item,
+        destination: &OperationPath,
+        depth: usize,
+        result: &mut EntryResult,
+    ) -> Result<Option<DirectoryStart>> {
         result.destination = Some(destination.clone());
         same_endpoint::require_distinct(&source.path, destination)?;
         let Some((target, previous)) = self.resolve(source, destination).await? else {
             result.outcome = Outcome::Skipped;
-            return Ok(());
+            return Ok(None);
         };
         let attempt = self
             .transfer_resolved(source, target.clone(), previous.as_ref(), depth, result)
@@ -90,7 +106,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         result.detail.clear();
         let Some((target, previous)) = self.resolve(source, &target).await? else {
             result.outcome = Outcome::Skipped;
-            return Ok(());
+            return Ok(None);
         };
         self.transfer_resolved(source, target, previous.as_ref(), depth, result)
             .await
@@ -291,10 +307,10 @@ fn protected_conflict(
     }
 }
 
-fn can_review_conflict(
+fn can_review_conflict<T>(
     previous: Option<&Item>,
     result: &EntryResult,
-    attempt: &Result<()>,
+    attempt: &Result<T>,
 ) -> bool {
     previous.is_none()
         && !result.created_directory

@@ -11,6 +11,7 @@ pub(super) struct Remote {
     pub(super) win32: bool,
     pub(super) case_insensitive: bool,
     pub(super) entries: RefCell<BTreeMap<Vec<u8>, FileAttributes>>,
+    pub(super) payloads: RefCell<BTreeMap<Vec<u8>, Vec<u8>>>,
     pub(super) links: RefCell<BTreeMap<Vec<u8>, SftpString>>,
     pub(super) publications: RefCell<Vec<OperationPath>>,
     pub(super) removals: RefCell<Vec<Vec<u8>>>,
@@ -148,11 +149,14 @@ impl TransferTransport for Remote {
     async fn remove(
         &self,
         path: &[u8],
-        _: &FileAttributes,
-        _: Option<&SftpString>,
+        expected: &FileAttributes,
+        link_target: Option<&SftpString>,
         directory: bool,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation> {
+        let current = self.entries.borrow()[path].clone();
+        assert!(same_named_entry(expected, &current));
+        assert_eq!(self.links.borrow().get(path), link_target);
         self.removals.borrow_mut().push(path.to_vec());
         if directory {
             let prefix = [path, b"/"].concat();
@@ -168,6 +172,7 @@ impl TransferTransport for Remote {
             }
         }
         assert!(self.entries.borrow_mut().remove(path).is_some());
+        self.payloads.borrow_mut().remove(path);
         if let Some(cancel) = &self.cancel_at_remove {
             cancel.store(true, Ordering::Relaxed);
             cancelled.expect("cancellation receiver").await.unwrap();
@@ -384,7 +389,11 @@ impl TransferTransport for Remote {
             return Err(safety::changed("Destination appeared before publication"));
         }
         assert_eq!(destination.exists(), previous.is_some());
-        fs::write(destination, b"payload")?;
+        let payloads = remote.payloads.borrow();
+        let bytes = payloads
+            .get(source.as_bytes())
+            .map_or(b"payload".as_slice(), Vec::as_slice);
+        fs::write(destination, bytes)?;
         let committed = crate::fs::inspect(destination);
         result.bytes = committed.size.unwrap();
         Ok(committed)

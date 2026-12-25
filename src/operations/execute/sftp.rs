@@ -21,7 +21,6 @@ use std::{
     fs,
     future::Future,
     io,
-    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -176,6 +175,12 @@ struct Item {
     link_target: Option<SftpString>,
 }
 
+struct DirectoryStart {
+    target: OperationPath,
+    previous: Option<Item>,
+    depth: usize,
+}
+
 impl Item {
     fn remote(path: &SftpPath, attrs: FileAttributes) -> Self {
         Self {
@@ -296,22 +301,6 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
     }
 
-    fn entry<'a>(
-        &'a mut self,
-        source: &'a Item,
-        destination: &'a OperationPath,
-        depth: usize,
-    ) -> Pin<Box<dyn Future<Output = bool> + 'a>> {
-        Box::pin(async move {
-            let mut result = EntryResult::new(source.path.clone(), source.entry.kind);
-            result.destination = Some(destination.clone());
-            let outcome = self.transfer(source, destination, depth, &mut result).await;
-            let complete = result.finish(outcome);
-            self.push_result(result);
-            complete
-        })
-    }
-
     async fn transfer(
         &mut self,
         source: &Item,
@@ -319,6 +308,22 @@ impl<T: TransferTransport> Worker<'_, T> {
         depth: usize,
         result: &mut EntryResult,
     ) -> Result<()> {
+        let directory = self
+            .transfer_step(source, destination, depth, result)
+            .await?;
+        if let Some(start) = directory {
+            self.directory(source, start, result).await?;
+        }
+        Ok(())
+    }
+
+    async fn transfer_step(
+        &mut self,
+        source: &Item,
+        destination: &OperationPath,
+        depth: usize,
+        result: &mut EntryResult,
+    ) -> Result<Option<DirectoryStart>> {
         self.check_cancel()?;
         if depth > 128 {
             return Err(invalid("Maximum recursion depth reached").into());
@@ -334,9 +339,9 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
         let Some(destination) = self.qualify_destination(&source.entry, destination)? else {
             result.outcome = Outcome::Skipped;
-            return Ok(());
+            return Ok(None);
         };
-        self.attempt(source, &destination, depth, result).await
+        self.attempt_step(source, &destination, depth, result).await
     }
 
     async fn transfer_resolved(
@@ -346,31 +351,37 @@ impl<T: TransferTransport> Worker<'_, T> {
         previous: Option<&Item>,
         depth: usize,
         result: &mut EntryResult,
-    ) -> Result<()> {
+    ) -> Result<Option<DirectoryStart>> {
         result.destination = Some(target.clone());
         self.require_unaliased(&source.path, &target).await?;
-        let resuming = self
-            .plan
-            .retained_directory(&source.path, &target)
-            .is_some();
-        if self.committed_destinations.contains(&target) && !resuming {
+        self.require_uncommitted_destination(source, &target)?;
+        self.validate_transfer_source(source, depth).await?;
+        self.check_parents(&target).await?;
+        if self.native_rename(source, previous)? {
+            self.rename_remote(source, &target, previous, false, result)
+                .await?;
+            return Ok(None);
+        }
+        if source.entry.may_recurse() {
+            return Ok(Some(DirectoryStart {
+                target,
+                previous: previous.cloned(),
+                depth,
+            }));
+        }
+        self.leaf(source, &target, previous, result).await?;
+        Ok(None)
+    }
+
+    fn require_uncommitted_destination(&self, source: &Item, target: &OperationPath) -> Result<()> {
+        if self.committed_destinations.contains(target)
+            && self.plan.retained_directory(&source.path, target).is_none()
+        {
             return Err(safety::changed(
                 "This job already published the destination",
             ));
         }
-        self.validate_transfer_source(source, depth).await?;
-        self.check_parents(&target).await?;
-        if self.native_rename(source, previous)? {
-            return self
-                .rename_remote(source, &target, previous, false, result)
-                .await;
-        }
-        if source.entry.may_recurse() {
-            return self
-                .directory(source, &target, previous, depth, result)
-                .await;
-        }
-        self.leaf(source, &target, previous, result).await
+        Ok(())
     }
 
     async fn leaf(

@@ -1,5 +1,7 @@
 use super::*;
 
+#[cfg(unix)]
+mod depth;
 mod destination_name;
 use std::io::Write;
 
