@@ -96,25 +96,11 @@ impl<T: TransferTransport> Worker<'_, T> {
         start: DirectoryStart,
         result: &mut EntryResult,
     ) -> Result<DirectoryFrame> {
-        let local = native_parents(&source.path, &start.target)?;
-        let target = match self
-            .create_or_merge_directory(&start.target, start.previous.as_ref(), result)
-            .await
-        {
-            Ok(target) => target,
-            Err(error) => {
-                if result.created_directory {
-                    result.retry_directory = Some(Box::new(crate::operations::RetryDirectory {
-                        observed: None,
-                        finalize: true,
-                    }));
-                }
-                return Err(error);
-            }
-        };
-        let retained = self.plan.retained_directory(&source.path, &start.target);
+        let target = start.target;
+        let local = start.local;
+        let retained = self.plan.retained_directory(&source.path, &target.path);
         result.destination_committed |=
-            retained.is_some() && self.plan.committed_destinations.contains(&start.target);
+            retained.is_some() && self.plan.committed_destinations.contains(&target.path);
         let finalize =
             result.created_directory || retained.is_some_and(|directory| directory.finalize);
         let (children, failure) = self.list_children(&source).await;
@@ -207,7 +193,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
     }
 
-    async fn create_or_merge_directory(
+    pub(in crate::operations::execute::sftp) async fn create_or_merge_directory(
         &mut self,
         destination: &OperationPath,
         previous: Option<&Item>,

@@ -18,6 +18,7 @@ pub(super) struct Remote {
     pub(super) collide_once: Cell<bool>,
     pub(super) lose_remove_reply: Cell<bool>,
     pub(super) lose_mkdir_reply: Cell<bool>,
+    pub(super) contend_at_mkdir: Cell<Option<&'static [u8]>>,
     pub(super) replace_created_dir: Cell<bool>,
     pub(super) lose_chmod_evidence: Cell<Option<SftpRequest>>,
     pub(super) cancel_at_remove: Option<Arc<AtomicBool>>,
@@ -131,6 +132,14 @@ impl TransferTransport for Remote {
         mode: Option<u32>,
         _: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation> {
+        if self.contend_at_mkdir.get() == Some(path) {
+            self.contend_at_mkdir.set(None);
+            self.put(path, attributes(0o100644, 8));
+            self.payloads
+                .borrow_mut()
+                .insert(path.to_vec(), b"sentinel".to_vec());
+            return Err(SftpMutation::Failed(io::ErrorKind::AlreadyExists.into()));
+        }
         assert!(!self.contains(path));
         if self.replace_created_dir.replace(false) {
             self.put(path, attributes(0o100640, 31));

@@ -4,6 +4,35 @@ use crate::operations::execute::directory::PRIVATE_MODE;
 mod traversal;
 
 impl<T: TransferTransport> Worker<'_, T> {
+    pub(in crate::operations::execute::sftp) async fn prepare_directory(
+        &mut self,
+        source: &Item,
+        path: &OperationPath,
+        previous: Option<&Item>,
+        depth: usize,
+        result: &mut EntryResult,
+    ) -> Result<DirectoryStart> {
+        let local = native_parents(&source.path, path)?;
+        let target = self.create_or_merge_directory(path, previous, result).await;
+        let target = match target {
+            Ok(target) => target,
+            Err(error) => {
+                if result.created_directory {
+                    result.retry_directory = Some(Box::new(crate::operations::RetryDirectory {
+                        observed: None,
+                        finalize: true,
+                    }));
+                }
+                return Err(error);
+            }
+        };
+        Ok(DirectoryStart {
+            target,
+            local,
+            depth,
+        })
+    }
+
     async fn create_directory(
         &mut self,
         path: &OperationPath,

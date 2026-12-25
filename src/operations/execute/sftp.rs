@@ -176,8 +176,8 @@ struct Item {
 }
 
 struct DirectoryStart {
-    target: OperationPath,
-    previous: Option<Item>,
+    target: Item,
+    local: Option<Parents>,
     depth: usize,
 }
 
@@ -363,11 +363,10 @@ impl<T: TransferTransport> Worker<'_, T> {
             return Ok(None);
         }
         if source.entry.may_recurse() {
-            return Ok(Some(DirectoryStart {
-                target,
-                previous: previous.cloned(),
-                depth,
-            }));
+            return self
+                .prepare_directory(source, &target, previous, depth, result)
+                .await
+                .map(Some);
         }
         self.leaf(source, &target, previous, result).await?;
         Ok(None)
