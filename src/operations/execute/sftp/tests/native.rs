@@ -9,35 +9,108 @@ pub(crate) async fn native_compressed_upload(
 ) {
     let input = tempfile::tempdir().unwrap();
     let bytes = vec![23; 1024 * 1024];
+    let plain = input.path().join("uncompressed-copy");
+    prepare_upload(&plain, &bytes, false);
+    let control = run_native_upload(
+        ssh,
+        staging,
+        local_store,
+        &plain,
+        &bytes,
+        Operation::Copy,
+        false,
+    )
+    .await;
     for (name, operation, cancel_early) in [
         ("compressed-copy", Operation::Copy, false),
         ("compressed-move", Operation::Move, false),
         ("compressed-cancel", Operation::Move, true),
     ] {
         let source = input.path().join(name);
-        fs::write(&source, &bytes).unwrap();
-        crate::operations::transfer::compact_fixture(&source, true);
-        let plan = compressed_upload_plan(&source, staging, operation);
+        prepare_upload(&source, &bytes, true);
         let target = local_store.join(name);
-        let cancel = AtomicBool::new(false);
-        let record = execute_with_transport(
-            &plan,
-            Options { checksum: true },
-            &cancel,
+        let record = run_native_upload(
             ssh,
-            compressed_upload_events(&source, &target, &bytes, &cancel, cancel_early),
+            staging,
+            local_store,
+            &source,
+            &bytes,
+            operation,
+            cancel_early,
         )
         .await;
-        if cancel_early {
-            assert_eq!(outcomes(&record), [Outcome::Cancelled], "{record:?}");
-            assert_eq!(fs::read(&source).unwrap(), bytes);
-            assert!(!target.exists());
-        } else {
-            assert_compressed_upload(&record, bytes.len());
-            assert_eq!(fs::read(&target).unwrap(), bytes);
-            assert_eq!(source.exists(), operation == Operation::Copy);
-        }
+        assert_compressed_result(&record, &source, &target, &bytes, operation, cancel_early);
     }
+    assert_eq!(outcomes(&control), [Outcome::Completed], "{control:?}");
+    assert!(control.entries[0].checksum_verified);
+    assert_eq!(
+        fs::read(local_store.join("uncompressed-copy")).unwrap(),
+        bytes
+    );
+    assert_eq!(fs::read(&plain).unwrap(), bytes);
+}
+
+#[cfg(windows)]
+fn assert_compressed_result(
+    record: &Record,
+    source: &std::path::Path,
+    target: &std::path::Path,
+    bytes: &[u8],
+    operation: Operation,
+    cancel_early: bool,
+) {
+    if cancel_early {
+        assert_eq!(outcomes(record), [Outcome::Cancelled], "{record:?}");
+        assert_eq!(fs::read(source).unwrap(), bytes);
+        assert!(!target.exists());
+    } else {
+        assert_compressed_upload(record, bytes.len());
+        assert_eq!(fs::read(target).unwrap(), bytes);
+        assert_eq!(source.exists(), operation == Operation::Copy);
+    }
+}
+
+#[cfg(windows)]
+fn prepare_upload(source: &std::path::Path, bytes: &[u8], compressed: bool) {
+    fs::write(source, bytes).unwrap();
+    crate::operations::transfer::compact_fixture(source, compressed);
+    let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .write(true)
+        .open(source)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_accessed(time).set_modified(time))
+        .unwrap();
+}
+
+#[cfg(windows)]
+async fn run_native_upload(
+    ssh: &Session,
+    staging: &[u8],
+    local_store: &std::path::Path,
+    source: &std::path::Path,
+    bytes: &[u8],
+    operation: Operation,
+    cancel_early: bool,
+) -> Record {
+    let plan = compressed_upload_plan(source, staging, operation);
+    let name = source.file_name().unwrap();
+    let target = local_store.join(name);
+    let cancel = AtomicBool::new(false);
+    let record = execute_with_transport(
+        &plan,
+        Options { checksum: true },
+        &cancel,
+        ssh,
+        compressed_upload_events(source, &target, bytes, &cancel, cancel_early),
+    )
+    .await;
+    let entry = &record.entries[0];
+    println!(
+        "Native upload {name:?}: {:?}, {} logical bytes, {}",
+        entry.outcome, entry.bytes, entry.detail
+    );
+    record
 }
 
 #[cfg(windows)]

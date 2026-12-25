@@ -2,6 +2,10 @@ use super::*;
 use crate::ssh::Credentials;
 use std::{env, fs, path::PathBuf};
 
+#[cfg(windows)]
+#[path = "native_characterization/windows_timestamps.rs"]
+mod windows_timestamps;
+
 #[tokio::test]
 #[ignore = "requires the disposable writable native SSH fixture"]
 async fn native_filesystem_operations() {
@@ -30,12 +34,15 @@ async fn native_filesystem_operations() {
         .await;
     result.unwrap();
     #[cfg(windows)]
-    Box::pin(crate::operations::native_compressed_upload(
-        &ssh,
-        &staging,
-        &root.join("remote/suite/staging"),
-    ))
-    .await;
+    {
+        windows_timestamps::characterize(&ssh, &staging).await;
+        Box::pin(crate::operations::native_compressed_upload(
+            &ssh,
+            &staging,
+            &root.join("remote/suite/staging"),
+        ))
+        .await;
+    }
     ssh.disconnect().await.unwrap();
 }
 
