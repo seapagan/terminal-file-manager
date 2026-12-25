@@ -31,13 +31,32 @@ impl<T: TransferTransport> Worker<'_, T> {
     pub(super) async fn validate_destructive_preview(
         &mut self,
         preview: &crate::operations::Preview,
-        root: &SftpPath,
+        roots: &[SftpPath],
     ) -> Result<()> {
-        preview
-            .validate_sftp_root(root, self.endpoints.source, self.cancel, |error| {
+        self.endpoints
+            .source
+            .validate_preview(preview, roots, self.cancel, &mut |error| {
                 self.remote_error(error)
             })
             .await
+    }
+
+    pub(super) async fn validate_deletion(&mut self) -> Result<()> {
+        let preview = self
+            .plan
+            .preview
+            .as_ref()
+            .ok_or_else(|| invalid("SFTP deletion requires an approved preview"))?;
+        let roots = self
+            .plan
+            .operands
+            .iter()
+            .map(|entry| match self.plan.operation_source(entry)? {
+                OperationPath::Sftp(path) => Ok(path),
+                OperationPath::Local(_) => Err(invalid("SFTP deletion requires a remote target")),
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        self.validate_destructive_preview(preview, &roots).await
     }
 
     pub(super) async fn mutate_operand(
@@ -106,7 +125,6 @@ impl<T: TransferTransport> Worker<'_, T> {
         let entries = preview
             .sftp_entries(root)
             .ok_or_else(|| safety::changed("SFTP deletion root is absent from the preview"))?;
-        self.validate_destructive_preview(preview, root).await?;
         let (root_entry, children) = entries.split_last().expect("approved preview root");
         for entry in children {
             self.delete_child(entry).await?;

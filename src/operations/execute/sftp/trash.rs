@@ -22,7 +22,8 @@ impl<T: TransferTransport> Worker<'_, T> {
         let entries = preview
             .sftp_entries(root)
             .ok_or_else(|| safety::changed("SFTP Trash root is absent from the preview"))?;
-        self.validate_destructive_preview(preview, root).await?;
+        self.validate_destructive_preview(preview, std::slice::from_ref(root))
+            .await?;
         result.destination = Some(OperationPath::Sftp(approved.payload.clone()));
         let source = entries.last().expect("approved preview root");
         T::trash(self, source, approved, result).await?;
@@ -123,13 +124,13 @@ impl Worker<'_> {
         approved: &crate::operations::trash::ApprovedTrash,
         result: &mut EntryResult,
     ) -> Result<()> {
-        let store = approved
+        let missing = approved
             .store
             .revalidate(self.endpoints.source, &approved.source, self.cancel)
             .await
             .map_err(|error| self.remote_error(error))?;
         let mut acknowledged = None;
-        for directory in store.missing {
+        for directory in missing {
             self.check_cancel()?;
             let response = cancellable(self.cancel, |cancelled| {
                 self.endpoints.source.mkdir_sftp_operation(

@@ -134,7 +134,7 @@ async fn batch_freezes_two_pairs_and_claims_only_required_setup() {
     let other_source = home.child(second).unwrap();
     let preview = qualified(&plan, &session).await;
     assert_eq!(exec_count.load(Ordering::Relaxed), 1);
-    assert_eq!(wire.mount_reads(), 2);
+    assert_eq!(wire.mount_reads(), 1);
     assert_eq!(preview.files, 2);
     assert_eq!(preview.bytes, 13);
     assert_eq!(preview.sftp_entries(&source).unwrap().len(), 1);
@@ -161,8 +161,33 @@ async fn batch_freezes_two_pairs_and_claims_only_required_setup() {
     wire.setup(&pair.store);
     let preview = qualified(&plan, &session).await;
     assert_eq!(exec_count.load(Ordering::Relaxed), 2);
-    assert_eq!(wire.mount_reads(), 4);
+    assert_eq!(wire.mount_reads(), 2);
     assert_established_trash_claims(plan, preview, &source, &neighbor);
+    test_sftp::finish(session, peer).await;
+}
+
+#[tokio::test]
+async fn ten_remote_roots_share_one_preview_mount_discovery() {
+    use crate::operations::trash::qualification::tests::{exec_reply, fixture};
+
+    let wire = fixture();
+    let names: Vec<_> = (0..10).map(|index| format!("source-{index}")).collect();
+    for (index, name) in names.iter().enumerate() {
+        wire.file(format!("/home/u/{name}").as_bytes(), index as u64);
+    }
+    let (session, peer) = test_sftp::connect_with_exec(wire.clone(), exec_reply()).await;
+    let names: Vec<_> = names.iter().map(|name| name.as_bytes()).collect();
+    let (plan, home) = home_trash_plan(&session, &names).await;
+    let preview = qualified(&plan, &session).await;
+    assert_eq!(wire.mount_reads(), 1);
+    assert_eq!((preview.files, preview.bytes), (10, 45));
+    for name in names {
+        let root = home.child(name).unwrap();
+        let pair = preview.sftp_trash(&root).unwrap();
+        assert_eq!(pair.source, root);
+        assert_eq!(pair.store.root.as_bytes(), b"/home/u/.local/share/Trash");
+    }
+    assert!(wire.mutation_requests().is_empty());
     test_sftp::finish(session, peer).await;
 }
 
@@ -201,5 +226,6 @@ async fn exec_denial_reports_unavailability_without_a_trash_preview() {
         panic!("denied exec unexpectedly qualified Trash");
     };
     assert!(reason.contains("discovery"), "{reason}");
+    assert_eq!(wire.requests.lock().unwrap().directories, 0);
     test_sftp::finish(session, peer).await;
 }

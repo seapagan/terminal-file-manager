@@ -1,4 +1,4 @@
-use super::{Plan, Preview, Result, SftpPath, destructive_roots, invalid};
+use super::{Plan, Preview, Result, Scan, SftpPath, destructive_roots, invalid, scoped};
 use crate::{
     operations::{
         Operation,
@@ -28,14 +28,21 @@ impl Preview {
         if plan.operation != Operation::Trash {
             return Err(invalid("SFTP Trash preview requires a Trash plan").into());
         }
-        let mut preview = Self::capture_remote_inventory(plan, session, cancel).await?;
+        plan.validate_sftp_mutation()?;
         let roots = destructive_roots(plan)?;
         match qualify_pairs(session, &roots, cancel).await? {
             TrashPreparation::Ready(pairs) => {
+                let mut preview = scoped(session, cancel, async |wire| {
+                    Self::capture_roots(plan, &roots, wire, cancel).await
+                })
+                .await??;
                 preview.trash = Some(Arc::new(pairs));
                 Ok(TrashPreparation::Ready(preview))
             }
-            TrashPreparation::Unavailable(reason) => Ok(TrashPreparation::Unavailable(reason)),
+            TrashPreparation::Unavailable(reason) => {
+                check_selected_roots(session, &roots, plan.retrying, cancel).await?;
+                Ok(TrashPreparation::Unavailable(reason))
+            }
         }
     }
 
@@ -50,6 +57,26 @@ impl Preview {
     }
 }
 
+async fn check_selected_roots(
+    session: &Session,
+    roots: &[(SftpPath, &crate::fs::Entry)],
+    retrying: bool,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    scoped(session, cancel, async |wire| {
+        let mut scan = Scan {
+            session: wire,
+            cancel,
+            classify: super::safety::Failure::from,
+        };
+        for (root, approved) in roots {
+            scan.approved_root(root, Some((approved, retrying))).await?;
+        }
+        Ok(())
+    })
+    .await?
+}
+
 async fn qualify_pairs(
     session: &Session,
     roots: &[(SftpPath, &crate::fs::Entry)],
@@ -59,17 +86,23 @@ async fn qualify_pairs(
         Ok(environment) => environment,
         Err(error) => return qualification_failure(error, cancel),
     };
+    let mut namespace = match qualification::Namespace::capture(session, &environment, cancel).await
+    {
+        Ok(namespace) => namespace,
+        Err(error) => return qualification_failure(error, cancel),
+    };
     let mut pairs = BTreeMap::new();
     for (root, _) in roots {
         crate::fs::check_cancelled(cancel)?;
-        let store = match qualification::qualify(session, root, &environment, cancel).await {
+        let store = match namespace.qualify(session, root, &environment, cancel).await {
             Ok(store) => store,
             Err(error) => return qualification_failure(error, cancel),
         };
         let approved = store.approve_pair(root)?;
-        validate_pair(root, &approved, roots, &pairs)?;
+        validate_pair(root, &approved, roots)?;
         pairs.insert(root.as_bytes().to_vec(), approved);
     }
+    validate_recovery_paths(&pairs)?;
     crate::fs::check_cancelled(cancel)?;
     Ok(TrashPreparation::Ready(pairs))
 }
@@ -89,7 +122,6 @@ fn validate_pair(
     source: &SftpPath,
     pair: &ApprovedTrash,
     roots: &[(SftpPath, &crate::fs::Entry)],
-    earlier: &BTreeMap<Vec<u8>, ApprovedTrash>,
 ) -> io::Result<()> {
     if &pair.source != source || pair.payload.overlaps(&pair.info) {
         return Err(invalid(
@@ -100,25 +132,21 @@ fn validate_pair(
         validate_store_path(source, path, roots)?;
     }
     for path in [&pair.payload, &pair.info] {
-        validate_recovery_path(source, path, roots, earlier)?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| invalid("SFTP Trash path has no parent"))?;
+        validate_store_path(source, &parent, roots)?;
     }
     Ok(())
 }
 
-fn validate_recovery_path(
-    source: &SftpPath,
-    path: &SftpPath,
-    roots: &[(SftpPath, &crate::fs::Entry)],
-    earlier: &TrashInventory,
-) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid("SFTP Trash path has no parent"))?;
-    validate_store_path(source, &parent, roots)?;
-    if earlier
+fn validate_recovery_paths(pairs: &TrashInventory) -> io::Result<()> {
+    let mut paths: Vec<_> = pairs
         .values()
-        .any(|prior| prior.payload.overlaps(path) || prior.info.overlaps(path))
-    {
+        .flat_map(|pair| [&pair.payload, &pair.info])
+        .collect();
+    paths.sort_unstable_by(|a, b| a.component_order(b));
+    if paths.windows(2).any(|pair| pair[0].overlaps(pair[1])) {
         return Err(invalid(
             "SFTP Trash preview contains overlapping recovery paths",
         ));
@@ -136,7 +164,11 @@ fn validate_store_path(
             "SFTP Trash path differs from the approved namespace",
         ));
     }
-    if roots.iter().any(|(root, _)| root.overlaps(path)) {
+    let index = roots.partition_point(|(root, _)| root.component_order(path).is_lt());
+    if roots[index.saturating_sub(1)..(index + 1).min(roots.len())]
+        .iter()
+        .any(|(root, _)| root.overlaps(path))
+    {
         return Err(invalid("SFTP Trash storage overlaps an approved source"));
     }
     Ok(())

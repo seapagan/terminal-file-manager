@@ -196,10 +196,11 @@ async fn deletion_refuses_a_changed_inventory_and_a_missing_preview() {
 }
 
 #[tokio::test]
-async fn destructive_preview_stops_on_connection_loss_and_continues_after_isolated_denial() {
-    for (kind, continues) in [
-        (io::ErrorKind::BrokenPipe, false),
-        (io::ErrorKind::PermissionDenied, true),
+async fn deletion_preflights_all_roots_before_removing_the_first() {
+    for kind in [
+        io::ErrorKind::BrokenPipe,
+        io::ErrorKind::PermissionDenied,
+        io::ErrorKind::NotFound,
     ] {
         let remote = remote_tree();
         remote.put(b"/source/first", attributes(0o100644, 3));
@@ -220,13 +221,18 @@ async fn destructive_preview_stops_on_connection_loss_and_continues_after_isolat
         remote
             .stat_faults
             .borrow_mut()
-            .insert(b"/source/first".to_vec(), kind);
+            .insert(b"/source/second".to_vec(), kind);
 
         let record = run(&plan, &remote, &cancel, no_conflict).await;
-        assert_eq!(record.entries[0].outcome, Outcome::Failed);
-        assert_eq!(record.completed_files(), usize::from(continues));
+        let expected = if kind == io::ErrorKind::NotFound {
+            Outcome::Changed
+        } else {
+            Outcome::Failed
+        };
+        assert_eq!(outcomes(&record), [expected; 2]);
+        assert!(remote.removals.borrow().is_empty());
         assert!(remote.contains(b"/source/first"));
-        assert_eq!(remote.contains(b"/source/second"), !continues);
+        assert!(remote.contains(b"/source/second"));
     }
 }
 

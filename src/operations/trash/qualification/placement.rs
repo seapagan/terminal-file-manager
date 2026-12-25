@@ -3,7 +3,7 @@ use super::*;
 #[derive(Clone, Debug)]
 pub(super) struct Directory {
     pub(super) path: SftpPath,
-    mount: Mount,
+    mount: Arc<Mount>,
     pub(super) observed: Option<DirectoryAttrs>,
 }
 
@@ -19,6 +19,7 @@ pub(super) struct Placement<'a> {
     pub(super) mounts: &'a Mounts,
     pub(super) exec_mounts: &'a Mounts,
     pub(super) uid: u32,
+    pub(super) directories: &'a mut HashMap<Vec<u8>, Option<DirectoryAttrs>>,
     pub(super) paths: Vec<Directory>,
 }
 
@@ -160,10 +161,7 @@ impl Placement<'_> {
         mount: &Mount,
         uid: &[u8],
     ) -> io::Result<Option<StorePaths>> {
-        if !lstat(self.raw, shared)
-            .await?
-            .is_some_and(|attrs| shared_directory(&attrs, self.uid))
-        {
+        if !self.shared_directory(shared).await? {
             return Ok(None);
         }
         let paths = self.private_paths(source, shared.child(uid)?, mount)?;
@@ -177,6 +175,21 @@ impl Placement<'_> {
             }
             Err(error) => Err(error),
         }
+    }
+
+    async fn shared_directory(&mut self, path: &SftpPath) -> io::Result<bool> {
+        let attrs = match self.directories.get(path.as_bytes()) {
+            Some(attrs) => *attrs,
+            None => {
+                let observed = lstat(self.raw, path).await?;
+                let Ok(attrs) = observed.as_ref().map(DirectoryAttrs::read).transpose() else {
+                    return Ok(false);
+                };
+                self.directories.insert(path.as_bytes().to_vec(), attrs);
+                attrs
+            }
+        };
+        Ok(attrs.is_some_and(|attrs| attrs.require(Policy::Shared, self.uid).is_ok()))
     }
 
     fn same_mount(&self, path: &SftpPath, source: &Mount) -> io::Result<()> {
@@ -218,11 +231,20 @@ impl Placement<'_> {
         let directory = Directory {
             path: path.clone(),
             mount,
-            observed: DirectoryAttrs::observe(self.raw, path).await?,
+            observed: self.observe(path).await?,
         };
         self.check_directory(&directory, policy)?;
         self.paths.push(directory);
         Ok(())
+    }
+
+    async fn observe(&mut self, path: &SftpPath) -> io::Result<Option<DirectoryAttrs>> {
+        if let Some(attrs) = self.directories.get(path.as_bytes()) {
+            return Ok(*attrs);
+        }
+        let attrs = DirectoryAttrs::observe(self.raw, path).await?;
+        self.directories.insert(path.as_bytes().to_vec(), attrs);
+        Ok(attrs)
     }
 
     fn check_directory(&self, directory: &Directory, policy: Policy) -> io::Result<()> {
@@ -332,12 +354,6 @@ fn volume_relative<'a>(source: &'a SftpPath, top: &SftpPath) -> io::Result<&'a [
         .map(|path| path.strip_prefix(b"/").unwrap_or(path))
         .filter(|path| !path.is_empty())
         .ok_or_else(|| unavailable("Remote Trash source is outside its volume"))
-}
-
-fn shared_directory(attrs: &FileAttributes, uid: u32) -> bool {
-    DirectoryAttrs::read(attrs)
-        .and_then(|attrs| attrs.require(Policy::Shared, uid))
-        .is_ok()
 }
 
 fn discovered_directory(anchor: &SftpPath, bytes: &[u8]) -> io::Result<SftpPath> {

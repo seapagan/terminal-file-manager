@@ -65,6 +65,17 @@ pub(super) trait TransferTransport: Sized {
         path: &[u8],
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> io::Result<impl Iterator<Item = (Entry, FileAttributes)> + use<Self>>;
+    async fn validate_preview(
+        &self,
+        preview: &crate::operations::Preview,
+        roots: &[SftpPath],
+        cancel: &AtomicBool,
+        classify: &mut impl FnMut(io::Error) -> Failure,
+    ) -> Result<()> {
+        preview
+            .validate_sftp_roots(roots, self, cancel, classify)
+            .await
+    }
     async fn vacant_copy_name(
         &self,
         parent: &[u8],
@@ -199,6 +210,22 @@ impl TransferTransport for Session {
             let attributes = child.metadata();
             (Entry::from_sftp(child, 0), attributes)
         }))
+    }
+
+    async fn validate_preview(
+        &self,
+        preview: &crate::operations::Preview,
+        roots: &[SftpPath],
+        cancel: &AtomicBool,
+        classify: &mut impl FnMut(io::Error) -> Failure,
+    ) -> Result<()> {
+        crate::operations::preview::scoped(self, cancel, async |wire| {
+            preview
+                .validate_sftp_roots(roots, wire, cancel, &mut *classify)
+                .await
+        })
+        .await
+        .map_err(classify)?
     }
 
     async fn vacant_copy_name(

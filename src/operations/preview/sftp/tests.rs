@@ -23,6 +23,14 @@ struct Node {
 struct Wire {
     nodes: Arc<Mutex<BTreeMap<Vec<u8>, Node>>>,
     read: bool,
+    requests: Arc<Mutex<PreviewRequests>>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PreviewRequests {
+    initializations: usize,
+    stats: usize,
+    directories: usize,
 }
 
 impl Wire {
@@ -54,6 +62,7 @@ impl Handler for Wire {
         _: u32,
         _: HashMap<String, String>,
     ) -> std::result::Result<Version, Self::Error> {
+        self.requests.lock().unwrap().initializations += 1;
         Ok(Version::new())
     }
 
@@ -62,6 +71,7 @@ impl Handler for Wire {
         id: u32,
         path: SftpString,
     ) -> std::result::Result<Attrs, Self::Error> {
+        self.requests.lock().unwrap().stats += 1;
         let nodes = self.nodes.lock().unwrap();
         let entry = nodes.get(path.as_bytes()).ok_or(StatusCode::NoSuchFile)?;
         Ok(Attrs {
@@ -75,6 +85,7 @@ impl Handler for Wire {
         id: u32,
         path: SftpString,
     ) -> std::result::Result<Handle, Self::Error> {
+        self.requests.lock().unwrap().directories += 1;
         assert_eq!(
             self.nodes.lock().unwrap()[path.as_bytes()]
                 .attrs
@@ -176,6 +187,53 @@ fn roots(wire: &Wire, session: &Session, paths: &[&[u8]]) -> (Plan, SftpPath) {
             .push(Entry::from_sftp_metadata(raw.into(), name.into(), attrs, 0));
     }
     (plan, parent)
+}
+
+#[tokio::test]
+async fn scoped_inventory_stops_at_changed_root_without_enumerating_descendants() {
+    let wire = wire();
+    for index in 0..100 {
+        wire.insert(
+            format!("/parent/tree/item-{index}").as_bytes(),
+            0o100600,
+            Some(1),
+            None,
+        );
+    }
+    let (session, peer) = test_sftp::connect(wire.clone()).await;
+    let (plan, parent) = roots(&wire, &session, &[TREE]);
+    let cancel = AtomicBool::new(false);
+    let preview = Preview::capture_sftp_session(&plan, &session, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(preview.files, 102);
+    let tree = parent.child(b"tree").unwrap();
+    for (changed, stats, directories) in [(false, 111, 2), (true, 3, 0)] {
+        *wire.requests.lock().unwrap() = PreviewRequests::default();
+        if changed {
+            wire.insert(TREE, 0o40700, None, None);
+        }
+        let result = scoped(&session, &cancel, async |sftp| {
+            preview
+                .validate_sftp_root(&tree, sftp, &cancel, Into::into)
+                .await
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            result.err().map(|error| error.outcome),
+            changed.then_some(Outcome::Changed)
+        );
+        assert_eq!(
+            *wire.requests.lock().unwrap(),
+            PreviewRequests {
+                initializations: 1,
+                stats,
+                directories
+            }
+        );
+    }
+    test_sftp::finish(session, peer).await;
 }
 
 #[tokio::test]
@@ -353,9 +411,12 @@ async fn preview_depth_limit_refuses_a_nonempty_directory_at_the_boundary() {
         cancel: &cancel,
     };
     let attrs = scan.stat(&tree).await.unwrap();
-    let mut entries = Vec::new();
+    let mut visits = 0;
     let error = scan
-        .walk(&tree, attrs, MAX_DEPTH, &mut entries)
+        .walk(&tree, attrs, MAX_DEPTH, &mut |_, _, _| {
+            visits += 1;
+            Ok(())
+        })
         .await
         .unwrap_err();
     assert!(
@@ -363,7 +424,7 @@ async fn preview_depth_limit_refuses_a_nonempty_directory_at_the_boundary() {
             .detail
             .contains("SFTP inventory exceeds the recursive preview depth limit")
     );
-    assert!(entries.is_empty());
+    assert_eq!(visits, 1, "no descendant may be visited past the limit");
     test_sftp::finish(session, peer).await;
 }
 

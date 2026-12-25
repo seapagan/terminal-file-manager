@@ -148,6 +148,14 @@ impl Session {
         .await
     }
 
+    pub(crate) async fn with_sftp_browse<T>(
+        &self,
+        mut cancelled: Option<oneshot::Receiver<()>>,
+        work: impl AsyncFnOnce(&SftpSession) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.with_sftp(Work::Browse, &mut cancelled, work).await
+    }
+
     async fn with_sftp_stream<T>(
         &self,
         kind: Work,
@@ -507,7 +515,7 @@ async fn directory_target(sftp: &SftpSession, path: &SftpString) -> io::Result<b
     }
 }
 
-pub(super) fn sftp_error(operation: &str, error: Error) -> io::Error {
+pub(crate) fn sftp_error(operation: &str, error: Error) -> io::Error {
     let kind = match &error {
         Error::Timeout => io::ErrorKind::TimedOut,
         Error::IO(_) | Error::UnexpectedBehavior(_) => io::ErrorKind::BrokenPipe,

@@ -232,6 +232,10 @@ impl SftpPath {
                 .all(|(a, b)| a == b)
     }
 
+    pub(super) fn component_order(&self, other: &Self) -> std::cmp::Ordering {
+        components(&self.raw).cmp(components(&other.raw))
+    }
+
     pub(super) fn shares_service(&self, other: &Self) -> bool {
         self.namespace.endpoint.port == other.namespace.endpoint.port
             && self.namespace.identity.host_key == other.namespace.identity.host_key

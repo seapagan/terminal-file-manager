@@ -65,6 +65,7 @@ async fn mutation_channel_requires_completed_setup_and_the_approved_source() {
     let different = remote(&session, VOLUME_LINK);
     assert!(
         store
+            .clone()
             .approve_pair(&different)
             .unwrap_err()
             .to_string()

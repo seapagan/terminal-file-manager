@@ -144,6 +144,11 @@ async fn execute_with_pair<T: TransferTransport>(
         record: Record::default(),
         halted: false,
     };
+    if plan.operation == Operation::Delete
+        && let Err(error) = worker.validate_deletion().await
+    {
+        return queue::unsuccessful(plan, error.outcome, &error.detail);
+    }
     worker.run().await;
     worker.record
 }

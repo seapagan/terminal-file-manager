@@ -75,9 +75,9 @@ fn prepare_sftp(job: &Submission) -> operations::safety::Result<TrashPreparation
         ));
     }
     runtime
-        .block_on(operations::Preview::capture_sftp(
+        .block_on(operations::Preview::capture_sftp_session(
             &job.plan,
-            &***connection,
+            connection,
             &job.cancel,
         ))
         .map(TrashPreparation::Ready)

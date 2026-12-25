@@ -11,12 +11,16 @@ use russh_sftp::{
     client::{RawSftpSession, error::Error},
     protocol::{FileAttributes, FileType, SftpString, StatusCode},
 };
-use std::{io, sync::atomic::AtomicBool};
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 mod mounts;
 mod placement;
 use mounts::{Mount, Mounts};
-use placement::{Directory, Placement};
+use placement::{Directory, DirectoryAttrs, Placement};
 
 #[derive(Clone, Debug)]
 pub(in crate::operations) struct Store {
@@ -30,7 +34,8 @@ pub(in crate::operations) struct Store {
     source: SftpPath,
     source_attrs: FileAttributes,
     link_target: Option<SftpString>,
-    passport: Passport,
+    passport: Arc<Passport>,
+    source_mount: Arc<Mount>,
     paths: Vec<Directory>,
 }
 
@@ -46,25 +51,74 @@ pub(in crate::operations) struct ApprovedTrash {
 struct Passport {
     mount_namespace: Vec<u8>,
     user_namespace: Vec<u8>,
-    root: Mount,
-    source_mount: Mount,
+    root: Arc<Mount>,
 }
 
-/// Use the preview's exec environment with a fresh SFTP view for this root.
+/// Evidence shared by the roots of one preview on an authenticated session.
+pub(in crate::operations) struct Namespace {
+    passport: Arc<Passport>,
+    uid: u32,
+    exec_mounts: Mounts,
+    mounts: Mounts,
+    directories: HashMap<Vec<u8>, Option<DirectoryAttrs>>,
+}
+
+impl Namespace {
+    pub(in crate::operations) async fn capture(
+        session: &Session,
+        exec: &Environment,
+        cancel: &AtomicBool,
+    ) -> io::Result<Self> {
+        let view = session
+            .trash_read(cancel, async |raw| sftp_view(raw).await)
+            .await?;
+        let exec_mounts = Mounts::parse(&exec.view.mounts)?;
+        let mounts = Mounts::parse(&view.mounts)?;
+        verify_mapping(&exec.view, &view, &exec_mounts, &mounts)?;
+        Ok(Self {
+            passport: Arc::new(Passport {
+                mount_namespace: view.mount_namespace,
+                user_namespace: view.user_namespace,
+                root: mounts.at(b"/")?.clone(),
+            }),
+            uid: view.uid,
+            exec_mounts,
+            mounts,
+            directories: HashMap::new(),
+        })
+    }
+
+    pub(in crate::operations) async fn qualify(
+        &mut self,
+        session: &Session,
+        source: &SftpPath,
+        environment: &Environment,
+        cancel: &AtomicBool,
+    ) -> io::Result<Store> {
+        session
+            .trash_read(cancel, async |raw| {
+                self.discover_store(raw, source, environment).await
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
 pub(in crate::operations) async fn qualify(
     session: &Session,
     source: &SftpPath,
     environment: &Environment,
     cancel: &AtomicBool,
 ) -> io::Result<Store> {
-    session
-        .trash_read(cancel, async |raw| discover(raw, source, environment).await)
+    Namespace::capture(session, environment, cancel)
+        .await?
+        .qualify(session, source, environment, cancel)
         .await
 }
 
 impl Store {
     pub(in crate::operations) fn approve_pair(
-        &self,
+        self,
         source: &SftpPath,
     ) -> io::Result<ApprovedTrash> {
         self.check_source(source)?;
@@ -77,7 +131,7 @@ impl Store {
             source: source.clone(),
             payload,
             info,
-            store: self.clone(),
+            store: self,
         })
     }
 
@@ -86,7 +140,7 @@ impl Store {
         session: &Session,
         source: &SftpPath,
         cancel: &AtomicBool,
-    ) -> io::Result<Self> {
+    ) -> io::Result<Vec<SftpPath>> {
         self.check_source(source)?;
         session
             .trash_read(cancel, async |raw| self.observed(raw).await)
@@ -94,8 +148,7 @@ impl Store {
     }
 
     pub(in crate::operations) async fn verify_raw(&self, raw: &RawSftpSession) -> io::Result<()> {
-        let observed = self.observed(raw).await?;
-        if !observed.missing.is_empty() {
+        if !self.observed(raw).await?.is_empty() {
             return Err(changed("Approved remote Trash directories are missing"));
         }
         Ok(())
@@ -109,25 +162,26 @@ impl Store {
         }
     }
 
-    async fn observed(&self, raw: &RawSftpSession) -> io::Result<Self> {
+    async fn observed(&self, raw: &RawSftpSession) -> io::Result<Vec<SftpPath>> {
         let view = sftp_view(raw).await?;
         let mounts = Mounts::parse(&view.mounts)?;
         self.check_view(&view, &mounts)?;
         self.verify_source(raw, &mounts).await?;
-        let mut refreshed = self.clone();
-        refreshed.missing.clear();
-        for directory in &mut refreshed.paths {
-            let observed = directory.recheck(raw, &mounts, self.owner_uid).await?;
-            if observed.is_none() {
-                refreshed.missing.push(directory.path.clone());
+        let mut missing = Vec::new();
+        for directory in &self.paths {
+            if directory
+                .recheck(raw, &mounts, self.owner_uid)
+                .await?
+                .is_none()
+            {
+                missing.push(directory.path.clone());
             }
-            directory.observed = observed;
         }
-        Ok(refreshed)
+        Ok(missing)
     }
 
     fn check_view(&self, view: &View, mounts: &Mounts) -> io::Result<()> {
-        let expected = &self.passport;
+        let expected = self.passport.as_ref();
         if view.mount_namespace != expected.mount_namespace
             || view.user_namespace != expected.user_namespace
             || view.uid != self.owner_uid
@@ -142,7 +196,7 @@ impl Store {
         let attrs = observe_source(raw, &self.source, mounts).await?;
         if !same_named_entry(&self.source_attrs, &attrs)
             || read_target(raw, &self.source, &attrs).await? != self.link_target
-            || mounts.at(source_parent(&self.source)?.as_bytes())? != &self.passport.source_mount
+            || mounts.at(source_parent(&self.source)?.as_bytes())? != &self.source_mount
         {
             return Err(changed("Remote Trash source or its mount changed"));
         }
@@ -150,64 +204,50 @@ impl Store {
     }
 }
 
-async fn discover(
-    raw: &RawSftpSession,
-    source: &SftpPath,
-    exec: &Environment,
-) -> io::Result<Store> {
-    let view = sftp_view(raw).await?;
-    let exec_mounts = Mounts::parse(&exec.view.mounts)?;
-    let mounts = Mounts::parse(&view.mounts)?;
-    verify_mapping(&exec.view, &view, &exec_mounts, &mounts)?;
-    discover_store(raw, source, exec, view, &exec_mounts, &mounts).await
-}
-
-async fn discover_store(
-    raw: &RawSftpSession,
-    source: &SftpPath,
-    exec: &Environment,
-    view: View,
-    exec_mounts: &Mounts,
-    mounts: &Mounts,
-) -> io::Result<Store> {
-    let source_attrs = observe_source(raw, source, mounts).await?;
-    let source_parent = source_parent(source)?;
-    let source_mount = matching_mount(source_parent.as_bytes(), exec_mounts, mounts)?.clone();
-    let mut placement = Placement {
-        raw,
-        mounts,
-        exec_mounts,
-        uid: view.uid,
-        paths: Vec::new(),
-    };
-    let (root, files, info, original) = placement
-        .layout(source, &source_parent, exec, &source_mount)
-        .await?;
-    let missing = placement
-        .paths
-        .iter()
-        .filter(|directory| directory.observed.is_none())
-        .map(|directory| directory.path.clone())
-        .collect();
-    Ok(Store {
-        root,
-        files,
-        info,
-        original,
-        missing,
-        owner_uid: view.uid,
-        offset: exec.offset,
-        source: source.clone(),
-        link_target: read_target(raw, source, &source_attrs).await?,
-        source_attrs,
-        passport: Passport {
-            mount_namespace: view.mount_namespace,
-            user_namespace: view.user_namespace,
-            root: mounts.at(b"/")?.clone(),
+impl Namespace {
+    async fn discover_store(
+        &mut self,
+        raw: &RawSftpSession,
+        source: &SftpPath,
+        exec: &Environment,
+    ) -> io::Result<Store> {
+        let source_attrs = observe_source(raw, source, &self.mounts).await?;
+        let source_parent = source_parent(source)?;
+        let source_mount =
+            matching_mount(source_parent.as_bytes(), &self.exec_mounts, &self.mounts)?.clone();
+        let mut placement = Placement {
+            raw,
+            mounts: &self.mounts,
+            exec_mounts: &self.exec_mounts,
+            uid: self.uid,
+            directories: &mut self.directories,
+            paths: Vec::new(),
+        };
+        let (root, files, info, original) = placement
+            .layout(source, &source_parent, exec, &source_mount)
+            .await?;
+        let missing = placement
+            .paths
+            .iter()
+            .filter(|directory| directory.observed.is_none())
+            .map(|directory| directory.path.clone())
+            .collect();
+        Ok(Store {
+            root,
+            files,
+            info,
+            original,
+            missing,
+            owner_uid: self.uid,
+            offset: exec.offset,
+            source: source.clone(),
+            link_target: read_target(raw, source, &source_attrs).await?,
+            source_attrs,
+            passport: self.passport.clone(),
             source_mount,
-        },
-        paths: placement.paths,
-    })
+            paths: placement.paths,
+        })
+    }
 }
 
 fn verify_mapping(exec: &View, wire: &View, left: &Mounts, right: &Mounts) -> io::Result<()> {
@@ -223,7 +263,7 @@ fn verify_mapping(exec: &View, wire: &View, left: &Mounts, right: &Mounts) -> io
     Ok(())
 }
 
-fn matching_mount<'a>(path: &[u8], left: &Mounts, right: &'a Mounts) -> io::Result<&'a Mount> {
+fn matching_mount<'a>(path: &[u8], left: &Mounts, right: &'a Mounts) -> io::Result<&'a Arc<Mount>> {
     let remote = right.at(path)?;
     if left.at(path)? != remote {
         return Err(unavailable(

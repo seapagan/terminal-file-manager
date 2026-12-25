@@ -3,7 +3,7 @@ use crate::{
     fs::{Entry, remote::same_named_entry},
     operations::{Operation, OperationPath, plan::invalid},
 };
-use russh_sftp::protocol::{FileAttributes, FileType};
+use russh_sftp::protocol::{FileAttributes, FileType, SftpString};
 use std::{
     collections::BTreeMap,
     io,
@@ -35,6 +35,17 @@ impl Preview {
         Self::capture_remote_inventory(plan, session, cancel).await
     }
 
+    pub(in crate::operations) async fn capture_sftp_session(
+        plan: &Plan,
+        session: &crate::ssh::Session,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        scoped(session, cancel, async |wire| {
+            Self::capture_sftp(plan, wire, cancel).await
+        })
+        .await?
+    }
+
     async fn capture_remote_inventory(
         plan: &Plan,
         session: &impl SftpPreviewSource,
@@ -42,6 +53,15 @@ impl Preview {
     ) -> Result<Self> {
         plan.validate_sftp_mutation()?;
         let roots = destructive_roots(plan)?;
+        Self::capture_roots(plan, &roots, session, cancel).await
+    }
+
+    async fn capture_roots(
+        plan: &Plan,
+        roots: &[(SftpPath, &Entry)],
+        session: &impl SftpPreviewSource,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
         let mut inventory = Inventory::new();
         let mut counts = Counts::default();
         let mut scan = Scan {
@@ -50,7 +70,7 @@ impl Preview {
             classify: safety::Failure::from,
         };
         for (root, approved) in roots {
-            let entries = scan.root(&root, Some((approved, plan.retrying))).await?;
+            let entries = scan.root(root, Some((approved, plan.retrying))).await?;
             reject_reused_retry_paths(plan, &entries)?;
             for entry in &entries {
                 counts.add(entry)?;
@@ -91,26 +111,64 @@ impl Preview {
                 "SFTP root is missing from the approved preview; review a fresh preview",
             )
         })?;
-        let fresh = Scan {
+        let mut remaining = approved.iter().rev();
+        Scan {
             session,
             cancel,
             classify,
         }
-        .root(root, None)
+        .visit_root(root, None, &mut |path, attributes, link_target| {
+            let expected = remaining.next().ok_or_else(inventory_changed)?;
+            if expected.path != *path
+                || !same_named_entry(&expected.attributes, attributes)
+                || expected.link_target.as_ref() != link_target
+            {
+                return Err(inventory_changed());
+            }
+            Ok(())
+        })
         .await?;
-        if approved.len() != fresh.len()
-            || !approved.iter().zip(&fresh).all(|(a, b)| {
-                a.path == b.path
-                    && same_named_entry(&a.attributes, &b.attributes)
-                    && a.link_target == b.link_target
-            })
-        {
-            return Err(safety::changed(
-                "SFTP subtree changed after preview; review a fresh preview",
-            ));
+        if remaining.next().is_some() {
+            return Err(inventory_changed());
         }
         Ok(())
     }
+
+    pub(in crate::operations) async fn validate_sftp_roots(
+        &self,
+        roots: &[SftpPath],
+        session: &impl SftpPreviewSource,
+        cancel: &AtomicBool,
+        mut classify: impl FnMut(io::Error) -> safety::Failure,
+    ) -> Result<()> {
+        for root in roots {
+            self.validate_sftp_root(root, session, cancel, &mut classify)
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+pub(in crate::operations) async fn scoped<T>(
+    session: &crate::ssh::Session,
+    cancel: &AtomicBool,
+    work: impl AsyncFnOnce(&russh_sftp::client::SftpSession) -> Result<T>,
+) -> io::Result<Result<T>> {
+    let (send, receive) = oneshot::channel();
+    let visit = session.with_sftp_browse(Some(receive), async |wire| Ok(work(wire).await));
+    tokio::pin!(visit);
+    tokio::select! {
+        biased;
+        () = cancelled(cancel) => {
+            let _ = send.send(());
+            visit.await
+        }
+        result = &mut visit => result,
+    }
+}
+
+fn inventory_changed() -> safety::Failure {
+    safety::changed("SFTP subtree changed after preview; review a fresh preview")
 }
 
 fn reject_reused_retry_paths(plan: &Plan, entries: &[SftpPreviewEntry]) -> Result<()> {
@@ -141,10 +199,11 @@ fn destructive_roots(plan: &Plan) -> Result<Vec<(SftpPath, &Entry)>> {
         let OperationPath::Sftp(root) = plan.operation_source(approved)? else {
             return Err(invalid("SFTP destructive preview requires remote roots").into());
         };
-        if roots.iter().any(|(other, _)| root.overlaps(other)) {
-            return Err(invalid("SFTP destructive preview has overlapping roots").into());
-        }
         roots.push((root, approved));
+    }
+    roots.sort_unstable_by(|(a, _), (b, _)| a.component_order(b));
+    if roots.windows(2).any(|pair| pair[0].0.overlaps(&pair[1].0)) {
+        return Err(invalid("SFTP destructive preview has overlapping roots").into());
     }
     Ok(roots)
 }
@@ -176,21 +235,51 @@ struct Scan<'a, T, F> {
     classify: F,
 }
 
+type Visit<'a> = dyn FnMut(&SftpPath, &FileAttributes, Option<&SftpString>) -> Result<()> + 'a;
+
 impl<T: SftpPreviewSource, F: FnMut(io::Error) -> safety::Failure> Scan<'_, T, F> {
     async fn root(
         &mut self,
         root: &SftpPath,
         approved: Option<(&Entry, bool)>,
     ) -> Result<Vec<SftpPreviewEntry>> {
+        let mut entries = Vec::new();
+        self.visit_root(root, approved, &mut |path, attributes, link_target| {
+            entries.push(SftpPreviewEntry {
+                path: path.clone(),
+                attributes: attributes.clone(),
+                link_target: link_target.cloned(),
+            });
+            Ok(())
+        })
+        .await?;
+        // Visiting parent first and siblings in reverse preserves the deletion order.
+        entries.reverse();
+        Ok(entries)
+    }
+
+    async fn visit_root(
+        &mut self,
+        root: &SftpPath,
+        approved: Option<(&Entry, bool)>,
+        visit: &mut Visit<'_>,
+    ) -> Result<()> {
         self.check_ancestors(root).await?;
+        let attributes = self.approved_root(root, approved).await?;
+        self.walk(root, attributes, 0, visit).await?;
+        self.check_ancestors(root).await
+    }
+
+    async fn approved_root(
+        &mut self,
+        root: &SftpPath,
+        approved: Option<(&Entry, bool)>,
+    ) -> Result<FileAttributes> {
         let attributes = self.stat(root).await?;
         if let Some((entry, retrying)) = approved {
             verify_approved(entry, root, &attributes, retrying)?;
         }
-        let mut entries = Vec::new();
-        self.walk(root, attributes, 0, &mut entries).await?;
-        self.check_ancestors(root).await?;
-        Ok(entries)
+        Ok(attributes)
     }
 
     async fn check_ancestors(&mut self, root: &SftpPath) -> Result<()> {
@@ -228,34 +317,28 @@ impl<T: SftpPreviewSource, F: FnMut(io::Error) -> safety::Failure> Scan<'_, T, F
         path: &SftpPath,
         attributes: FileAttributes,
         depth: usize,
-        entries: &mut Vec<SftpPreviewEntry>,
+        visit: &mut Visit<'_>,
     ) -> Result<()> {
-        let link_target = match attributes.file_type() {
-            FileType::Dir => {
-                self.walk_children(path, depth, entries).await?;
-                None
-            }
+        let kind = attributes.file_type();
+        let link_target = match kind {
             FileType::Symlink => Some(
                 self.session
                     .readlink(path.as_bytes())
                     .await
                     .map_err(&mut self.classify)?,
             ),
-            FileType::File => None,
+            FileType::Dir | FileType::File => None,
             FileType::Other => {
                 return Err(invalid("Unsupported or unclassified SFTP preview entry").into());
             }
         };
-        if attributes.file_type() != FileType::File
-            && !same_named_entry(&attributes, &self.stat(path).await?)
-        {
+        visit(path, &attributes, link_target.as_ref())?;
+        if kind == FileType::Dir {
+            self.walk_children(path, depth, visit).await?;
+        }
+        if kind != FileType::File && !same_named_entry(&attributes, &self.stat(path).await?) {
             return Err(safety::changed("SFTP entry changed during preview"));
         }
-        entries.push(SftpPreviewEntry {
-            path: path.clone(),
-            attributes,
-            link_target,
-        });
         Ok(())
     }
 
@@ -263,7 +346,7 @@ impl<T: SftpPreviewSource, F: FnMut(io::Error) -> safety::Failure> Scan<'_, T, F
         &mut self,
         path: &SftpPath,
         depth: usize,
-        entries: &mut Vec<SftpPreviewEntry>,
+        visit: &mut Visit<'_>,
     ) -> Result<()> {
         let (send, receive) = oneshot::channel();
         let listing = self.session.list(path.as_bytes(), Some(receive));
@@ -281,9 +364,9 @@ impl<T: SftpPreviewSource, F: FnMut(io::Error) -> safety::Failure> Scan<'_, T, F
         if !children.is_empty() && depth >= MAX_DEPTH {
             return Err(invalid("SFTP inventory exceeds the recursive preview depth limit").into());
         }
-        for child in children {
+        for child in children.into_iter().rev() {
             let attributes = self.stat(&child).await?;
-            Box::pin(self.walk(&child, attributes, depth + 1, entries)).await?;
+            Box::pin(self.walk(&child, attributes, depth + 1, visit)).await?;
         }
         Ok(())
     }

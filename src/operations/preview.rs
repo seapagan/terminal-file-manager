@@ -1,11 +1,13 @@
 mod sftp;
 pub(super) use sftp::TrashPreparation;
+pub(super) use sftp::scoped;
 
 use super::{
     Plan, SftpPath,
     safety::{self, Parents, Result},
 };
 use crate::fs::{Entry, EntryKind};
+use russh_sftp::client::SftpSession;
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
@@ -41,6 +43,32 @@ pub(super) trait SftpPreviewSource: Sized {
         path: &[u8],
         cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
     ) -> io::Result<impl Iterator<Item = Entry> + use<Self>>;
+}
+
+impl SftpPreviewSource for SftpSession {
+    async fn lstat(&self, path: &[u8]) -> io::Result<russh_sftp::protocol::FileAttributes> {
+        self.symlink_metadata(russh_sftp::protocol::SftpString::from(path))
+            .await
+            .map_err(|error| crate::ssh::sftp_error("SFTP LSTAT", error))
+    }
+
+    async fn readlink(&self, path: &[u8]) -> io::Result<russh_sftp::protocol::SftpString> {
+        self.read_link(russh_sftp::protocol::SftpString::from(path))
+            .await
+            .map_err(|error| crate::ssh::sftp_error("SFTP READLINK", error))
+    }
+
+    async fn list(
+        &self,
+        path: &[u8],
+        _cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> io::Result<impl Iterator<Item = Entry> + use<>> {
+        let entries = self
+            .read_dir(russh_sftp::protocol::SftpString::from(path))
+            .await
+            .map_err(|error| crate::ssh::sftp_error("SFTP directory listing", error))?;
+        Ok(entries.map(|entry| Entry::from_sftp(entry, 0)))
+    }
 }
 
 impl Preview {

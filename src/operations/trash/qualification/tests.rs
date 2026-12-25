@@ -58,11 +58,10 @@ async fn home_setup_is_read_only_and_freezes_matching_recovery_names() {
         Some(pair.payload.filename())
     );
     assert!(
-        store
+        pair.store
             .revalidate(&session, &source, &AtomicBool::new(false))
             .await
             .unwrap()
-            .missing
             .len()
             == 5
     );
@@ -87,7 +86,6 @@ async fn private_volume_uses_mount_relative_raw_link_and_rejects_retargeting() {
             .revalidate(&session, &source, &AtomicBool::new(false))
             .await
             .unwrap()
-            .missing
             .is_empty()
     );
     peer.0.lock().unwrap().target = b"../missing-\xfd";

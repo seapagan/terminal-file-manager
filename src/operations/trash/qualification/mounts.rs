@@ -1,4 +1,4 @@
-use super::{io, unavailable, under};
+use super::{Arc, io, unavailable, under};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Mount {
@@ -8,7 +8,7 @@ pub(super) struct Mount {
     record: Vec<u8>,
 }
 
-pub(super) struct Mounts(Vec<Mount>);
+pub(super) struct Mounts(Vec<Arc<Mount>>);
 
 impl Mounts {
     pub(super) fn parse(bytes: &[u8]) -> io::Result<Self> {
@@ -17,16 +17,16 @@ impl Mounts {
         }
         let mounts = bytes[..bytes.len() - 1]
             .split(|&byte| byte == b'\n')
-            .map(Mount::parse)
+            .map(|line| Mount::parse(line).map(Arc::new))
             .collect::<io::Result<_>>()?;
         Ok(Self(mounts))
     }
 
-    pub(super) fn at(&self, path: &[u8]) -> io::Result<&Mount> {
+    pub(super) fn at(&self, path: &[u8]) -> io::Result<&Arc<Mount>> {
         let mut deepest = None;
         let mut ambiguous = false;
         for mount in self.0.iter().filter(|mount| under(path, &mount.point)) {
-            match deepest.map(|prior: &Mount| prior.point.len().cmp(&mount.point.len())) {
+            match deepest.map(|prior: &Arc<Mount>| prior.point.len().cmp(&mount.point.len())) {
                 None | Some(std::cmp::Ordering::Less) => {
                     deepest = Some(mount);
                     ambiguous = false;
