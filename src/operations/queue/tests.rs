@@ -53,15 +53,7 @@ fn superseded_preview_completion_and_queued_cancellation_release_all_worker_stat
 
 #[test]
 fn reconciliation_without_evidence_keeps_the_original_quarantined_claims() {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("source"), "preserved").unwrap();
-    std::fs::create_dir(root.path().join("target")).unwrap();
-    let plan = Plan::paths(
-        super::super::Operation::Move,
-        vec![root.path().join("source")],
-        Some(root.path().join("target")),
-    )
-    .unwrap();
+    let (root, plan) = recovery_fixture();
     let mut coordinator = Coordinator::default();
     assert!(coordinator.acquire(1, &plan).unwrap());
     coordinator.quarantine(1);
@@ -73,6 +65,7 @@ fn reconciliation_without_evidence_keeps_the_original_quarantined_claims() {
         cancel: Arc::new(false.into()),
         preview: false,
         runtime: None,
+        blocker: None,
         reconciliation: Some(unsuccessful(
             &plan,
             Outcome::OutcomeUnknown,
@@ -99,7 +92,7 @@ fn reconciliation_without_evidence_keeps_the_original_quarantined_claims() {
     assert!(!coordinator.acquire(2, &plan).unwrap());
     assert_eq!(
         std::fs::read(root.path().join("source")).unwrap(),
-        b"preserved"
+        b"original bytes"
     );
 }
 

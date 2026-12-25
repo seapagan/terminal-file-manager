@@ -25,10 +25,21 @@ mod aliases;
 pub(super) use aliases::DIRECTORY_SCANS;
 mod trash;
 
+struct Held {
+    claims: Vec<Claim>,
+    active: bool,
+    revision: usize,
+}
+
+pub(super) struct Blocker {
+    job: u64,
+    revision: usize,
+}
+
 /// One process-wide coordinator for operation claims and active worker slots.
 pub struct Coordinator {
     limit: std::num::NonZeroUsize,
-    claims: BTreeMap<u64, (Vec<Claim>, bool)>,
+    claims: BTreeMap<u64, Held>,
 }
 
 impl Default for Coordinator {
@@ -50,22 +61,49 @@ impl Coordinator {
     /// # Errors
     /// Reports ambiguous/unavailable namespace or identity; never grants a weak lock.
     pub fn acquire(&mut self, job: u64, plan: &Plan) -> io::Result<bool> {
+        self.acquire_pending(job, plan, &mut None)
+    }
+
+    pub(super) fn acquire_pending(
+        &mut self,
+        job: u64,
+        plan: &Plan,
+        blocker: &mut Option<Blocker>,
+    ) -> io::Result<bool> {
         if self.claims.contains_key(&job) {
             return Err(invalid("Job already holds claims"));
         }
-        if self.active() >= self.limit.get() || aliases::blocked_native_tree(self, plan) {
-            return Ok(false);
-        }
-        let claims = footprint(plan)?;
-        if self
-            .claims
-            .values()
-            .flat_map(|(claims, _)| claims)
-            .any(|held| claims.iter().any(|next| conflicts(held, next)))
+        if self.active() >= self.limit.get()
+            || blocker.as_ref().is_some_and(|blocker| {
+                self.claims
+                    .get(&blocker.job)
+                    .is_some_and(|held| held.revision == blocker.revision)
+            })
+            || aliases::blocked_native_tree(self, plan)
         {
             return Ok(false);
         }
-        self.claims.insert(job, (claims, true));
+        // A blocker keeps only the conflicting claim's owner, never a candidate inventory.
+        let claims = footprint(plan)?;
+        if let Some((&owner, held)) = self.claims.iter().find(|(_, held)| {
+            held.claims
+                .iter()
+                .any(|claim| claims.iter().any(|next| conflicts(claim, next)))
+        }) {
+            *blocker = Some(Blocker {
+                job: owner,
+                revision: held.revision,
+            });
+            return Ok(false);
+        }
+        self.claims.insert(
+            job,
+            Held {
+                claims,
+                active: true,
+                revision: 0,
+            },
+        );
         Ok(true)
     }
 
@@ -76,23 +114,27 @@ impl Coordinator {
 
     /// Active workers; quarantined claims retain conflicts without consuming a slot.
     pub fn active(&self) -> usize {
-        self.claims.values().filter(|(_, active)| *active).count()
+        self.claims.values().filter(|held| held.active).count()
     }
 
     /// An acknowledged stopped worker releases its slot while unresolved claims remain held.
     pub fn quarantine(&mut self, job: u64) {
-        if let Some((_, active)) = self.claims.get_mut(&job) {
-            *active = false;
+        if let Some(held) = self.claims.get_mut(&job) {
+            held.active = false;
         }
     }
 
     pub(super) fn retain_sftp_stages(&mut self, job: u64, record: &super::Record) {
         let stages: HashSet<_> = record.retained_sftp_stages().collect();
-        if let Some((claims, active)) = self.claims.get_mut(&job) {
-            claims
+        if let Some(held) = self.claims.get_mut(&job) {
+            let count = held.claims.len();
+            held.claims
                 .retain(|claim| matches!(claim, Claim::Sftp { path, .. } if stages.contains(path)));
-            *active = false;
-            if claims.is_empty() {
+            held.active = false;
+            if held.claims.len() != count {
+                held.revision += 1;
+            }
+            if held.claims.is_empty() {
                 self.release(job);
             }
         }
@@ -102,14 +144,14 @@ impl Coordinator {
         if self.active() >= self.limit.get() {
             return Ok(false);
         }
-        let (_, active) = self
+        let held = self
             .claims
             .get_mut(&job)
             .ok_or_else(|| invalid("Reconciliation has no retained claims"))?;
-        if *active {
+        if held.active {
             return Err(invalid("Job is still active"));
         }
-        *active = true;
+        held.active = true;
         Ok(true)
     }
 
@@ -145,16 +187,16 @@ impl Coordinator {
             .claims
             .iter()
             .filter(|(id, _)| **id != job)
-            .flat_map(|(_, (claims, _))| claims)
+            .flat_map(|(_, held)| &held.claims)
             .any(|held| additions.iter().any(|next| conflicts(held, next)))
         {
             return Ok(false);
         }
-        let (claims, _) = self
+        let held = self
             .claims
             .get_mut(&job)
             .ok_or_else(|| invalid("Stage has no owning job"))?;
-        claims.extend(additions);
+        held.claims.extend(additions);
         Ok(true)
     }
 }
@@ -442,115 +484,4 @@ fn windows_overlap(a: &Path, b: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_future_destination_conflicts_with_its_native_parent_through_an_opaque_alias() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = crate::fs::inspect(root.path());
-        let source = source_claim(&parent, Operation::Delete, None).unwrap();
-        let mut target = destination_claim(&root.path().join("new"), true).unwrap();
-        // Bind aliases can preserve native identity without sharing a lexical prefix.
-        target.path = PathBuf::from("opaque-native-alias/new");
-        assert!(native_conflicts(&source, &target));
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
-    }
-    fn sftp_target(plan: &mut Plan, host: &str, key: u8, path: &[u8]) {
-        use crate::ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint};
-        use russh::keys::ssh_key::Fingerprint;
-        let destination = super::super::SftpPath::new(
-            Endpoint::parse(host).unwrap(),
-            FilesystemIdentity {
-                host_key: Fingerprint::Sha256([key; 32]),
-                authentication: Authentication::Password,
-            },
-            path,
-        )
-        .unwrap();
-        plan.destination = None;
-        plan.sftp = Some(super::super::backend::SftpPlan {
-            source: None,
-            destination: Some(destination),
-            route: super::super::SftpRoute::Upload,
-            options: super::super::Options::default(),
-        });
-    }
-
-    #[test]
-    fn sftp_overlap_across_accounts_retains_only_acquired_claims() {
-        let root = tempfile::tempdir().unwrap();
-        let paths: Vec<_> = ["holding", "waiting", "independent"]
-            .into_iter()
-            .map(|directory| {
-                let directory = root.path().join(directory);
-                std::fs::create_dir(&directory).unwrap();
-                std::fs::create_dir(directory.join("Item")).unwrap();
-                directory.join("Item")
-            })
-            .collect();
-        let upload = |index: usize| {
-            Plan::paths(
-                Operation::Move,
-                vec![paths[index].clone()],
-                Some(root.path().into()),
-            )
-            .unwrap()
-        };
-        let mut holding = upload(0_usize);
-        let mut waiting = upload(1_usize);
-        let mut independent = upload(2_usize);
-        sftp_target(&mut holding, "one@host", 1, b"/data");
-        sftp_target(&mut waiting, "two@host", 1, b"/data/Item/child");
-        sftp_target(&mut independent, "two@other", 1, b"/data/Item/child");
-
-        let mut coordinator = Coordinator::default();
-        assert!(coordinator.acquire(1, &holding).unwrap());
-        coordinator.quarantine(1);
-        assert!(!coordinator.acquire(2, &waiting).unwrap());
-        assert!(coordinator.acquire(3, &independent).unwrap());
-        let local = Plan::paths(Operation::Delete, vec![paths[1].clone()], None).unwrap();
-        assert!(coordinator.acquire(4, &local).unwrap());
-        coordinator.release(4);
-        sftp_target(&mut independent, "two@host", 1, b"/data/item/child");
-        coordinator.release(3);
-        assert!(coordinator.acquire(3, &independent).unwrap());
-        coordinator.release(1);
-        assert!(coordinator.acquire(2, &waiting).unwrap());
-    }
-
-    mod reservations;
-
-    #[test]
-    fn sftp_claims_use_raw_components_and_verified_service_identity() {
-        use crate::ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint};
-        use russh::keys::ssh_key::Fingerprint;
-
-        let path = |host, key, bytes: &[u8]| {
-            super::super::SftpPath::new(
-                Endpoint::parse(host).unwrap(),
-                FilesystemIdentity {
-                    host_key: Fingerprint::Sha256([key; 32]),
-                    authentication: Authentication::Password,
-                },
-                bytes,
-            )
-            .unwrap()
-        };
-        let root = path("a@host", 1, "/D/Ä".as_bytes());
-        assert!(root.overlaps(&path("b@HOST", 1, "/D/Ä/child".as_bytes())));
-        assert!(path("a@[::1]", 1, b"/data").overlaps(&path("b@[0:0::1]", 1, b"/data/item")));
-        for independent in [
-            path("b@host", 1, "/D/ä/child".as_bytes()),
-            path("b@host", 1, "/d/Ä".as_bytes()),
-            path("b@host", 1, "/D/Ä-more".as_bytes()),
-            path("b@other", 1, "/D/Ä".as_bytes()),
-            path("b@host:2222", 1, "/D/Ä".as_bytes()),
-            path("b@host", 2, "/D/Ä".as_bytes()),
-        ] {
-            assert!(!root.overlaps(&independent));
-            assert!(!independent.overlaps(&root));
-        }
-        assert!(path("a@host", 1, b"/raw/\xff").overlaps(&path("b@host", 1, b"/raw/\xff/child")));
-    }
-}
+mod tests;

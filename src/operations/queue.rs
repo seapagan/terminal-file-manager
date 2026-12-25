@@ -56,6 +56,7 @@ struct Submission {
     preview: bool,
     reconciliation: Option<Record>,
     runtime: Option<tokio::runtime::Handle>,
+    blocker: Option<super::locks::Blocker>,
 }
 
 impl Submission {
@@ -111,7 +112,7 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// Start one coordinator thread; active mutation workers are limited to two.
+    /// Start one coordinator thread with a default concurrency of two workers.
     ///
     /// # Errors
     /// Returns a thread/resource allocation error without starting any mutation.
@@ -251,6 +252,7 @@ impl Queue {
                 preview,
                 reconciliation: None,
                 runtime,
+                blocker: None,
             })
             .map_err(|_| io::Error::other("Operation queue unavailable"))?;
         self.tokens.insert(id, cancel);
@@ -403,7 +405,7 @@ fn pump(
     stopping: bool,
 ) {
     for _ in 0..pending.len() {
-        let Some(job) = pending.pop_front() else {
+        let Some(mut job) = pending.pop_front() else {
             break;
         };
         if stopping {
@@ -419,7 +421,7 @@ fn pump(
         let acquired = if job.reconciliation.is_some() {
             coordinator.resume(job.id)
         } else {
-            coordinator.acquire(job.id, &job.plan)
+            coordinator.acquire_pending(job.id, &job.plan, &mut job.blocker)
         };
         match acquired {
             Ok(true) => start(job, active, coordinator, events, updates),

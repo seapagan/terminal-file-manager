@@ -93,6 +93,56 @@ fn blocked_native_tree_does_not_rescan_while_unrelated_work_and_cancel_are_servi
 }
 
 #[test]
+fn held_hard_link_conflict_only_rechecks_inventory_after_release() {
+    use crate::operations::locks::DIRECTORY_SCANS;
+
+    let root = tempfile::tempdir().unwrap();
+    let tree = root.path().join("tree");
+    let held = root.path().join("held");
+    let output = root.path().join("output");
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::create_dir(&output).unwrap();
+    std::fs::write(&held, b"held").unwrap();
+    std::fs::hard_link(&held, tree.join("alias")).unwrap();
+    let reader = Plan::paths(Operation::Copy, vec![held.clone()], Some(output)).unwrap();
+    let delete = Plan::paths(Operation::Delete, vec![tree], None).unwrap();
+    let mut driver = Driver::new();
+    assert!(driver.coordinator.acquire(99, &reader).unwrap());
+    let id = driver.queue.preview(delete).unwrap();
+    let scans = || DIRECTORY_SCANS.with(std::cell::Cell::get);
+    let initial = scans();
+
+    driver.pump();
+    assert_eq!(scans(), initial + 1);
+    let independent = root.path().join("independent");
+    let next = driver
+        .queue
+        .submit(Plan::mkdir(independent.clone()), Options::default())
+        .unwrap();
+    for _ in 0..4 {
+        driver.pump();
+        assert_eq!(driver.pending.len(), 1);
+    }
+    assert_eq!(driver.finish(next).entries[0].outcome, Outcome::Completed);
+    driver.pump();
+    assert_eq!(scans(), initial + 1);
+
+    driver.coordinator.release(99);
+    driver.pump();
+    assert_eq!(scans(), initial + 2);
+    assert!(
+        matches!(driver.queue.next(Duration::ZERO), Some(Update::Started { id: started }) if started == id)
+    );
+    let event = driver
+        .messages
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    assert!(matches!(event, Message::Update(Update::Preview { id: ready, .. }) if ready == id));
+    assert_eq!(std::fs::read(&held).unwrap(), b"held");
+    assert!(independent.is_dir());
+}
+
+#[test]
 fn stopping_the_coordinator_cancels_pending_work_before_claim_acquisition() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("must-not-start");
