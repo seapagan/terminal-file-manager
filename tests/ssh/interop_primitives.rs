@@ -1,6 +1,5 @@
 use super::*;
 use terminal_file_manager::ssh::{SftpCommit, SftpMutation};
-use tokio::io::AsyncReadExt as _;
 
 #[tokio::test]
 #[ignore = "requires an independently provisioned server; use a tests/fixtures/ssh launcher"]
@@ -72,10 +71,18 @@ async fn native_stream_measurement() {
         b"/suite/staging/measured-stream",
     ]
     .concat();
-    let started = std::time::Instant::now();
+    let mut word = 0x4be1_6eed_u32;
+    let bytes: Vec<u8> = (0..SIZE)
+        .map(|_| {
+            word ^= word << 13;
+            word ^= word >> 17;
+            word ^= word << 5;
+            word.to_le_bytes()[0]
+        })
+        .collect();
     let stage = ssh.stage_sftp_destination(
         &path,
-        tokio::io::repeat(0x5a).take(SIZE),
+        bytes.as_slice(),
         SIZE,
         terminal_file_manager::ssh::SftpStageOptions {
             checksum: true,
@@ -83,34 +90,22 @@ async fn native_stream_measurement() {
         },
         None,
     );
-    let browse = measure_fixture_listing(&ssh);
-    let (stage, browse) = tokio::join!(stage, browse);
-    let stage = stage.unwrap();
+    let stage = stage.await.unwrap();
     assert!(stage.verification().checksum_verified);
     stage
         .commit(&path, SftpCommit::Publish, None)
         .await
         .unwrap();
-    let upload = started.elapsed();
-    let started = std::time::Instant::now();
-    ssh.read_sftp_into(&path, SIZE, &mut tokio::io::sink(), None)
+    let mut readback = Vec::new();
+    ssh.read_sftp_into(&path, SIZE, &mut readback, None)
         .await
         .unwrap();
-    println!(
-        "Native SSH stream: {SIZE} bytes, upload and verify {upload:?}, download {:?}, concurrent listing {browse:?}",
-        started.elapsed()
+    assert_eq!(readback.len(), bytes.len());
+    assert!(
+        readback == bytes,
+        "independent download differed from the original payload"
     );
     ssh.disconnect().await.unwrap();
-}
-
-async fn measure_fixture_listing(ssh: &Session) -> std::time::Duration {
-    let started = std::time::Instant::now();
-    let (_, rows) = ssh.list_sftp(Some(b"suite/child")).await.unwrap();
-    assert!(
-        rows.into_iter()
-            .any(|row| row.file_name().as_bytes() == b"child-marker")
-    );
-    started.elapsed()
 }
 
 async fn assert_writable_root(ssh: &Session, marker: &str) {

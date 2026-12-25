@@ -155,6 +155,11 @@ impl Capacity {
         }
     }
 
+    pub(in crate::ssh) fn bulk_holds_only_slot(&self) -> bool {
+        let state = self.state.borrow();
+        state.limit == 1 && state.count(Work::Bulk) != 0
+    }
+
     pub(super) fn usable(&self) -> usize {
         self.state.borrow().limit
     }

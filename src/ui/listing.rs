@@ -115,8 +115,9 @@ fn render_summary(frame: &mut Frame, lines: Vec<Line<'static>>, inner: Rect) {
 
 fn render_status(frame: &mut Frame, pane: &Pane, inner: Rect, theme: &Theme) {
     let status = pane
-        .error
-        .as_deref()
+        .waiting_for_sftp_slot
+        .then_some("Listing waits for the active SFTP operation (one session slot)")
+        .or(pane.error.as_deref())
         .or_else(|| pane.warnings.first().map(String::as_str));
     let line = status.map_or_else(
         || super::policy::line(pane, inner.width, theme),

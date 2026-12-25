@@ -119,6 +119,10 @@ impl Session {
             .map(|listing| listing.map(|(_, entries)| entries))
     }
 
+    pub(crate) fn sftp_listing_waits_for_bulk(&self) -> bool {
+        self.capacity.bulk_holds_only_slot()
+    }
+
     async fn list_sftp_path(
         &self,
         target: Target<'_>,
@@ -285,6 +289,7 @@ async fn exchange<T>(
     drain: Option<&AtomicBool>,
     work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
 ) -> io::Result<T> {
+    let can_defer_close = drain.is_some() && subsystem.is_some();
     let (stream, mut bridge) = duplex(SFTP_STREAM_BUFFER);
     let forward = async {
         let result = match subsystem {
@@ -306,7 +311,7 @@ async fn exchange<T>(
     let finish = async {
         let (operation, closed) = tokio::select! {
             result = &mut operation => {
-                if has_yielded(&result) {
+                if has_yielded(&result) || can_defer_close && was_interrupted(&result) {
                     return result;
                 }
                 let closed = timeout(DISCONNECT_TIMEOUT, &mut forward)

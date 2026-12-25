@@ -158,6 +158,12 @@ impl Pool {
         }
     }
 
+    pub(crate) fn sftp_listing_waits_for_bulk(&self, pane: usize) -> bool {
+        self.sftp[pane]
+            .as_ref()
+            .is_some_and(|session| session.sftp_listing_waits_for_bulk())
+    }
+
     pub(crate) fn ssh_capabilities(&self, pane: usize) -> crate::ssh::capabilities::Capabilities {
         self.sftp[pane]
             .as_ref()

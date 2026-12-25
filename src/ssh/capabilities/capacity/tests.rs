@@ -66,9 +66,26 @@ async fn bulk_work_reserves_a_measured_listing_slot_without_preempting_its_write
 
     let one_slot = Capacity::default();
     let writer = one_slot.acquire(Work::Bulk).await;
-    queued(one_slot.acquire(Work::Browse)).await;
+    let listing = one_slot.acquire(Work::Browse);
+    tokio::pin!(listing);
+    queued(&mut listing).await;
+    assert!(one_slot.bulk_holds_only_slot());
+    queued(one_slot.yield_to_browsing(Work::Bulk)).await;
     drop(writer);
-    let _listing = one_slot.acquire(Work::Browse).await;
+    queued(one_slot.acquire(Work::Bulk)).await;
+    let _listing = listing.await;
+    assert!(!one_slot.bulk_holds_only_slot());
+}
+
+#[tokio::test]
+async fn two_bulk_owners_leave_room_for_an_interactive_listing() {
+    let capacity = Capacity::default();
+    capacity.measured(Evidence::Usable(3));
+    let _first = capacity.acquire(Work::Bulk).await;
+    let _second = capacity.acquire(Work::Bulk).await;
+    queued(capacity.acquire(Work::Bulk)).await;
+    let _listing = capacity.acquire(Work::Browse).await;
+    assert!(!capacity.bulk_holds_only_slot());
 }
 
 #[tokio::test]

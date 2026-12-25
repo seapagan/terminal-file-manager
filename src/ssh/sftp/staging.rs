@@ -307,7 +307,9 @@ impl Session {
                             timeout(DISCONNECT_TIMEOUT, writer.finish(&sftp, &mut pending)).await;
                     }
                     let _ = sftp.close_session();
-                    Ok(())
+                    // The receipt is complete. The close task keeps sole-slot admission until
+                    // the peer releases it, even after the cancelled job has returned.
+                    crate::fs::check_cancelled(&stopping)
                 },
             )
             .await;

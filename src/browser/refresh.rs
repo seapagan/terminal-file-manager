@@ -30,6 +30,10 @@ pub(super) fn collect(controller: &mut Controller, pool: &mut Pool, input_pendin
         };
         changed |= apply_completion(controller, pool, completion);
     }
+    for (pane, state) in controller.app.panes.iter_mut().enumerate() {
+        let waiting = state.listing && state.is_remote() && pool.sftp_listing_waits_for_bulk(pane);
+        changed |= std::mem::replace(&mut state.waiting_for_sftp_slot, waiting) != waiting;
+    }
     changed
 }
 
