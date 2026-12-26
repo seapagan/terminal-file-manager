@@ -1,15 +1,104 @@
 use super::*;
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(super) struct Publications {
+    exact: HashSet<OperationPath>,
+    children: HashMap<OperationPath, HashSet<OperationPath>>,
+}
+
+impl Publications {
+    pub(super) fn insert(&mut self, path: OperationPath) {
+        if !self.exact.insert(path.clone()) {
+            return;
+        }
+        let mut child = path;
+        while let Some(directory) = parent(&child) {
+            if !self
+                .children
+                .entry(directory.clone())
+                .or_default()
+                .insert(child)
+            {
+                break;
+            }
+            child = directory;
+        }
+    }
+
+    pub(super) fn contains(&self, path: &OperationPath) -> bool {
+        self.exact.contains(path)
+    }
+
+    fn branches<'a>(
+        &'a self,
+        parents: &'a [OperationPath],
+    ) -> impl Iterator<Item = &'a OperationPath> {
+        parents
+            .iter()
+            .filter_map(|path| self.children.get(path))
+            .flatten()
+    }
+}
+
+impl FromIterator<OperationPath> for Publications {
+    fn from_iter<T: IntoIterator<Item = OperationPath>>(paths: T) -> Self {
+        let mut publications = Self::default();
+        for path in paths {
+            publications.insert(path);
+        }
+        publications
+    }
+}
 
 impl<T: TransferTransport> Worker<'_, T> {
+    pub(super) async fn check_selected_directory_overlap(&mut self) -> Result<()> {
+        let Some(approved) = &self.plan.sftp else {
+            return Ok(());
+        };
+        let (Some(source), Some(destination)) = (&approved.source, &approved.destination) else {
+            return Ok(());
+        };
+        if approved.route == SftpRoute::Standalone
+            || self.plan.operands.len() < 2
+            || !source.shares_service(destination)
+        {
+            return Ok(());
+        }
+        let target = ancestry(&OperationPath::Sftp(destination.clone()));
+        let mut observed = HashMap::new();
+        for entry in self
+            .plan
+            .operands
+            .iter()
+            .filter(|entry| entry.may_recurse())
+        {
+            self.check_cancel()?;
+            let source = self.plan.operation_source(entry)?;
+            let source = ancestry(&source);
+            if source.len() <= target.len()
+                && self
+                    .remote_ancestries_overlap(&source, &target, &mut observed)
+                    .await?
+            {
+                return Err(safety::changed(
+                    "SSH destination may overlap a selected source directory",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn require_unaliased(
         &mut self,
-        source: &OperationPath,
+        source: &Item,
         target: &OperationPath,
+        previous: Option<&Item>,
     ) -> Result<()> {
-        same_endpoint::require_distinct(source, target)?;
-        if self.remote_alias_overlap(source, target).await? {
+        same_endpoint::require_distinct(&source.path, target)?;
+        if self.remote_alias_overlap(source, target, previous).await? {
             return Err(safety::changed(
-                "SFTP source and destination resolve to the same entry or directory",
+                "SFTP source and destination may resolve to the same entry or directory",
             ));
         }
         Ok(())
@@ -17,67 +106,121 @@ impl<T: TransferTransport> Worker<'_, T> {
 
     pub(super) async fn remote_alias_overlap(
         &mut self,
-        source: &OperationPath,
+        source: &Item,
         target: &OperationPath,
+        previous: Option<&Item>,
     ) -> Result<bool> {
-        let (OperationPath::Sftp(from), OperationPath::Sftp(to)) = (source, target) else {
+        let (OperationPath::Sftp(from), OperationPath::Sftp(to)) = (&source.path, target) else {
             return Ok(false);
         };
         if !from.shares_service(to) {
             return Ok(false);
         }
-        let components = |path: &SftpPath| path.as_bytes().iter().filter(|&&b| b == b'/').count();
-        let (from_depth, to_depth) = (components(from), components(to));
-        let mut from = from.clone();
-        let mut to = to.clone();
-        for _ in to_depth..from_depth {
-            from = from.parent().expect("remote source ancestor");
+        let from = ancestry(&source.path);
+        let to = ancestry(target);
+        // The resolved transfer has already checked that each strict ancestor
+        // is a directory. A leaf cannot alias that ancestor.
+        let could_overlap = match from.len().cmp(&to.len()) {
+            std::cmp::Ordering::Less => source.entry.may_recurse(),
+            std::cmp::Ordering::Equal => previous.is_some(),
+            std::cmp::Ordering::Greater => previous.is_some_and(|item| item.entry.may_recurse()),
+        };
+        if !could_overlap {
+            return Ok(false);
         }
-        for _ in from_depth..to_depth {
-            to = to.parent().expect("remote destination ancestor");
-        }
-        self.case_alias(&OperationPath::Sftp(from), &OperationPath::Sftp(to))
+        self.remote_ancestries_overlap(&from, &to, &mut HashMap::new())
             .await
     }
 
-    pub(super) async fn published_destination(&mut self, target: &OperationPath) -> Result<bool> {
-        if self.committed_destinations.contains(target) {
+    async fn remote_ancestries_overlap(
+        &mut self,
+        source: &[OperationPath],
+        target: &[OperationPath],
+        observed: &mut HashMap<OperationPath, HashSet<Vec<u8>>>,
+    ) -> Result<bool> {
+        for (from, to) in source.iter().skip(1).zip(target.windows(2)) {
+            if name(from) == name(&to[1]) {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) = observed.entry(to[0].clone())
+            {
+                entry.insert(self.directory_names(&to[0]).await?);
+            }
+            let names = &observed[&to[0]];
+            if names.contains(name(from)) && names.contains(name(&to[1])) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) async fn published_destination(&mut self, previous: &Item) -> Result<bool> {
+        if self.committed_destinations.contains(&previous.path) {
             return Ok(true);
         }
-        let candidates: Vec<_> = self
-            .committed_destinations
-            .iter()
-            .filter(|path| possible_alias(path, target))
-            .cloned()
-            .collect();
-        for path in candidates {
-            if self.case_alias(&path, target).await? {
+        if self.committed_destinations.exact.is_empty() {
+            return Ok(false);
+        }
+        let chain = ancestry(&previous.path);
+        let mut possible = vec![chain[0].clone()];
+        for pair in chain.windows(2) {
+            possible = self
+                .publication_children(&possible, &pair[0], &pair[1])
+                .await?;
+            if possible.is_empty() {
+                return Ok(false);
+            }
+        }
+        for path in possible {
+            if self.committed_destinations.contains(&path)
+                && self.possibly_same_entry(&path, previous).await?
+            {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    async fn case_alias(&mut self, source: &OperationPath, target: &OperationPath) -> Result<bool> {
-        if !possible_alias(source, target) {
+    async fn publication_children(
+        &mut self,
+        parents: &[OperationPath],
+        directory: &OperationPath,
+        child: &OperationPath,
+    ) -> Result<Vec<OperationPath>> {
+        // Follow only branches that still plausibly share the destination's directory.
+        let names = if self
+            .committed_destinations
+            .branches(parents)
+            .any(|path| name(path) != name(child))
+        {
+            Some(self.directory_names(directory).await?)
+        } else {
+            None
+        };
+        let listed = names.as_ref().filter(|names| names.contains(name(child)));
+        // Two raw names in one directory are separate entries, including hardlinks.
+        Ok(self
+            .committed_destinations
+            .branches(parents)
+            .filter(|path| {
+                name(path) == name(child) || listed.is_none_or(|names| !names.contains(name(path)))
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn possibly_same_entry(&mut self, path: &OperationPath, previous: &Item) -> Result<bool> {
+        let OperationPath::Local(path) = path else {
+            return Ok(self.inspect(path).await?.is_some());
+        };
+        let Some(current) = safety::existing(path)? else {
             return Ok(false);
-        }
-        if self.inspect(source).await?.is_none() || self.inspect(target).await?.is_none() {
-            return Ok(false);
-        }
-        // Existing lookups can both succeed while REALPATH preserves the input
-        // spelling. Only the directory enumeration distinguishes the names.
-        let (mut source, mut target) = (source.clone(), target.clone());
-        while let (Some(from), Some(to)) = (parent(&source), parent(&target)) {
-            if name(&source) != name(&target)
-                && self.listed_as(&to, name(&source), name(&target)).await? == (true, true)
-            {
-                return Ok(false);
-            }
-            source = from;
-            target = to;
-        }
-        Ok(true)
+        };
+        let object = |entry: &Entry| entry.identity.as_ref().and_then(|id| id.object);
+        Ok(match (object(&current), object(&previous.entry)) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        })
     }
 
     pub(super) async fn listed_as(
@@ -86,15 +229,15 @@ impl<T: TransferTransport> Worker<'_, T> {
         first: &[u8],
         second: &[u8],
     ) -> Result<(bool, bool)> {
-        let mut present = (false, false);
+        let names = self.directory_names(directory).await?;
+        Ok((names.contains(first), names.contains(second)))
+    }
+
+    async fn directory_names(&mut self, directory: &OperationPath) -> Result<HashSet<Vec<u8>>> {
         match directory {
-            OperationPath::Local(path) => {
-                for entry in fs::read_dir(path)? {
-                    let name = entry?.file_name();
-                    present.0 |= name.as_encoded_bytes() == first;
-                    present.1 |= name.as_encoded_bytes() == second;
-                }
-            }
+            OperationPath::Local(path) => fs::read_dir(path)?
+                .map(|entry| Ok(entry?.file_name().as_encoded_bytes().to_vec()))
+                .collect(),
             OperationPath::Sftp(path) => {
                 let entries = cancellable(self.cancel, |cancelled| {
                     self.endpoints
@@ -103,35 +246,42 @@ impl<T: TransferTransport> Worker<'_, T> {
                 })
                 .await
                 .map_err(|error| self.remote_error(error))?;
-                for name in entries.filter_map(|(entry, _)| entry.remote.map(|entry| entry.name)) {
-                    present.0 |= name.as_bytes() == first;
-                    present.1 |= name.as_bytes() == second;
-                }
+                entries
+                    .map(|(entry, _)| {
+                        let entry = entry
+                            .remote
+                            .ok_or_else(|| invalid("Missing SFTP listing path"))?;
+                        if !matches!(entry.name.as_bytes(), b"." | b"..") {
+                            path.listed_child(&entry)?;
+                        }
+                        Ok(entry.name.as_bytes().to_vec())
+                    })
+                    .collect()
             }
         }
-        Ok(present)
     }
 }
 
-fn possible_alias(left: &OperationPath, right: &OperationPath) -> bool {
-    match (left, right) {
-        (OperationPath::Sftp(left), OperationPath::Sftp(right)) => {
-            left.shares_service(right) && case_equivalent(left.as_bytes(), right.as_bytes())
-        }
-        (OperationPath::Local(left), OperationPath::Local(right)) => case_equivalent(
-            left.as_os_str().as_encoded_bytes(),
-            right.as_os_str().as_encoded_bytes(),
-        ),
-        _ => false,
-    }
+pub(super) fn case_rename_candidate(source: &OperationPath, target: &OperationPath) -> bool {
+    let (OperationPath::Sftp(source), OperationPath::Sftp(target)) = (source, target) else {
+        return false;
+    };
+    let (from, to) = (source.filename(), target.filename());
+    source.parent() == target.parent()
+        && from != to
+        && (from.eq_ignore_ascii_case(to)
+            || matches!((std::str::from_utf8(from), std::str::from_utf8(to)),
+                (Ok(from), Ok(to))
+                    if from.chars().flat_map(char::to_lowercase).eq(to.chars().flat_map(char::to_lowercase))))
 }
 
-fn case_equivalent(left: &[u8], right: &[u8]) -> bool {
-    left != right
-        && (left.eq_ignore_ascii_case(right)
-            || matches!((std::str::from_utf8(left), std::str::from_utf8(right)),
-            (Ok(left), Ok(right))
-                if left.chars().flat_map(char::to_lowercase).eq(right.chars().flat_map(char::to_lowercase))))
+fn ancestry(path: &OperationPath) -> Vec<OperationPath> {
+    let mut chain = vec![path.clone()];
+    while let Some(directory) = parent(chain.last().expect("path ancestry")) {
+        chain.push(directory);
+    }
+    chain.reverse();
+    chain
 }
 
 fn name(path: &OperationPath) -> &[u8] {

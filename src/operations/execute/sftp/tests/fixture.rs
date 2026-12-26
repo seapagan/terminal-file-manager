@@ -6,10 +6,13 @@ use std::{
     path::Path,
 };
 
+mod native;
+
 #[derive(Default)]
 pub(super) struct Remote {
     pub(super) win32: bool,
     pub(super) case_insensitive: bool,
+    pub(super) aliases: BTreeMap<Vec<u8>, Vec<u8>>,
     pub(super) entries: RefCell<BTreeMap<Vec<u8>, FileAttributes>>,
     pub(super) payloads: RefCell<BTreeMap<Vec<u8>, Vec<u8>>>,
     pub(super) links: RefCell<BTreeMap<Vec<u8>, SftpString>>,
@@ -76,7 +79,7 @@ impl TransferTransport for Remote {
         }
         let entries = self.entries.borrow();
         entries
-            .get(path)
+            .get(self.aliases.get(path).map_or(path, Vec::as_slice))
             .or_else(|| {
                 self.case_insensitive
                     .then(|| {
@@ -108,10 +111,15 @@ impl TransferTransport for Remote {
         if let Some(kind) = self.list_fault.get() {
             return Err(kind.into());
         }
-        let prefix = [path, b"/"].concat();
+        let prefix = if path == b"/" {
+            path.to_vec()
+        } else {
+            [path, b"/"].concat()
+        };
         let mut entries = Vec::new();
         for (name, attrs) in self.entries.borrow().iter() {
             if let Some(child) = name.strip_prefix(prefix.as_slice())
+                && !child.is_empty()
                 && !child.contains(&b'/')
             {
                 let entry = Entry::from_sftp_metadata(
@@ -402,7 +410,7 @@ impl TransferTransport for Remote {
         let bytes = payloads
             .get(source.as_bytes())
             .map_or(b"payload".as_slice(), Vec::as_slice);
-        fs::write(destination, bytes)?;
+        native::write_fixture_download(destination, bytes, attrs.mtime)?;
         let committed = crate::fs::inspect(destination);
         result.bytes = committed.size.unwrap();
         Ok(committed)

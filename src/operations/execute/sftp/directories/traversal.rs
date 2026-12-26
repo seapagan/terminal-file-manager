@@ -101,6 +101,9 @@ impl<T: TransferTransport> Worker<'_, T> {
         let retained = self.plan.retained_directory(&source.path, &target.path);
         result.destination_committed |=
             retained.is_some() && self.plan.committed_destinations.contains(&target.path);
+        if result.destination_committed {
+            self.committed_destinations.insert(target.path.clone());
+        }
         let finalize =
             result.created_directory || retained.is_some_and(|directory| directory.finalize);
         let (children, failure) = self.list_children(&source).await;

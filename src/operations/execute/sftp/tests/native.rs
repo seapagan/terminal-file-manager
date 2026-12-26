@@ -213,8 +213,39 @@ pub(crate) async fn native_case_only_rename(
     result
 }
 
-pub(crate) async fn native_recursive_collision(ssh: &Session, staging: &[u8], insensitive: bool) {
+pub(crate) async fn native_recursive_collision(
+    ssh: &Session,
+    staging: &[u8],
+    local_store: &std::path::Path,
+    insensitive: bool,
+) {
+    assert_volume_download_collision(local_store).await;
     let root = remote_path(staging);
+    if insensitive {
+        assert_native_ancestor_overlap(ssh, &root, b"A1-Source", b"a1-source").await;
+    }
+    #[cfg(target_os = "macos")]
+    assert_native_ancestor_overlap(ssh, &root, "caf\u{e9}".as_bytes(), "cafe\u{301}".as_bytes())
+        .await;
+    assert_recursive_remote_collision(ssh, &root, insensitive).await;
+}
+
+async fn assert_volume_download_collision(local_store: &std::path::Path) {
+    let names = if cfg!(target_os = "macos") {
+        ["cafe\u{301}", "caf\u{e9}"]
+    } else {
+        ["ITEM", "item"]
+    };
+    println!("Native download collision control: {names:?}, store {local_store:?}");
+    super::aliases::native_move_cases(
+        local_store,
+        names,
+        Some(cfg!(any(target_os = "macos", windows))),
+    )
+    .await;
+}
+
+async fn assert_recursive_remote_collision(ssh: &Session, root: &SftpPath, insensitive: bool) {
     let source = root.child(b"r1b-source").unwrap();
     let target = root.child(b"r1b-target").unwrap();
     for path in [&source, &target] {
@@ -248,6 +279,50 @@ pub(crate) async fn native_recursive_collision(ssh: &Session, staging: &[u8], in
                 .all(|entry| entry.outcome == Outcome::Completed)
         );
     }
+}
+
+async fn assert_native_ancestor_overlap(ssh: &Session, root: &SftpPath, name: &[u8], alias: &[u8]) {
+    let source = root.child(name).unwrap();
+    let target = root.child(alias).unwrap();
+    mkdir(ssh, &source).await;
+    let leaf = source.child(b"marker").unwrap();
+    let alias_leaf = target.child(b"marker").unwrap();
+    let payload = b"A1 aliased ancestor sentinel";
+    ssh.stage_sftp(leaf.as_bytes(), payload, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        ssh.read_sftp_range(alias_leaf.as_bytes(), 0, payload.len(), None)
+            .await
+            .unwrap(),
+        payload
+    );
+    let mut plan = collision_plan(root.clone(), target);
+    plan.operands
+        .push(Item::remote(&source, ssh.lstat_sftp(source.as_bytes()).await.unwrap()).entry);
+    let record = execute_with_transport(
+        &plan,
+        Options::default(),
+        &AtomicBool::new(false),
+        ssh,
+        no_conflict,
+    )
+    .await;
+    assert_eq!(outcomes(&record), [Outcome::Changed], "{record:?}");
+    assert!(!record.entries[0].destination_committed);
+    assert_eq!(
+        ssh.lstat_sftp(source.child(name).unwrap().as_bytes())
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        ssh.read_sftp_range(leaf.as_bytes(), 0, payload.len(), None)
+            .await
+            .unwrap(),
+        payload
+    );
 }
 
 async fn seed_sources(ssh: &Session, source: &SftpPath, plan: &mut Plan) {

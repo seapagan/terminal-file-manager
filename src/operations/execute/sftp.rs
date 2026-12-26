@@ -144,13 +144,16 @@ async fn execute_with_pair<T: TransferTransport>(
         plan,
         mounts,
         policies: Vec::new(),
-        committed_destinations: plan.committed_destinations.clone(),
+        committed_destinations: plan.committed_destinations.iter().cloned().collect(),
         record: Record::default(),
         halted: false,
     };
     if plan.operation == Operation::Delete
         && let Err(error) = worker.validate_deletion().await
     {
+        return queue::unsuccessful(plan, error.outcome, &error.detail);
+    }
+    if let Err(error) = worker.check_selected_directory_overlap().await {
         return queue::unsuccessful(plan, error.outcome, &error.detail);
     }
     worker.run().await;
@@ -165,7 +168,7 @@ struct Worker<'a, T = Session> {
     plan: &'a Plan,
     mounts: Mounts,
     policies: Vec<((EntryKind, EntryKind), Decision)>,
-    committed_destinations: HashSet<OperationPath>,
+    committed_destinations: aliases::Publications,
     record: Record,
     halted: bool,
 }
@@ -350,40 +353,36 @@ impl<T: TransferTransport> Worker<'_, T> {
     async fn transfer_resolved(
         &mut self,
         source: &Item,
-        target: OperationPath,
-        previous: Option<&Item>,
+        resolved: &conflicts::ResolvedDestination,
         depth: usize,
         result: &mut EntryResult,
     ) -> Result<Option<DirectoryStart>> {
+        let conflicts::ResolvedDestination {
+            target,
+            previous,
+            qualified,
+        } = resolved;
+        let previous = previous.as_ref();
         result.destination = Some(target.clone());
-        self.require_unaliased(&source.path, &target).await?;
-        self.require_uncommitted_destination(source, &target)?;
-        self.validate_transfer_source(source, depth).await?;
-        self.check_parents(&target).await?;
+        if !qualified {
+            self.qualify_resolved(source, target, previous, depth)
+                .await?;
+            self.require_uncommitted_destination(source, target, previous)
+                .await?;
+        }
         if self.native_rename(source, previous)? {
-            self.rename_remote(source, &target, previous, false, result)
+            self.rename_remote(source, target, previous, false, result)
                 .await?;
             return Ok(None);
         }
         if source.entry.may_recurse() {
             return self
-                .prepare_directory(source, &target, previous, depth, result)
+                .prepare_directory(source, target, previous, depth, result)
                 .await
                 .map(Some);
         }
-        self.leaf(source, &target, previous, result).await?;
+        self.leaf(source, target, previous, result).await?;
         Ok(None)
-    }
-
-    fn require_uncommitted_destination(&self, source: &Item, target: &OperationPath) -> Result<()> {
-        if self.committed_destinations.contains(target)
-            && self.plan.retained_directory(&source.path, target).is_none()
-        {
-            return Err(safety::changed(
-                "This job already published the destination",
-            ));
-        }
-        Ok(())
     }
 
     async fn leaf(

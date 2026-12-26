@@ -107,7 +107,12 @@ impl<T: TransferTransport> Worker<'_, T> {
             result.outcome = Outcome::Skipped;
             return Ok(());
         };
-        if self.remote_alias_overlap(&source.path, &target).await? {
+        if aliases::case_rename_candidate(&source.path, &target)
+            && let Some(previous) = self.inspect(&target).await?
+            && self
+                .remote_alias_overlap(source, &target, Some(&previous))
+                .await?
+        {
             return self.rename_case(source, &target, result).await;
         }
         self.attempt(source, &target, 0, result).await

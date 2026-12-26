@@ -1,6 +1,22 @@
 use super::*;
 use crate::operations::execute::{apply_conflict, modified_order};
 
+pub(super) struct ResolvedDestination {
+    pub(super) target: OperationPath,
+    pub(super) previous: Option<Item>,
+    pub(super) qualified: bool,
+}
+
+impl ResolvedDestination {
+    fn new(target: OperationPath, previous: Option<Item>) -> Self {
+        Self {
+            target,
+            previous,
+            qualified: false,
+        }
+    }
+}
+
 impl<T: TransferTransport> Worker<'_, T> {
     pub(super) fn review_destination_name(
         &mut self,
@@ -86,15 +102,16 @@ impl<T: TransferTransport> Worker<'_, T> {
     ) -> Result<Option<DirectoryStart>> {
         result.destination = Some(destination.clone());
         same_endpoint::require_distinct(&source.path, destination)?;
-        let Some((target, previous)) = self.resolve(source, destination).await? else {
+        let Some(resolved) = self.resolve(source, destination, depth).await? else {
             result.outcome = Outcome::Skipped;
             return Ok(None);
         };
+        let target = &resolved.target;
+        let occupied = resolved.previous.is_some();
         let attempt = self
-            .transfer_resolved(source, target.clone(), previous.as_ref(), depth, result)
+            .transfer_resolved(source, &resolved, depth, result)
             .await;
-        if !can_review_conflict(previous.as_ref(), result, &attempt)
-            || self.inspect(&target).await?.is_none()
+        if !can_review_conflict(occupied, result, &attempt) || self.inspect(target).await?.is_none()
         {
             return attempt;
         }
@@ -104,36 +121,111 @@ impl<T: TransferTransport> Worker<'_, T> {
         result.bytes = 0;
         result.checksum_verified = false;
         result.detail.clear();
-        let Some((target, previous)) = self.resolve(source, &target).await? else {
+        let Some(resolved) = self.resolve(source, target, depth).await? else {
             result.outcome = Outcome::Skipped;
             return Ok(None);
         };
-        self.transfer_resolved(source, target, previous.as_ref(), depth, result)
+        self.transfer_resolved(source, &resolved, depth, result)
             .await
     }
 
-    pub(super) async fn resolve(
+    async fn resolve(
         &mut self,
         source: &Item,
         target: &OperationPath,
-    ) -> Result<Option<(OperationPath, Option<Item>)>> {
+        depth: usize,
+    ) -> Result<Option<ResolvedDestination>> {
         let previous = self.inspect(target).await?;
         if let Some(directory) = self.plan.retained_directory(&source.path, target) {
             return retained_directory(target, previous, directory);
         }
         let Some(previous) = previous else {
-            return Ok(Some((target.clone(), None)));
+            return Ok(Some(ResolvedDestination::new(target.clone(), None)));
         };
-        let committed = self.published_destination(target).await?;
-        if !committed
-            && self.plan.operation != Operation::Rename
+        let merge = self.plan.operation != Operation::Rename
             && source.entry.may_recurse()
-            && previous.entry.may_recurse()
-        {
-            return Ok(Some((target.clone(), Some(previous))));
+            && previous.entry.may_recurse();
+        if merge || self.cached_replace(source, &previous) {
+            return self.resolve_automatic(source, previous, depth).await;
         }
+        let committed = self.published_destination(&previous).await?;
         self.choose_destination(source, target, previous, committed)
             .await
+    }
+
+    async fn resolve_automatic(
+        &mut self,
+        source: &Item,
+        previous: Item,
+        depth: usize,
+    ) -> Result<Option<ResolvedDestination>> {
+        let target = previous.path.clone();
+        // No approval wait for automatic replacement. Take provenance evidence
+        // after qualification and carry this decision directly into mutation.
+        if !self.committed_destinations.contains(&target) {
+            self.qualify_resolved(source, &target, Some(&previous), depth)
+                .await?;
+            if !self.published_destination(&previous).await? {
+                self.check_cancel()?;
+                return Ok(Some(ResolvedDestination {
+                    target,
+                    previous: Some(previous),
+                    qualified: true,
+                }));
+            }
+        }
+        self.choose_destination(source, &target, previous, true)
+            .await
+    }
+
+    fn cached_replace(&self, source: &Item, previous: &Item) -> bool {
+        let class = (source.entry.kind, previous.entry.kind);
+        match self
+            .policies
+            .iter()
+            .find(|(key, _)| *key == class)
+            .map(|(_, policy)| policy)
+        {
+            Some(Decision::Replace) => true,
+            Some(Decision::Newer) => {
+                modified_order(&source.entry, &previous.entry, super::payload::sftp_time)
+                    == Some(std::cmp::Ordering::Greater)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) async fn qualify_resolved(
+        &mut self,
+        source: &Item,
+        target: &OperationPath,
+        previous: Option<&Item>,
+        depth: usize,
+    ) -> Result<()> {
+        self.validate_transfer_source(source, depth).await?;
+        self.check_parents(target).await?;
+        self.require_unaliased(source, target, previous).await
+    }
+
+    pub(super) async fn require_uncommitted_destination(
+        &mut self,
+        source: &Item,
+        target: &OperationPath,
+        previous: Option<&Item>,
+    ) -> Result<()> {
+        if previous.is_some() && self.plan.retained_directory(&source.path, target).is_some() {
+            return Ok(());
+        }
+        let protected = match previous {
+            Some(previous) => self.published_destination(previous).await?,
+            None => self.committed_destinations.contains(target),
+        };
+        if protected {
+            return Err(safety::changed(
+                "This job already published the destination",
+            ));
+        }
+        Ok(())
     }
 
     async fn choose_destination(
@@ -142,7 +234,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         target: &OperationPath,
         previous: Item,
         committed: bool,
-    ) -> Result<Option<(OperationPath, Option<Item>)>> {
+    ) -> Result<Option<ResolvedDestination>> {
         let age = modified_order(&source.entry, &previous.entry, super::payload::sftp_time);
         let decision = if committed {
             protected_conflict(self.notify, source, &previous)
@@ -157,8 +249,14 @@ impl<T: TransferTransport> Worker<'_, T> {
             )
         };
         match apply_conflict(decision, age, self.cancel)? {
-            Decision::Replace => Ok(Some((target.clone(), Some(previous)))),
-            Decision::KeepBoth => Ok(Some((self.keep_both(target).await?, None))),
+            Decision::Replace => Ok(Some(ResolvedDestination::new(
+                target.clone(),
+                Some(previous),
+            ))),
+            Decision::KeepBoth => Ok(Some(ResolvedDestination::new(
+                self.keep_both(target).await?,
+                None,
+            ))),
             _ => Ok(None),
         }
     }
@@ -259,7 +357,7 @@ fn retained_directory(
     target: &OperationPath,
     current: Option<Item>,
     directory: &crate::operations::RetryDirectory,
-) -> Result<Option<(OperationPath, Option<Item>)>> {
+) -> Result<Option<ResolvedDestination>> {
     let valid = match (&current, &directory.observed) {
         (Some(current), Some(expected)) if current.entry.may_recurse() => match target {
             OperationPath::Local(_) => safety::revalidate(expected, false).is_ok(),
@@ -274,7 +372,7 @@ fn retained_directory(
             "Original transfer directory changed or is unavailable; review the destination before starting a new transfer",
         ));
     }
-    Ok(Some((target.clone(), current)))
+    Ok(Some(ResolvedDestination::new(target.clone(), current)))
 }
 
 fn renamed_child(parent: &OperationPath, name: &str) -> Result<OperationPath> {
@@ -307,12 +405,8 @@ fn protected_conflict(
     }
 }
 
-fn can_review_conflict<T>(
-    previous: Option<&Item>,
-    result: &EntryResult,
-    attempt: &Result<T>,
-) -> bool {
-    previous.is_none()
+fn can_review_conflict<T>(occupied: bool, result: &EntryResult, attempt: &Result<T>) -> bool {
+    !occupied
         && !result.created_directory
         && result.recovery.is_none()
         && attempt
