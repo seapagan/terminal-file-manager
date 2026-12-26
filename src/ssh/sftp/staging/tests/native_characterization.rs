@@ -199,7 +199,7 @@ async fn characterize(ssh: &Session, root: &std::path::Path, marker: &str) {
     Box::pin(crate::operations::native_recursive_collision(
         ssh,
         &staging,
-        &local_root,
+        &root.join("local"),
         case_insensitive,
     ))
     .await;
