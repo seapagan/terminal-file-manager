@@ -20,6 +20,7 @@ pub(super) fn add_trash_claims(
         claims.push(Claim::Sftp {
             path: path.clone(),
             write: true,
+            retry_directory: false,
         });
     }
     Ok(())

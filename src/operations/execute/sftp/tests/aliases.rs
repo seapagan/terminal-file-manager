@@ -88,6 +88,67 @@ fn aliased_ancestor_plan(remote: &Remote, destination: &[u8]) -> Plan {
 }
 
 #[tokio::test]
+async fn retry_checks_remote_sources_against_retained_stage_ancestors() {
+    for aliases in [true, false] {
+        let mut remote = remote_tree();
+        remote.directory(b"/target");
+        let source = format!("/source/{COMPOSED}");
+        let alternate = format!("/source/{DECOMPOSED}");
+        remote.directory(source.as_bytes());
+        remote.put(
+            format!("{source}/payload").as_bytes(),
+            attributes(0o100644, 7),
+        );
+        let stage = format!("{alternate}/stage");
+        let actual = if aliases {
+            let actual = format!("{source}/stage");
+            remote
+                .aliases
+                .insert(stage.as_bytes().into(), actual.as_bytes().into());
+            actual
+        } else {
+            remote.directory(alternate.as_bytes());
+            stage.clone()
+        };
+        remote.put(actual.as_bytes(), attributes(0o100600, 13));
+        let mut plan = aliased_ancestor_plan(&remote, b"/target");
+        plan.retrying = true;
+        plan.retry_stages.insert(remote_path(stage.as_bytes()));
+        let record = run(&plan, &remote, &AtomicBool::new(false), no_conflict).await;
+        assert_eq!(remote.entries.borrow()[actual.as_bytes()].size, Some(13));
+        if aliases {
+            assert_eq!(outcomes(&record), [Outcome::Changed]);
+            assert!(remote.copy_routes.borrow().is_empty());
+            assert!(remote.removals.borrow().is_empty());
+        } else {
+            assert_eq!(outcomes(&record), [Outcome::Completed; 2], "{record:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn retry_refuses_a_vacant_child_under_an_aliased_retained_stage_directory() {
+    let mut remote = remote_tree();
+    remote.case_insensitive = true;
+    remote.directory(b"/target");
+    remote.directory(b"/target/stage");
+    let local = tempfile::tempdir().unwrap();
+    let source = local.path().join("incoming");
+    fs::write(&source, b"keep this payload").unwrap();
+    let mut plan = upload(&source, Operation::Move);
+    plan.sftp.as_mut().unwrap().destination = Some(remote_path(b"/target/STAGE"));
+    plan.retrying = true;
+    plan.retry_stages.insert(remote_path(b"/target/stage"));
+
+    let record = run(&plan, &remote, &AtomicBool::new(false), no_conflict).await;
+    assert_eq!(outcomes(&record), [Outcome::Changed], "{record:?}");
+    assert!(record.entries[0].detail.contains("/target/stage"));
+    assert_eq!(fs::read(&source).unwrap(), b"keep this payload");
+    assert!(remote.publications.borrow().is_empty());
+    assert!(!remote.contains(b"/target/STAGE/incoming"));
+}
+
+#[tokio::test]
 async fn retry_protects_a_publication_under_an_alternate_parent_spelling() {
     for listing in [None, Some(io::ErrorKind::PermissionDenied)] {
         assert_retry_publication(listing).await;

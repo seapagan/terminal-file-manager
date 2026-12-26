@@ -91,7 +91,7 @@ async fn stage_copy<T: Transport>(
     }
     let expected = source.attributes.as_ref().expect("remote source");
     let options = upload_options(&source.entry, worker.checksum(), result);
-    let path = reserve_stage(worker, transport, destination)?;
+    let path = reserve_stage(worker, transport, destination).await?;
     let stage = {
         let (cancel, notify) = worker.stream_context();
         let mut report = transfer_progress(notify, result, expected.size.unwrap_or_default());

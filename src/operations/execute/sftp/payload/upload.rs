@@ -145,7 +145,7 @@ pub(super) async fn stage_link_upload<T: Transport>(
     target: &SftpString,
     result: &mut EntryResult,
 ) -> safety::Result<(T::Stage, SftpRecovery)> {
-    let path = reserve_stage(worker, transport, destination)?;
+    let path = reserve_stage(worker, transport, destination).await?;
     let stage = transport
         .stage_link(
             destination,
@@ -170,7 +170,7 @@ async fn stage_regular_upload<T: Transport>(
     let (file, metadata) = crate::operations::transfer::open_regular(source)?;
     let size = metadata.len();
     let options = upload_options(source, worker.checksum(), result);
-    let path = reserve_stage(worker, transport, destination)?;
+    let path = reserve_stage(worker, transport, destination).await?;
     let stage = {
         let (cancel, notify) = worker.stream_context();
         let mut report = transfer_progress(notify, result, size);
@@ -215,7 +215,7 @@ pub(super) fn record_stage_failure(
     error
 }
 
-pub(super) fn reserve_stage(
+pub(super) async fn reserve_stage(
     worker: &mut impl JobContext,
     transport: &impl Transport,
     destination: &SftpPath,
@@ -226,6 +226,7 @@ pub(super) fn reserve_stage(
         .map_err(mutation_failure)?;
     let path = destination.raw_sibling(&raw)?;
     let candidate = OperationPath::Sftp(path.clone());
+    worker.check_retry_reservation(&candidate).await?;
     let decision = worker.notify()(Event::ReserveDestination(candidate));
     fs::check_cancelled(worker.cancel())?;
     if !matches!(decision, Decision::Replace) {

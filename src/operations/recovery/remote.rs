@@ -45,6 +45,26 @@ pub struct SftpRecovery {
 }
 
 impl SftpRecovery {
+    pub(in crate::operations) fn verified_before_publication(&self) -> bool {
+        use crate::ssh::SftpRequestIssue;
+
+        // A verified symlink has an acknowledged creation and no file writer.
+        self.phase == SftpRecoveryPhase::Publication
+            && self.last_acknowledged == Some(SftpRecoveryPhase::StageVerified)
+            && matches!(
+                self.writer,
+                SftpWriterState::Closed | SftpWriterState::LinkCreated
+            )
+            && self.receipt.last_acknowledged.is_none()
+            && matches!(
+                self.receipt.issues.as_slice(),
+                [(
+                    SftpRequest::Publish | SftpRequest::Replace,
+                    SftpRequestIssue::NotSubmitted
+                )]
+            )
+    }
+
     pub(crate) fn needs_operand_claims(&self) -> bool {
         self.stage.is_none()
             || !matches!(

@@ -103,7 +103,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         proposed: &OperationPath,
         result: &mut EntryResult,
     ) -> Result<()> {
-        let Some(target) = self.qualify_destination(&source.entry, proposed)? else {
+        let Some(target) = self.qualify_destination(&source.entry, proposed).await? else {
             result.outcome = Outcome::Skipped;
             return Ok(());
         };

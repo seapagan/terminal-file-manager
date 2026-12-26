@@ -227,6 +227,10 @@ impl SftpPath {
         components(&self.raw).count()
     }
 
+    pub(super) fn strict_ancestor_of(&self, other: &Self) -> bool {
+        self.same_endpoint(other) && self.depth() < other.depth() && self.overlaps(other)
+    }
+
     pub(super) fn overlaps(&self, other: &Self) -> bool {
         // Compare paths only when the verified service address agrees. Credentials
         // can differ while the server exposes the same storage.

@@ -82,11 +82,14 @@ impl<'a> SftpStage<'a> {
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<SftpPublication<'a>, Box<(SftpPublicationFailure, Option<Self>)>> {
         let path = SftpString::from(destination);
-        let (result, progress) = match self
+        let preflight = self
             .session
             .validate_mutation_path(destination)
-            .and_then(|()| self.approves(destination, mode))
-        {
+            .and_then(|()| self.approves(destination, mode));
+        #[cfg(test)]
+        let preflight =
+            preflight.and_then(|()| crate::ssh::test_sftp::publication_admission(self.session));
+        let (result, progress) = match preflight {
             Ok(()) => {
                 self.session
                     .sftp_mutation((cancelled, None), async |sftp, version, _, pending| {

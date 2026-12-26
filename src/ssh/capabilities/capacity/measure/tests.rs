@@ -378,6 +378,7 @@ async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {
         symlink_order: None,
         key_policy: Default::default(),
         ignore: Default::default(),
+        publication_refusal: Default::default(),
     };
     (transport, peer.await.unwrap().unwrap())
 }

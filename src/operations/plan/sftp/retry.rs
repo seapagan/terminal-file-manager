@@ -52,6 +52,9 @@ impl Plan {
             .extend(completed.into_iter().cloned());
         if self.sftp_mutation_root().is_none() {
             retry.retain_transfer_targets(record);
+            retry
+                .retry_stages
+                .extend(record.retained_sftp_stages().cloned());
         }
         Ok(retry)
     }

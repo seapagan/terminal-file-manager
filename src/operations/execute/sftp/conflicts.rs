@@ -18,7 +18,7 @@ impl ResolvedDestination {
 }
 
 impl<T: TransferTransport> Worker<'_, T> {
-    pub(super) fn review_destination_name(
+    pub(super) async fn review_destination_name(
         &mut self,
         source: &Entry,
         parent: &OperationPath,
@@ -41,6 +41,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         match decision {
             Decision::RenameDestination(name) => {
                 let path = renamed_child(parent, &name)?;
+                self.check_retry_reservation(&path).await?;
                 self.reserve_destination(path, "Renamed destination claimed by another job")
                     .map(Some)
             }
@@ -53,7 +54,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
     }
 
-    pub(super) fn qualify_destination(
+    pub(super) async fn qualify_destination(
         &mut self,
         source: &Entry,
         destination: &OperationPath,
@@ -75,6 +76,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             .parent()
             .ok_or_else(|| invalid("Missing SFTP destination directory"))?;
         self.review_destination_name(source, &OperationPath::Sftp(parent), invalid(reason))
+            .await
     }
 
     pub(super) async fn attempt(
@@ -139,6 +141,8 @@ impl<T: TransferTransport> Worker<'_, T> {
         if let Some(directory) = self.plan.retained_directory(&source.path, target) {
             return retained_directory(target, previous, directory);
         }
+        self.check_retry_destination(target, previous.is_some(), false)
+            .await?;
         let Some(previous) = previous else {
             return Ok(Some(ResolvedDestination::new(target.clone(), None)));
         };
@@ -225,6 +229,9 @@ impl<T: TransferTransport> Worker<'_, T> {
     ) -> Result<bool> {
         self.validate_transfer_source(source, depth).await?;
         self.check_parents(target).await?;
+        let retained_directory = self.plan.retained_directory(&source.path, target).is_some();
+        self.check_retry_destination(target, previous.is_some(), retained_directory)
+            .await?;
         let evidence = match previous {
             Some(previous) => self.fresh_alias_evidence(previous, Some(source)).await?,
             None => aliases::Evidence::default(),
@@ -232,7 +239,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         self.require_unaliased(source, target, previous, &evidence)
             .await?;
         match previous {
-            Some(_) if self.plan.retained_directory(&source.path, target).is_some() => Ok(false),
+            Some(_) if retained_directory => Ok(false),
             Some(previous) => self.published_destination(previous, &evidence).await,
             None => Ok(self.committed_destinations.contains(target)),
         }
@@ -276,6 +283,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             OperationPath::Local(path) => OperationPath::Local(keep_both(path)?),
             OperationPath::Sftp(path) => self.keep_both_remote(path).await?,
         };
+        self.check_retry_reservation(&candidate).await?;
         self.reserve_destination(candidate, "Keep-both destination claimed by another job")
     }
 

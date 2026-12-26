@@ -14,6 +14,28 @@ use tokio::{io::duplex, time::timeout};
 
 pub(crate) use super::sftp::copy_peer;
 
+pub(crate) fn refuse_publication_after(session: &Session, successful: usize) {
+    let mut refusal = session.publication_refusal.lock().unwrap();
+    assert!(refusal.is_none());
+    *refusal = Some(successful);
+}
+
+pub(crate) fn publication_admission(session: &Session) -> Result<(), super::SftpMutation> {
+    let mut refusal = session.publication_refusal.lock().unwrap();
+    match *refusal {
+        None => return Ok(()),
+        Some(remaining) if remaining > 0 => {
+            *refusal = Some(remaining - 1);
+            return Ok(());
+        }
+        Some(_) => *refusal = None,
+    }
+    Err(super::SftpMutation::Failed(std::io::Error::new(
+        std::io::ErrorKind::ResourceBusy,
+        "fixture refused admission before publication",
+    )))
+}
+
 pub(crate) struct Peer<H> {
     wire: H,
     pending: Option<Channel<ssh::Msg>>,
@@ -190,6 +212,7 @@ where
         symlink_order: None,
         key_policy: Default::default(),
         ignore: Default::default(),
+        publication_refusal: Default::default(),
     };
     (session, peer.await.unwrap().unwrap())
 }

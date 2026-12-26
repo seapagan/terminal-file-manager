@@ -148,12 +148,7 @@ async fn execute_with_pair<T: TransferTransport>(
         record: Record::default(),
         halted: false,
     };
-    if plan.operation == Operation::Delete
-        && let Err(error) = worker.validate_deletion().await
-    {
-        return queue::unsuccessful(plan, error.outcome, &error.detail);
-    }
-    if let Err(error) = worker.check_selected_directory_overlap().await {
+    if let Err(error) = worker.preflight().await {
         return queue::unsuccessful(plan, error.outcome, &error.detail);
     }
     worker.run().await;
@@ -213,6 +208,14 @@ impl Item {
 }
 
 impl<T: TransferTransport> Worker<'_, T> {
+    async fn preflight(&mut self) -> Result<()> {
+        if self.plan.operation == Operation::Delete {
+            self.validate_deletion().await?;
+        }
+        self.check_selected_directory_overlap().await?;
+        self.check_retry_sources().await
+    }
+
     async fn run(&mut self) {
         if self.plan.operation.creates_entry() {
             self.create_entry().await;
@@ -274,7 +277,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         } else if approved.approval_key(contents) != source.entry.approval_key(contents) {
             return Err(safety::changed("Remote source changed since approval"));
         }
-        let Some(destination) = self.root_destination(&source.entry, proposed)? else {
+        let Some(destination) = self.root_destination(&source.entry, proposed).await? else {
             result.outcome = Outcome::Skipped;
             return Ok(());
         };
@@ -282,7 +285,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         self.transfer(&source, &destination, 0, result).await
     }
 
-    fn root_destination(
+    async fn root_destination(
         &mut self,
         source: &Entry,
         proposed: io::Result<Option<OperationPath>>,
@@ -298,6 +301,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                             &OperationPath::Local(parent.into()),
                             error,
                         )
+                        .await
                     } else {
                         Err(error.into())
                     }
@@ -343,7 +347,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         if source.path.as_local().is_some() {
             self.mounts.reject(&source.entry)?;
         }
-        let Some(destination) = self.qualify_destination(&source.entry, destination)? else {
+        let Some(destination) = self.qualify_destination(&source.entry, destination).await? else {
             result.outcome = Outcome::Skipped;
             return Ok(None);
         };

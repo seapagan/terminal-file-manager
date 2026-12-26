@@ -18,7 +18,7 @@ async fn stage_empty_file(
     destination: &SftpPath,
     result: &mut EntryResult,
 ) -> safety::Result<()> {
-    let path = reserve_stage(worker, transport, destination)?;
+    let path = reserve_stage(worker, transport, destination).await?;
     let stage = transport
         .stage(
             (destination, &path),

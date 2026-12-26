@@ -10,6 +10,8 @@ use crate::{
 use crossterm::event::KeyCode;
 use russh_sftp::protocol::FileAttributes;
 
+mod retained_stage;
+
 #[test]
 fn client_stream_and_relay_retries_require_confirmation_with_frozen_operands() {
     let mut pool = Pool::new(Default::default()).unwrap();

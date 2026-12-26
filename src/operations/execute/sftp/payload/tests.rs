@@ -154,6 +154,11 @@ impl<F: FnMut(Event) -> Decision> JobContext for Job<F> {
         self.errors.push(error.kind());
         error.into()
     }
+
+    async fn check_retry_reservation(&mut self, _path: &OperationPath) -> safety::Result<()> {
+        // The payload fixture has no retained stages.
+        Ok(())
+    }
 }
 
 #[derive(Default)]

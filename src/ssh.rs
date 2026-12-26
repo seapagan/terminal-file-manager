@@ -84,6 +84,8 @@ pub struct Session {
     symlink_order: Option<SymlinkOrder>,
     key_policy: config::KeyPolicy,
     ignore: Box<tokio::sync::Mutex<sftp::rules::Cache>>,
+    #[cfg(test)]
+    publication_refusal: std::sync::Mutex<Option<usize>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -191,6 +193,8 @@ impl Session {
             symlink_order: None,
             key_policy,
             ignore: Default::default(),
+            #[cfg(test)]
+            publication_refusal: Default::default(),
         })
     }
 

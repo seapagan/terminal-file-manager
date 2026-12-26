@@ -310,6 +310,24 @@ impl Record {
         })
     }
 
+    pub(super) fn retryable_sftp_stages(&self) -> impl Iterator<Item = &super::SftpPath> {
+        let settled = !self.unresolved();
+        self.entries.iter().filter_map(move |entry| {
+            let stage = entry.recovery.as_ref()?.sftp_stage()?;
+            if !settled
+                || entry.outcome != Outcome::Failed
+                || entry.destination_committed
+                || !stage.verified_before_publication()
+            {
+                return None;
+            }
+            match stage.stage.as_ref()? {
+                super::OperationPath::Sftp(path) => Some(path),
+                super::OperationPath::Local(_) => None,
+            }
+        })
+    }
+
     /// Unresolved mutation outcomes block retry.
     pub fn unresolved(&self) -> bool {
         self.entries

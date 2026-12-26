@@ -75,6 +75,7 @@ fn sftp_overlap_across_accounts_retains_only_acquired_claims() {
 }
 
 mod reservations;
+mod retry_stages;
 
 #[test]
 fn sftp_claims_use_raw_components_and_verified_service_identity() {

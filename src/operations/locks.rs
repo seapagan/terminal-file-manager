@@ -17,7 +17,11 @@ struct NativeClaim {
 #[derive(Debug)]
 enum Claim {
     Native(NativeClaim),
-    Sftp { path: super::SftpPath, write: bool },
+    Sftp {
+        path: super::SftpPath,
+        write: bool,
+        retry_directory: bool,
+    },
 }
 
 mod aliases;
@@ -29,6 +33,7 @@ struct Held {
     claims: Vec<Claim>,
     active: bool,
     revision: usize,
+    known_stages: Option<HashSet<super::SftpPath>>,
 }
 
 pub(super) struct Blocker {
@@ -85,15 +90,8 @@ impl Coordinator {
         }
         // A blocker keeps only the conflicting claim's owner, never a candidate inventory.
         let claims = footprint(plan)?;
-        if let Some((&owner, held)) = self.claims.iter().find(|(_, held)| {
-            held.claims
-                .iter()
-                .any(|claim| claims.iter().any(|next| conflicts(claim, next)))
-        }) {
-            *blocker = Some(Blocker {
-                job: owner,
-                revision: held.revision,
-            });
+        if let Some(waiting) = self.blocked_claim(plan, &claims)? {
+            *blocker = Some(waiting);
             return Ok(false);
         }
         self.claims.insert(
@@ -102,9 +100,38 @@ impl Coordinator {
                 claims,
                 active: true,
                 revision: 0,
+                known_stages: None,
             },
         );
         Ok(true)
+    }
+
+    fn blocked_claim(&self, plan: &Plan, claims: &[Claim]) -> io::Result<Option<Blocker>> {
+        for (&job, held) in &self.claims {
+            for current in &held.claims {
+                if !claims.iter().any(|next| held.blocks(plan, current, next)) {
+                    continue;
+                }
+                if plan.retrying
+                    && !held.active
+                    && let Claim::Sftp { path, .. } = current
+                {
+                    let protection = if held.known_stages.is_some() {
+                        "retained SSH stage"
+                    } else {
+                        "quarantined SSH path"
+                    };
+                    return Err(io::Error::other(format!(
+                        "Retry overlaps {protection} {path} from job {job}; inspect the original job before proceeding"
+                    )));
+                }
+                return Ok(Some(Blocker {
+                    job,
+                    revision: held.revision,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     /// Release only after acknowledged completion/cancellation or reconciliation.
@@ -121,19 +148,19 @@ impl Coordinator {
     pub fn quarantine(&mut self, job: u64) {
         if let Some(held) = self.claims.get_mut(&job) {
             held.active = false;
+            held.known_stages = None;
+            held.revision += 1;
         }
     }
 
     pub(super) fn retain_sftp_stages(&mut self, job: u64, record: &super::Record) {
         let stages: HashSet<_> = record.retained_sftp_stages().collect();
         if let Some(held) = self.claims.get_mut(&job) {
-            let count = held.claims.len();
             held.claims
                 .retain(|claim| matches!(claim, Claim::Sftp { path, .. } if stages.contains(path)));
             held.active = false;
-            if held.claims.len() != count {
-                held.revision += 1;
-            }
+            held.known_stages = Some(record.retryable_sftp_stages().cloned().collect());
+            held.revision += 1;
             if held.claims.is_empty() {
                 self.release(job);
             }
@@ -201,6 +228,34 @@ impl Coordinator {
     }
 }
 
+impl Held {
+    fn blocks(&self, plan: &Plan, current: &Claim, next: &Claim) -> bool {
+        if !conflicts(current, next) {
+            return false;
+        }
+        let (
+            Claim::Sftp { path: stage, .. },
+            Claim::Sftp {
+                path,
+                retry_directory: true,
+                ..
+            },
+        ) = (current, next)
+        else {
+            return true;
+        };
+        // The stopped job keeps its exact stage claim. Only retry traversal of
+        // its recorded directory can overlap it, never a new reservation.
+        self.active
+            || !path.strict_ancestor_of(stage)
+            || !plan.retry_stages.contains(stage)
+            || !self
+                .known_stages
+                .as_ref()
+                .is_some_and(|stages| stages.contains(stage))
+    }
+}
+
 fn stage_claim(entry: &crate::fs::Entry) -> io::Result<NativeClaim> {
     let mut claim = source_claim(entry, Operation::Delete, None)?;
     claim
@@ -246,9 +301,16 @@ fn sftp_footprint(plan: &Plan) -> io::Result<Vec<Claim>> {
     for entry in &plan.operands {
         let source = plan.operation_source(entry)?;
         // The worker can ask for a new destination while using this source.
+        let target = plan.operation_target(entry);
+        let retry_directory = target
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .and_then(|target| plan.retained_directory(&source, target))
+            .is_some_and(|directory| directory.observed.is_some());
         claims.push(sftp_source_claim(plan, entry, source)?);
-        if let Ok(Some(target)) = plan.operation_target(entry) {
-            claims.push(transfer_destination_claim(target)?);
+        if let Ok(Some(target)) = target {
+            claims.push(destination_footprint(target, retry_directory)?);
         }
     }
     Ok(claims)
@@ -288,14 +350,23 @@ fn sftp_source_claim(
         super::OperationPath::Sftp(path) => Ok(Claim::Sftp {
             path,
             write: plan.operation != Operation::Copy,
+            retry_directory: false,
         }),
     }
 }
 
 fn transfer_destination_claim(path: super::OperationPath) -> io::Result<Claim> {
+    destination_footprint(path, false)
+}
+
+fn destination_footprint(path: super::OperationPath, retry_directory: bool) -> io::Result<Claim> {
     match path {
         super::OperationPath::Local(path) => destination_claim(&path, true).map(Claim::Native),
-        super::OperationPath::Sftp(path) => Ok(Claim::Sftp { path, write: true }),
+        super::OperationPath::Sftp(path) => Ok(Claim::Sftp {
+            path,
+            write: true,
+            retry_directory,
+        }),
     }
 }
 
@@ -431,10 +502,12 @@ fn conflicts(a: &Claim, b: &Claim) -> bool {
             Claim::Sftp {
                 path: a,
                 write: a_write,
+                ..
             },
             Claim::Sftp {
                 path: b,
                 write: b_write,
+                ..
             },
         ) => (*a_write || *b_write) && a.overlaps(b),
         _ => false,

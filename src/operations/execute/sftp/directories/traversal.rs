@@ -208,7 +208,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         }
     }
 
-    fn child_destination(
+    async fn child_destination(
         &mut self,
         frame: &DirectoryFrame,
         child: &Item,
@@ -219,11 +219,14 @@ impl<T: TransferTransport> Worker<'_, T> {
             child_destination(&frame.target, child)
         };
         match (destination, &frame.target.path) {
-            (Err(error), OperationPath::Local(parent)) => self.review_destination_name(
-                &child.entry,
-                &OperationPath::Local(parent.clone()),
-                error,
-            ),
+            (Err(error), OperationPath::Local(parent)) => {
+                self.review_destination_name(
+                    &child.entry,
+                    &OperationPath::Local(parent.clone()),
+                    error,
+                )
+                .await
+            }
             (candidate, _) => candidate.map(Some).map_err(Into::into),
         }
     }
@@ -280,7 +283,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             return Ok(None);
         };
         self.validate_child_parent(frame).await?;
-        let destination = self.child_destination(frame, &child);
+        let destination = self.child_destination(frame, &child).await;
         match destination {
             Ok(None) => {
                 let mut result = EntryResult::new(child.path, child.entry.kind);

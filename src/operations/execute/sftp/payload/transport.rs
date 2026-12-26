@@ -76,6 +76,7 @@ pub(in crate::operations::execute::sftp) trait JobContext {
     fn checksum(&self) -> bool;
     fn notify(&mut self) -> &mut dyn FnMut(Event) -> Decision;
     fn remote_error(&mut self, error: io::Error) -> Failure;
+    async fn check_retry_reservation(&mut self, path: &OperationPath) -> safety::Result<()>;
 }
 
 impl<T: super::super::transport::TransferTransport> JobContext for Worker<'_, T> {
@@ -97,6 +98,10 @@ impl<T: super::super::transport::TransferTransport> JobContext for Worker<'_, T>
 
     fn remote_error(&mut self, error: io::Error) -> Failure {
         Worker::remote_error(self, error)
+    }
+
+    async fn check_retry_reservation(&mut self, path: &OperationPath) -> safety::Result<()> {
+        Worker::check_retry_reservation(self, path).await
     }
 }
 

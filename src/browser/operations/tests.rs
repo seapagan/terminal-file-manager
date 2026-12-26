@@ -73,7 +73,7 @@ fn preview(queue: &mut Queue, plan: Plan) -> Plan {
     }
 }
 
-fn install_listing(controller: &mut Controller, path: &Path) {
+pub(super) fn install_listing(controller: &mut Controller, path: &Path) {
     let snapshot =
         crate::fs::list(path, &crate::fs::IgnoreContext::isolated(), &false.into()).unwrap();
     let generation = controller.app.panes[0].generation;
