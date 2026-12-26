@@ -51,6 +51,17 @@ pub(super) trait TransferTransport: Sized {
         false
     }
     async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes>;
+    async fn stat_group(
+        &self,
+        paths: &[&[u8]],
+        _cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<Vec<io::Result<FileAttributes>>> {
+        let mut results = Vec::with_capacity(paths.len());
+        for path in paths {
+            results.push(self.stat(path).await);
+        }
+        Ok(results)
+    }
     async fn check_directories(&self, paths: &[&[u8]]) -> io::Result<()> {
         for path in paths {
             if self.stat(path).await?.file_type() != FileType::Dir {
@@ -183,6 +194,14 @@ pub(super) trait TransferTransport: Sized {
 }
 
 impl TransferTransport for Session {
+    async fn stat_group(
+        &self,
+        paths: &[&[u8]],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<Vec<io::Result<FileAttributes>>> {
+        self.lstat_sftp_group(paths, cancelled).await
+    }
+
     fn prioritize_transfer(&self) -> Option<crate::ssh::capabilities::TransferGuard> {
         Some(self.prioritize_transfer())
     }

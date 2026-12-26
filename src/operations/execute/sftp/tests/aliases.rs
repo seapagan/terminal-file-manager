@@ -123,13 +123,8 @@ async fn assert_retry_publication(listing: Option<io::ErrorKind>) {
         Decision::Skip
     })
     .await;
-    if listing.is_some() {
-        assert_eq!(outcomes(&record), [Outcome::Failed]);
-        assert!(conflicts.is_empty());
-    } else {
-        assert_eq!(outcomes(&record), [Outcome::Skipped]);
-        assert_eq!(conflicts, [(false, false)]);
-    }
+    assert_eq!(outcomes(&record), [Outcome::Skipped]);
+    assert_eq!(conflicts, [(false, false)]);
     assert!(remote.copy_routes.borrow().is_empty());
     assert!(remote.removals.borrow().is_empty());
     assert_eq!(remote.entries.borrow()[published.as_bytes()].size, Some(7));
@@ -171,12 +166,13 @@ async fn replacement_rechecks_publication_evidence_after_waiting_for_approval() 
                 ..
             }
         ));
+        remote.put(b"/target/published", attributes(0o100644, 13));
         remote.list_fault.set(Some(io::ErrorKind::PermissionDenied));
         Decision::All(Box::new(Decision::Replace))
     })
     .await;
 
-    assert_eq!(outcomes(&record), [Outcome::Failed]);
+    assert_eq!(outcomes(&record), [Outcome::Changed]);
     assert!(remote.publications.borrow().is_empty());
     assert_eq!(
         remote.entries.borrow()[b"/target/file".as_slice()].size,
@@ -184,7 +180,7 @@ async fn replacement_rechecks_publication_evidence_after_waiting_for_approval() 
     );
     assert_eq!(
         remote.entries.borrow()[b"/target/published".as_slice()].size,
-        Some(7)
+        Some(13)
     );
     assert_eq!(fs::read(source).unwrap(), b"incoming payload");
 }
@@ -258,16 +254,7 @@ async fn native_move(
             "unexpected native lookup semantics for {first:?} and {second:?} on {parent:?}"
         );
     }
-    fs::write(target.join("00-seed"), b"old").unwrap();
-    fs::write(target.join("10-independent"), b"old independent payload").unwrap();
-    for name in ["00-seed", "10-independent"] {
-        fs::OpenOptions::new()
-            .write(true)
-            .open(target.join(name))
-            .unwrap()
-            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(60))
-            .unwrap();
-    }
+    seed_native_controls(&target);
 
     let remote = native_move_source(first, second);
     let plan = download(&remote, local.path(), &[b"move"]);
@@ -296,6 +283,19 @@ async fn native_move(
         &[(true, true)]
     };
     assert_eq!(conflicts, expected, "{record:?}");
+}
+
+fn seed_native_controls(target: &std::path::Path) {
+    for name in ["00-seed", "10-independent"] {
+        let file = target.join(name);
+        fs::write(&file, b"pre-existing older payload").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(60))
+            .unwrap();
+    }
 }
 
 fn assert_publication_time(path: &std::path::Path) {
@@ -396,3 +396,5 @@ fn assert_second_payload(
         assert!(!remote.contains(source.as_bytes()));
     }
 }
+
+mod attributes;

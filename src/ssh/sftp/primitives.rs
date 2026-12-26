@@ -154,6 +154,30 @@ impl Session {
         .await
     }
 
+    pub(crate) async fn lstat_sftp_group(
+        &self,
+        paths: &[&[u8]],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<Vec<io::Result<FileAttributes>>> {
+        self.with_sftp_browse(cancelled, async |sftp| {
+            timeout(CONNECT_TIMEOUT, async {
+                let mut results = Vec::with_capacity(paths.len());
+                for window in paths.chunks(payload::WINDOW) {
+                    let [a, b, c, d] = std::array::from_fn(|index| async move {
+                        let path = window.get(index)?;
+                        Some(attributes(sftp, SftpString::from(*path), false).await)
+                    });
+                    let (a, b, c, d) = tokio::join!(a, b, c, d);
+                    results.extend([a, b, c, d].into_iter().flatten());
+                }
+                results
+            })
+            .await
+            .map_err(|_| timed_out("SFTP alias attribute comparison timed out"))
+        })
+        .await
+    }
+
     pub(crate) async fn vacant_sftp_copy_name(
         &self,
         parent: &[u8],

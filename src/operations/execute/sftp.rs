@@ -364,11 +364,14 @@ impl<T: TransferTransport> Worker<'_, T> {
         } = resolved;
         let previous = previous.as_ref();
         result.destination = Some(target.clone());
-        if !qualified {
-            self.qualify_resolved(source, target, previous, depth)
-                .await?;
-            self.require_uncommitted_destination(source, target, previous)
-                .await?;
+        if !qualified
+            && self
+                .qualify_resolved(source, target, previous, depth)
+                .await?
+        {
+            return Err(safety::changed(
+                "The destination may be an earlier publication by this job",
+            ));
         }
         if self.native_rename(source, previous)? {
             self.rename_remote(source, target, previous, false, result)

@@ -142,13 +142,32 @@ impl<T: TransferTransport> Worker<'_, T> {
         let Some(previous) = previous else {
             return Ok(Some(ResolvedDestination::new(target.clone(), None)));
         };
+        self.resolve_occupied(source, target, previous, depth).await
+    }
+
+    async fn resolve_occupied(
+        &mut self,
+        source: &Item,
+        target: &OperationPath,
+        previous: Item,
+        depth: usize,
+    ) -> Result<Option<ResolvedDestination>> {
+        if matches!(self.cached_policy(source, &previous), Some(Decision::Skip)) {
+            self.check_cancel()?;
+            return Ok(None);
+        }
         let merge = self.plan.operation != Operation::Rename
             && source.entry.may_recurse()
             && previous.entry.may_recurse();
         if merge || self.cached_replace(source, &previous) {
             return self.resolve_automatic(source, previous, depth).await;
         }
-        let committed = self.published_destination(&previous).await?;
+        let committed = if self.committed_destinations.contains(target) {
+            true
+        } else {
+            let evidence = self.fresh_alias_evidence(&previous, None).await?;
+            self.published_destination(&previous, &evidence).await?
+        };
         self.choose_destination(source, target, previous, committed)
             .await
     }
@@ -162,30 +181,32 @@ impl<T: TransferTransport> Worker<'_, T> {
         let target = previous.path.clone();
         // No approval wait for automatic replacement. Take provenance evidence
         // after qualification and carry this decision directly into mutation.
-        if !self.committed_destinations.contains(&target) {
-            self.qualify_resolved(source, &target, Some(&previous), depth)
-                .await?;
-            if !self.published_destination(&previous).await? {
-                self.check_cancel()?;
-                return Ok(Some(ResolvedDestination {
-                    target,
-                    previous: Some(previous),
-                    qualified: true,
-                }));
-            }
+        if !self.committed_destinations.contains(&target)
+            && !self
+                .qualify_resolved(source, &target, Some(&previous), depth)
+                .await?
+        {
+            self.check_cancel()?;
+            return Ok(Some(ResolvedDestination {
+                target,
+                previous: Some(previous),
+                qualified: true,
+            }));
         }
         self.choose_destination(source, &target, previous, true)
             .await
     }
 
-    fn cached_replace(&self, source: &Item, previous: &Item) -> bool {
+    fn cached_policy(&self, source: &Item, previous: &Item) -> Option<&Decision> {
         let class = (source.entry.kind, previous.entry.kind);
-        match self
-            .policies
+        self.policies
             .iter()
             .find(|(key, _)| *key == class)
             .map(|(_, policy)| policy)
-        {
+    }
+
+    fn cached_replace(&self, source: &Item, previous: &Item) -> bool {
+        match self.cached_policy(source, previous) {
             Some(Decision::Replace) => true,
             Some(Decision::Newer) => {
                 modified_order(&source.entry, &previous.entry, super::payload::sftp_time)
@@ -201,31 +222,20 @@ impl<T: TransferTransport> Worker<'_, T> {
         target: &OperationPath,
         previous: Option<&Item>,
         depth: usize,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.validate_transfer_source(source, depth).await?;
         self.check_parents(target).await?;
-        self.require_unaliased(source, target, previous).await
-    }
-
-    pub(super) async fn require_uncommitted_destination(
-        &mut self,
-        source: &Item,
-        target: &OperationPath,
-        previous: Option<&Item>,
-    ) -> Result<()> {
-        if previous.is_some() && self.plan.retained_directory(&source.path, target).is_some() {
-            return Ok(());
-        }
-        let protected = match previous {
-            Some(previous) => self.published_destination(previous).await?,
-            None => self.committed_destinations.contains(target),
+        let evidence = match previous {
+            Some(previous) => self.fresh_alias_evidence(previous, Some(source)).await?,
+            None => aliases::Evidence::default(),
         };
-        if protected {
-            return Err(safety::changed(
-                "This job already published the destination",
-            ));
+        self.require_unaliased(source, target, previous, &evidence)
+            .await?;
+        match previous {
+            Some(_) if self.plan.retained_directory(&source.path, target).is_some() => Ok(false),
+            Some(previous) => self.published_destination(previous, &evidence).await,
+            None => Ok(self.committed_destinations.contains(target)),
         }
-        Ok(())
     }
 
     async fn choose_destination(
