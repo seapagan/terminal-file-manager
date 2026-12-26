@@ -38,7 +38,12 @@ async fn measure_until(
     cancelled: &mut Option<oneshot::Receiver<()>>,
     deadline: Instant,
 ) -> Option<Evidence> {
-    let Some(measurement) = admission(session, cancelled, deadline).await else {
+    let admitted = tokio::select! {
+        biased;
+        () = cancellation(cancelled) => return Some(Evidence::Inconclusive),
+        slot = admission(session, deadline) => slot,
+    };
+    let Some(measurement) = admitted else {
         return (!session.capacity.transfer_active()).then_some(Evidence::Inconclusive);
     };
     measurement.mark_measurement(deadline);
@@ -54,17 +59,12 @@ async fn measure_until(
     evidence
 }
 
-async fn admission(
-    session: &Session,
-    cancelled: &mut Option<oneshot::Receiver<()>>,
-    deadline: Instant,
-) -> Option<Arc<Slot>> {
+async fn admission(session: &Session, deadline: Instant) -> Option<Arc<Slot>> {
     if Instant::now() >= deadline {
         return None;
     }
     tokio::select! {
         biased;
-        () = cancellation(cancelled) => None,
         () = sleep_until(deadline) => None,
         slot = session.capacity.acquire(Work::Measure) => Some(slot),
     }

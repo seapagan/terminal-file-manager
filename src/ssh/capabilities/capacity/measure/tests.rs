@@ -106,7 +106,7 @@ async fn expired_measurement_does_not_readmit_on_an_idle_transport() {
     })
     .await;
     let earlier = Instant::now() - std::time::Duration::from_secs(1);
-    assert!(admission(&client, &mut None, earlier).await.is_none());
+    assert!(admission(&client, earlier).await.is_none());
     client.disconnect().await.unwrap();
     peer.await.unwrap();
 }
@@ -134,6 +134,47 @@ async fn discovery_waits_for_a_foreground_transfer_then_measures_the_same_connec
         assert_eq!(discovery.await, Evidence::Usable(1));
         assert!(opens.try_recv().is_ok());
         assert!(closes.try_recv().is_ok());
+        client.disconnect().await.unwrap();
+        peer.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_discovery_does_not_retry_when_a_transfer_starts_during_admission() {
+    timeout(PROBE_TIMEOUT, async {
+        let (opened, mut opens) = mpsc::unbounded_channel();
+        let (closed, mut closes) = mpsc::unbounded_channel();
+        let (client, peer) = start(OneSlot {
+            opened,
+            closed,
+            delay: None,
+            active: None,
+            eof: None,
+            eof_seen: false,
+        })
+        .await;
+        let held = client.capacity.acquire(Work::Browse).await;
+        let (retire, signal) = oneshot::channel();
+        let mut cancelled = Some(signal);
+        let mut discovery = Box::pin(measure(&client, &mut cancelled));
+        polls_pending(&mut discovery).await;
+        let transfer = client.prioritize_transfer();
+        drop(retire);
+        assert_eq!(discovery.await, Evidence::Inconclusive);
+        assert_eq!(client.capacity.usable(), 1);
+        assert!(opens.try_recv().is_err());
+
+        drop(held);
+        let slot = client.capacity.acquire(Work::Bulk).await;
+        let (channel, slot) = client
+            .opens
+            .open(&client.handle, Priority::Foreground, Some(slot))
+            .await
+            .unwrap();
+        assert_peer_closed(channel, &mut opens, &mut closes).await;
+        drop((slot, transfer));
         client.disconnect().await.unwrap();
         peer.await.unwrap();
     })
