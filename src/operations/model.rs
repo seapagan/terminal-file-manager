@@ -13,7 +13,9 @@ pub enum Intent {
 
 pub enum Dialog {
     Operation(Box<OperationDialog>),
+    TransferRetry { plan: Box<Plan>, parent: u64 },
     Exit { save: bool },
+    SftpExit { save: bool },
     IncidentExit { save: bool, typed: String },
 }
 
@@ -33,6 +35,8 @@ pub struct OperationDialog {
     pub track_scope: bool,
     pub retry_of: Option<u64>,
     pub error: Option<String>,
+    /// Reason returned by read-only qualification for this SSH Trash review.
+    pub trash_unavailable: Option<String>,
 }
 
 impl OperationDialog {
@@ -78,7 +82,7 @@ pub struct Job {
     pub plan: Plan,
     pub options: Options,
     pub state: JobState,
-    pub record: Option<Record>,
+    pub record: Option<std::sync::Arc<Record>>,
     pub progress: Option<Event>,
     pub started: SystemTime,
     pub finished: Option<SystemTime>,
@@ -96,11 +100,11 @@ impl Job {
             JobState::Queued | JobState::Running | JobState::Unknown | JobState::Critical
         ) && self.retry_eligible
     }
-    /// Only unknown entries with retained ownership evidence can be reconciled.
+    /// A stopped job can inspect retained recovery evidence.
     pub fn can_reconcile(&self) -> bool {
         !self.active()
             && self.presentation.as_ref().map_or_else(
-                || self.record.as_ref().is_some_and(Record::reconcilable),
+                || self.record.as_deref().is_some_and(Record::reconcilable),
                 |summary| summary.reconcilable,
             )
     }
@@ -108,7 +112,7 @@ impl Job {
         self.retry_eligible = self.plan.retry_eligibility(&record).is_ok();
         self.finished.get_or_insert(now);
         self.state = finished_state(&record);
-        self.record = Some(record);
+        self.record = Some(record.into());
         self.presentation = None;
         self.presentation = Some(super::JobSummary::new(self));
     }
@@ -175,8 +179,17 @@ pub struct State {
     pub cursor: usize,
     pub scroll: usize,
     pub waiting_exit: Option<bool>,
+    pub(crate) sftp_exit_report: Option<bool>,
+    pub(crate) sftp_exit_publication: Option<ReportPublication>,
+    pub(crate) sftp_exit_error: Option<String>,
+    pub(crate) inspect_sftp_on_exit: bool,
     pub exit_snapshot: Option<crate::session::NavigationSession>,
     pub last_error: Option<String>,
+}
+
+pub(crate) struct ReportPublication {
+    pub save_session: bool,
+    pub result: tokio::sync::oneshot::Receiver<std::io::Result<PathBuf>>,
 }
 
 impl State {
@@ -208,22 +221,48 @@ impl State {
     pub fn incidents(&self) -> bool {
         self.history.iter().any(|job| {
             job.presentation.as_ref().map_or_else(
-                || job.record.as_ref().is_some_and(Record::incident),
+                || job.record.as_deref().is_some_and(Record::incident),
                 |summary| summary.incident,
             )
         })
     }
     /// Ordinary uncertainty never receives the incident acknowledgement bypass.
-    pub fn unknown(&self) -> bool {
+    pub(crate) fn unknown_native(&self) -> bool {
+        self.unknown_entries().any(|entry| {
+            entry
+                .recovery
+                .as_ref()
+                .and_then(super::Recovery::sftp)
+                .is_none()
+        })
+    }
+
+    pub(crate) fn unknown_entries(&self) -> impl Iterator<Item = &super::EntryResult> {
         self.history
             .iter()
             .filter_map(|job| job.record.as_ref())
-            .any(|record| {
-                record
-                    .entries
-                    .iter()
-                    .any(|entry| entry.outcome == Outcome::OutcomeUnknown)
-            })
+            .flat_map(|record| &record.entries)
+            .filter(|entry| entry.outcome == Outcome::OutcomeUnknown)
+    }
+
+    pub(crate) fn sftp_recovery_entries(&self) -> impl Iterator<Item = &super::EntryResult> {
+        self.history
+            .iter()
+            .filter_map(|job| job.record.as_ref())
+            .flat_map(|record| &record.entries)
+            .filter(|entry| super::recovery::sftp_recovery_pending(entry))
+    }
+
+    pub(crate) fn needs_sftp_exit_report(&self) -> bool {
+        self.sftp_recovery_entries().next().is_some()
+    }
+
+    pub(crate) fn can_save_sftp_report(&self) -> bool {
+        !self.active() && !self.unknown_native() && self.needs_sftp_exit_report()
+    }
+
+    pub fn unknown(&self) -> bool {
+        self.unknown_entries().next().is_some()
     }
 }
 

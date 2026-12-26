@@ -5,7 +5,7 @@ use super::{
 use crate::{
     app::App,
     color::Role,
-    operations::{Event, Job, JobState, Outcome},
+    operations::{Event, Job, JobState, Outcome, Stage},
 };
 
 pub(super) fn safety(app: &App) -> Vec<Row> {
@@ -16,6 +16,10 @@ pub(super) fn safety(app: &App) -> Vec<Row> {
         JobState::Critical => (
             "CRITICAL: stop and report",
             "e Evidence; acknowledgment cannot restore data",
+        ),
+        JobState::Unknown if job.plan.approved_sftp_route().is_some() => (
+            "UNKNOWN: retry blocked",
+            "e Evidence · x Inspect recovery paths",
         ),
         JobState::Unknown => (
             "UNKNOWN: safe exit/retry blocked",
@@ -60,10 +64,17 @@ pub(super) fn summary(app: &App, width: u16) -> Vec<Row> {
     let summary = job.presentation();
     rows.push(Row::styled(heading(job, &summary), state_role(job.state)));
     rows.extend(result_rows(job, &summary));
-    let root =
-        crate::ui::modal::common_root(job.plan.operands.iter().map(|e| e.local_path().as_path()));
+    let root = super::content::native_root(&job.plan.operands);
     if let Some(root) = &root {
         rows.push(path_row("From", root, width));
+    }
+    if let Some((route, _)) = job.plan.approved_sftp_route() {
+        rows.push(Row::key_value("Route", super::jobs::route_name(route)));
+        rows.extend(
+            super::jobs::standalone_creation(&job.plan)
+                .into_iter()
+                .flatten(),
+        );
     }
     if job.plan.operation != crate::operations::Operation::Trash
         && let Some(destination) = &job.plan.destination
@@ -97,6 +108,11 @@ fn result_rows(job: &Job, summary: &crate::operations::JobSummary) -> Vec<Row> {
         )
         .single_line()
     }));
+    if summary.sftp_stage_pending && job.state != JobState::Unknown {
+        rows.push(
+            Row::styled("Stage cleanup unconfirmed · e Evidence", Role::Warning).single_line(),
+        );
+    }
     if summary.omitted_groups > 0 {
         rows.push(
             Row::styled(
@@ -149,10 +165,7 @@ fn operand_rows(
         .iter()
         .zip(results)
         .map(|(operand, result)| {
-            let path = root
-                .and_then(|r| operand.local_path().strip_prefix(r).ok())
-                .unwrap_or(operand.local_path());
-            let mut row = crate::ui::modal::entry_row(operand, path);
+            let mut row = super::content::operand_row(operand, root);
             let (cue, role) = operand_status(job, *result);
             row.role = role;
             row.file_status(cue)
@@ -194,16 +207,53 @@ fn completed_verb(operation: crate::operations::Operation) -> &'static str {
 }
 
 fn progress(job: &Job) -> Vec<Row> {
-    let mut rows = Vec::new();
-    if let Some(Event::Progress { stage, bytes, .. }) = &job.progress
-        && job.active()
-    {
-        rows.push(Row::plain(format!(
-            "Last observed: {} · {bytes} current-file bytes (not verified)",
-            stage_name(*stage)
-        )));
+    let Some(Event::Progress {
+        source,
+        destination,
+        stage,
+        bytes,
+        estimate,
+    }) = &job.progress
+    else {
+        return Vec::new();
+    };
+    if !job.active() {
+        return Vec::new();
     }
-    rows
+    let observed = if source.as_local().is_some() && destination.as_local().is_some() {
+        "(not verified)"
+    } else {
+        "observed"
+    };
+    vec![Row::plain(format!(
+        "Last observed: {} · {}",
+        stage_name(*stage),
+        progress_bytes(*stage, *bytes, *estimate, observed),
+    ))]
+}
+
+pub(super) fn progress_bytes(
+    stage: Stage,
+    bytes: u64,
+    estimate: Option<crate::operations::TransferEstimate>,
+    observed: &str,
+) -> String {
+    let detail = if stage == Stage::Transferring {
+        "acknowledged"
+    } else {
+        observed
+    };
+    let mut text = format!("{bytes} current-file bytes {detail}");
+    if let Some(estimate) = estimate {
+        use std::fmt::Write as _;
+        let rate = crate::ui::listing::size(Some(estimate.bytes_per_second as u64));
+        let _ = write!(
+            text,
+            " · {rate}/s · {:.0}s remaining",
+            estimate.seconds_remaining.ceil()
+        );
+    }
+    text
 }
 
 pub(super) fn footer(
@@ -214,13 +264,14 @@ pub(super) fn footer(
     let width = area.width;
     let mut rows = safety(app);
     if width < 30
-        && app
-            .operations
-            .history
-            .get(app.operations.cursor)
-            .is_some_and(|job| job.state == JobState::Unknown)
+        && let Some(job) = app.operations.history.get(app.operations.cursor)
+        && job.state == JobState::Unknown
     {
-        rows[0].text = "UNKNOWN: no r/exit".into();
+        rows[0].text = if job.plan.approved_sftp_route().is_some() {
+            "UNKNOWN: no retry".into()
+        } else {
+            "UNKNOWN: no r/exit".into()
+        };
     }
     if hidden.is_empty() {
         return super::content::wrapped(rows, width);

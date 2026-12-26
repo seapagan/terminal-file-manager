@@ -1,5 +1,23 @@
 # Acceptance gates
 
+## M4 implementation and automated verification accepted
+
+The maintainer accepted M4-8 at GPG-signed and signed-off `5bee960`, including
+the Unix SSH configuration permission correction. All 23 published hosted
+checks passed. Independent measurement from the combined hosted coverage
+artifact covered 98.14% of changed M4 lines and 100% of the correction.
+The full Docker matrix passed 100 scenarios, and the writable native matrix
+passed 64 scenarios across Linux, macOS and Windows.
+
+### Architectural acceptance pending
+
+The maintainer accepted the remediation baseline on 15 December 2026.
+Architectural remediation, independent correctness reviews and final
+architectural acceptance remain pending.
+
+[PR #22](https://github.com/seapagan/terminal-file-manager/pull/22) remains
+open as a draft. [Hosted checks](https://github.com/seapagan/terminal-file-manager/pull/22/checks)
+
 ## M3 accepted and merged — 8 December 2026
 
 The maintainer formally accepted secure, read-only SSH/SFTP browsing and its
@@ -2137,9 +2155,8 @@ below half the logical size to at least half, still fail before commit. The
 1 MiB-plus-one Copy/Move fixtures verify length, every byte and checksum;
 existing native sparse-hole, trailing-zero, cancellation and retention tests
 remain. These checks do not promise identical extent maps or universal
-compression preservation. NTFS-compressed sources now receive an explicit
-preflight refusal; the [pre-v1 compatibility task](../TODO.md#ntfs-compressed-transfers)
-requires native compression/allocation preservation before enabling them.
+compression preservation. At this M2 checkpoint, TFM refused NTFS-compressed
+sources during preflight.
 
 The final allocation correction replaces the half-size and full-size thresholds
 with a direct growth limit for sources allocated below their logical length:
@@ -2148,7 +2165,8 @@ Dense sources retain their existing bypass for native preallocation differences.
 This also refuses intermediate expansion, including 600 KiB
 to 900 KiB for a 1 MiB file. Deterministic regressions cover unchanged and reduced
 allocation, the exact 64 KiB boundary, one byte beyond it, full expansion and
-counts near `u64::MAX`. The NTFS-compression preflight refusal remains unchanged.
+counts near `u64::MAX`. The [current transfer policy](../README.md#work-with-files)
+allows NTFS-compressed files to be copied or moved as logical bytes.
 
 The first signed state/UI commit passed unchanged clean Rust 1.95.0 full local
 verification, including mandatory xwin check, Clippy and build: 458 Linux tests

@@ -16,7 +16,7 @@ async fn quitting_retires_the_connection_with_metadata_still_blocked() {
     terminal.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", "\x1b[F\x1bo"),
+        ("SSH files", "\x1b[F\x1bo"),
         ("Resolving", ""),
     ]);
     timeout(LIMIT, async {

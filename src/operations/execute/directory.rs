@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const PRIVATE_MODE: u32 = 0o700;
+
 impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
     pub(super) fn directory(
         &mut self,
@@ -9,12 +11,6 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         depth: usize,
         result: &mut EntryResult,
     ) -> Result<()> {
-        if previous.is_some_and(|entry| !entry.may_recurse()) {
-            return Err(crate::operations::plan::invalid(
-                "Atomic file/directory replacement unsupported; choose Keep both or Skip",
-            )
-            .into());
-        }
         let source_parents = Parents::capture(source.local_path())?;
         let target_parents = Parents::capture(destination)?;
         safety::destination_matches(destination, previous)?;
@@ -24,22 +20,21 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         }
         let mut target = crate::fs::inspect(destination);
         let guards = [source_parents, target_parents];
-        result.recovery = Some(Box::new(crate::operations::Recovery::directory(
-            source, &target, &guards,
-        )));
+        let evidence = super::super::recovery::NativeRecovery::directory(source, &target, &guards);
+        result.recovery = Some(crate::operations::Recovery::Native(Box::new(evidence)));
         let complete = self.children(source, &target, depth, [&guards[0], &guards[1]])?;
-        if !complete {
-            return Err(safety::changed(
-                "Child transfer incomplete; directory finalisation deferred",
-            ));
-        }
+        require_complete_children(complete)?;
         let finished = self.finish_directory(
             source,
             &mut target,
             [&guards[0], &guards[1]],
             result.created_directory,
         );
-        if let Some(evidence) = &mut result.recovery {
+        if let Some(evidence) = result
+            .recovery
+            .as_mut()
+            .and_then(crate::operations::Recovery::native_mut)
+        {
             evidence.committed = Some(target);
         }
         finished
@@ -53,14 +48,17 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         guards: [&Parents; 2],
     ) -> Result<bool> {
         let mut complete = true;
-        let entries: std::io::Result<Vec<_>> = fs::read_dir(source.local_path())?.collect();
-        for item in entries? {
+        let paths: std::io::Result<Vec<_>> = fs::read_dir(source.local_path())?
+            .map(|item| item.map(|item| item.path()))
+            .collect();
+        let completed = &self.plan.completed;
+        for path in paths?.into_iter().filter(|path| !completed.contains(path)) {
             self.check_cancel()?;
             guards[0].validate()?;
             safety::revalidate(source, false)?;
             guards[1].validate()?;
             safety::revalidate(target, false)?;
-            let entry = crate::fs::inspect(&item.path());
+            let entry = crate::fs::inspect(&path);
             complete &= self.entry(
                 &entry,
                 Some(&target.local_path().join(&entry.name)),
@@ -86,7 +84,11 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         self.check_cancel()?;
         guards[1].validate()?;
         safety::revalidate(target, false)?;
-        finish_permissions(source, target, created, guards[0])?;
+        if created {
+            guards[0].validate()?;
+            safety::revalidate(source, false)?;
+            set_directory_permissions(source, target)?;
+        }
         if self.plan.operation == Operation::Move {
             self.remove_directory(source, target, guards)?;
         }
@@ -99,12 +101,12 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         target: &Entry,
         guards: [&Parents; 2],
     ) -> Result<()> {
-        (self.notify)(Event::Progress {
-            source: source.local_path().clone(),
-            destination: target.local_path().clone(),
-            stage: Stage::Removing,
-            bytes: 0,
-        });
+        (self.notify)(Event::native_progress(
+            source.local_path(),
+            target.local_path(),
+            Stage::Removing,
+            0,
+        ));
         self.check_cancel()?;
         guards[0].validate()?;
         guards[1].validate()?;
@@ -115,33 +117,34 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
     }
 }
 
+pub(super) fn require_complete_children(complete: bool) -> Result<()> {
+    if complete {
+        Ok(())
+    } else {
+        Err(safety::changed(
+            "Child transfer incomplete; source directory retained",
+        ))
+    }
+}
+
 fn create_directory(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(path)
+        fs::DirBuilder::new().mode(PRIVATE_MODE).create(path)
     }
     #[cfg(not(unix))]
     fs::create_dir(path)
 }
 
-fn finish_permissions(
-    source: &Entry,
-    target: &mut Entry,
-    created: bool,
-    source_parents: &Parents,
-) -> Result<()> {
-    if created {
-        source_parents.validate()?;
-        safety::revalidate(source, false)?;
-        let file = crate::operations::mutations::open_attributes(target)?;
-        safety::opened_object(target, &file)?;
-        crate::operations::mutations::set_attributes(&file, directory_permissions(source, &file)?)?;
-        let mut expected = target.clone();
-        update_permission_attributes(source, &mut expected)?;
-        safety::revalidate(&expected, false)?;
-        *target = expected;
-    }
+fn set_directory_permissions(source: &Entry, target: &mut Entry) -> Result<()> {
+    let file = crate::operations::mutations::open_attributes(target)?;
+    safety::opened_object(target, &file)?;
+    crate::operations::mutations::set_attributes(&file, directory_permissions(source, &file)?)?;
+    let mut expected = target.clone();
+    update_permission_attributes(source, &mut expected)?;
+    safety::revalidate(&expected, false)?;
+    *target = expected;
     Ok(())
 }
 
@@ -188,7 +191,10 @@ fn update_permission_attributes(source: &Entry, target: &mut Entry) -> Result<()
 
 pub(super) fn failure(result: &EntryResult, mut error: Failure, unknown_children: bool) -> Failure {
     if result.kind == EntryKind::Directory
-        && let Some(evidence) = &result.recovery
+        && let Some(evidence) = result
+            .recovery
+            .as_ref()
+            .and_then(crate::operations::Recovery::native)
     {
         error.outcome = if unknown_children
             || error.outcome == Outcome::OutcomeUnknown

@@ -3,8 +3,10 @@ FROM ${BASE}
 ARG SERVER
 # hadolint ignore=DL3008 # Interoperability tests exercise the current OpenSSH package in each distribution.
 RUN case "$SERVER" in \
-    ubuntu|debian) apt-get update \
-        && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server \
+    ubuntu|debian) set -- openssh-server; \
+        if [ "$SERVER" = debian ]; then set -- "$@" trash-cli; fi; \
+        apt-get update \
+        && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@" \
         && rm -rf /var/lib/apt/lists/* ;; \
     esac
 RUN case "$SERVER" in \
@@ -18,4 +20,4 @@ RUN case "$SERVER" in \
     asyncssh) pip install --no-cache-dir asyncssh==2.24.2 ;; \
     *) exit 1 ;; \
     esac
-COPY openssh.sh asyncssh_server.py /usr/local/lib/tfm-ssh/
+COPY openssh.sh openssh-trash.sh asyncssh_server.py trash-oracle.py trash-oracle.sh /usr/local/lib/tfm-ssh/

@@ -49,6 +49,13 @@ impl Connection {
         })
     }
 
+    pub(crate) fn endpoint(&self) -> Option<crate::ssh::endpoint::Endpoint> {
+        self.reuse
+            .as_ref()
+            .map(|reuse| reuse.route.destination.endpoint.clone())
+            .or_else(|| self.direct_endpoint())
+    }
+
     pub(super) fn discover(self: &Arc<Self>, runtime: &Handle) {
         self.discovery.get_or_init(|| {
             let (cancel, cancelled) = oneshot::channel();
@@ -62,7 +69,7 @@ impl Connection {
         });
     }
 
-    pub(super) fn capabilities(&self) -> Capabilities {
+    pub(crate) fn capabilities(&self) -> Capabilities {
         let mut facts = self
             .discovery
             .get()

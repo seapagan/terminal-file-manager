@@ -2,7 +2,15 @@ use crate::{
     app::{IgnoreMode, Pane},
     fs::{Entry, Identity},
 };
-use std::{collections::HashSet, io, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::PathBuf,
+};
+
+mod sftp;
+#[cfg(test)]
+mod tests;
 
 /// The approved action; transfer destinations refer to a directory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,6 +29,7 @@ pub enum Operation {
 /// Approval-time native operands. Workers never consult the current pane.
 #[derive(Clone, Debug)]
 pub struct Plan {
+    pub(super) sftp: Option<super::backend::SftpPlan>,
     pub operation: Operation,
     pub(crate) originating_pane: Option<usize>,
     pub operands: Vec<Entry>,
@@ -28,43 +37,82 @@ pub struct Plan {
     pub incoming_name: Option<std::ffi::OsString>,
     pub preview: Option<super::Preview>,
     pub(super) completed: HashSet<PathBuf>,
+    pub(super) completed_transfers: HashSet<super::OperationPath>,
+    pub(super) committed_destinations: HashSet<super::OperationPath>,
+    pub(super) retry_targets: HashMap<super::OperationPath, RetryTarget>,
     pub(super) retrying: bool,
     pub(super) source_directories: Vec<DirectoryGuard>,
     pub(super) destination_directory: Option<Box<DirectoryGuard>>,
-    retained_directories: Vec<super::Recovery>,
+    retained_directories: Vec<super::recovery::NativeRecovery>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct RetryTarget {
+    pub path: super::OperationPath,
+    pub directory: Option<Box<super::RetryDirectory>>,
 }
 
 impl Operation {
     pub(crate) fn creates_entry(self) -> bool {
-        matches!(self, Self::Mkdir | Self::CreateFile)
+        self.creation_kind().is_some()
+    }
+
+    pub(super) fn creation_kind(self) -> Option<crate::fs::EntryKind> {
+        match self {
+            Self::Mkdir => Some(crate::fs::EntryKind::Directory),
+            Self::CreateFile => Some(crate::fs::EntryKind::File),
+            _ => None,
+        }
     }
 }
 
 impl Plan {
     /// Empty-file intent is independent of the visible cursor and marks.
     pub fn create_file(destination: PathBuf) -> Self {
-        Self {
-            operation: Operation::CreateFile,
-            ..Self::mkdir(destination)
-        }
+        Self::from_parts(Operation::CreateFile, Vec::new(), Some(destination), None)
     }
 
     /// Create-directory intent is independent of the visible cursor and marks.
     pub fn mkdir(destination: PathBuf) -> Self {
+        Self::from_parts(Operation::Mkdir, Vec::new(), Some(destination), None)
+    }
+
+    pub(super) fn from_parts(
+        operation: Operation,
+        operands: Vec<Entry>,
+        destination: Option<PathBuf>,
+        sftp: Option<super::backend::SftpPlan>,
+    ) -> Self {
         Self {
-            operation: Operation::Mkdir,
+            operation,
+            sftp,
             originating_pane: None,
-            operands: Vec::new(),
-            destination: Some(destination),
+            operands,
+            destination,
             incoming_name: None,
             preview: None,
             completed: HashSet::new(),
+            completed_transfers: HashSet::new(),
+            committed_destinations: HashSet::new(),
+            retry_targets: HashMap::new(),
             retrying: false,
             source_directories: Vec::new(),
             destination_directory: None,
             retained_directories: Vec::new(),
         }
     }
+    pub(super) fn creation_result(&self) -> Option<super::EntryResult> {
+        let kind = self.operation.creation_kind()?;
+        let path = if self.sftp.is_some() {
+            super::OperationPath::Sftp(self.sftp_mutation_target().ok().flatten()?)
+        } else {
+            super::OperationPath::Local(self.destination.clone()?)
+        };
+        let mut result = super::EntryResult::new(path, kind);
+        result.destination = Some(result.source.clone());
+        Some(result)
+    }
+
     /// Capture the visible working set without filesystem I/O.
     ///
     /// # Errors
@@ -74,6 +122,13 @@ impl Plan {
         operation: Operation,
         destination: Option<PathBuf>,
     ) -> io::Result<Self> {
+        let mut plan = Self::capture_native_scope(pane, operation)?;
+        require_native_destination(operation, destination.is_some())?;
+        plan.destination = destination;
+        Ok(plan)
+    }
+
+    fn capture_native_scope(pane: &Pane, operation: Operation) -> io::Result<Self> {
         if pane.pending.is_some() || pane.error.is_some() {
             return Err(invalid(
                 "Wait for a successful listing before approving an operation",
@@ -85,8 +140,11 @@ impl Plan {
             ));
         }
         let operands: Vec<_> = pane.eligible().into_iter().cloned().collect();
+        if operands.is_empty() {
+            return Err(invalid("No eligible operands with available identity"));
+        }
         validate_marks(pane, &operands)?;
-        let mut plan = Self::new(operation, operands, destination)?;
+        let mut plan = Self::from_parts(operation, operands, None, None);
         plan.source_directories.push(DirectoryGuard::cached(pane)?);
         Ok(plan)
     }
@@ -119,26 +177,8 @@ impl Plan {
         if operands.is_empty() || operands.iter().any(|e| e.identity.is_none()) {
             return Err(invalid("No eligible operands with available identity"));
         }
-        if matches!(
-            operation,
-            Operation::Copy | Operation::Move | Operation::Rename | Operation::Mkdir
-        ) && destination.is_none()
-        {
-            return Err(invalid("An explicit destination is required"));
-        }
-        Ok(Self {
-            operation,
-            originating_pane: None,
-            operands,
-            destination,
-            incoming_name: None,
-            preview: None,
-            completed: HashSet::new(),
-            retrying: false,
-            source_directories: Vec::new(),
-            destination_directory: None,
-            retained_directories: Vec::new(),
-        })
+        require_native_destination(operation, destination.is_some())?;
+        Ok(Self::from_parts(operation, operands, destination, None))
     }
 
     /// Retry incomplete roots from scratch; already committed entries remain excluded.
@@ -146,6 +186,9 @@ impl Plan {
     /// # Errors
     /// Unknown outcomes require reconciliation. Fully completed jobs have nothing to retry.
     pub fn retry(&self, record: &super::Record) -> io::Result<Self> {
+        if self.sftp.is_some() && !self.operation.creates_entry() {
+            return self.retry_sftp(record);
+        }
         self.retry_eligibility(record)?;
         if self.operation.creates_entry() {
             return Ok(self.clone());
@@ -156,19 +199,20 @@ impl Plan {
         retry.retained_directories = record
             .entries
             .iter()
-            .filter_map(|entry| {
-                (entry.kind == crate::fs::EntryKind::Directory
-                    && entry.outcome == super::Outcome::CopiedSourceRetained)
-                    .then(|| entry.recovery.as_deref().cloned())
-                    .flatten()
+            .filter(|entry| {
+                entry.kind == crate::fs::EntryKind::Directory
+                    && entry.outcome == super::Outcome::CopiedSourceRetained
             })
+            .filter_map(|entry| entry.recovery.as_ref()?.native())
+            .filter(|evidence| evidence.source.is_some() && evidence.destination.is_some())
+            .cloned()
             .collect();
         retry.completed.extend(
             record
                 .entries
                 .iter()
                 .filter(|entry| entry.outcome.successful())
-                .map(|entry| entry.source.clone()),
+                .filter_map(|entry| entry.source.as_local().map(std::path::Path::to_owned)),
         );
         retry
             .operands
@@ -184,20 +228,24 @@ impl Plan {
             if record
                 .entries
                 .iter()
-                .any(|entry| entry.outcome.successful())
+                .any(|entry| entry.destination_committed || entry.outcome.successful())
             {
                 return Err(invalid("No incomplete creation to retry"));
             }
             return Ok(());
         }
+        if self.sftp.is_some() {
+            return self.sftp_retry_eligibility(record);
+        }
         let completed: HashSet<_> = record
             .entries
             .iter()
             .filter(|entry| entry.outcome.successful())
-            .map(|entry| &entry.source)
+            .filter_map(|entry| entry.source.as_local())
             .collect();
         if !self.operands.iter().any(|entry| {
-            !self.completed.contains(entry.local_path()) && !completed.contains(entry.local_path())
+            !self.completed.contains(entry.local_path())
+                && !completed.contains(entry.local_path().as_path())
         }) {
             return Err(invalid("No incomplete operands to retry"));
         }
@@ -254,15 +302,14 @@ impl Plan {
     }
 
     pub(super) fn validate_directories(&self) -> super::safety::Result<()> {
-        if self.operation == Operation::CreateFile
-            && self
-                .destination
-                .as_ref()
-                .and_then(|path| path.file_name())
-                .is_none_or(|name| file_name_error(name).is_some())
+        if let Some(super::backend::SftpPlan {
+            route: super::SftpRoute::Standalone,
+            ..
+        }) = &self.sftp
         {
-            return Err(invalid("Enter one valid native file name").into());
+            return self.validate_sftp_mutation().map_err(Into::into);
         }
+        self.validate_create_file_destination()?;
         for evidence in &self.retained_directories {
             evidence.validate_directory()?;
         }
@@ -276,17 +323,40 @@ impl Plan {
         Ok(())
     }
 
-    fn validate_incoming_name(&self) -> super::safety::Result<()> {
-        if let Some(name) = &self.incoming_name {
-            let mut parts = std::path::Path::new(name).components();
-            if self.operands.len() != 1
-                || !matches!(parts.next(), Some(std::path::Component::Normal(_)))
-                || parts.next().is_some()
-            {
-                return Err(invalid("Incoming name must be one filename for one operand").into());
-            }
+    fn validate_create_file_destination(&self) -> super::safety::Result<()> {
+        if self.operation == Operation::CreateFile
+            && self
+                .destination
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .is_none_or(|name| file_name_error(name).is_some())
+        {
+            return Err(invalid("Enter one valid native file name").into());
         }
         Ok(())
+    }
+
+    fn validate_incoming_name(&self) -> super::safety::Result<()> {
+        let Some(name) = &self.incoming_name else {
+            return Ok(());
+        };
+        if self.operands.len() != 1 {
+            return Err(invalid("Incoming name must be one filename for one operand").into());
+        }
+        if let Some(root) = self
+            .sftp
+            .as_ref()
+            .and_then(|plan| plan.destination.as_ref())
+        {
+            root.child(super::backend::native_protocol_name(name)?)?;
+            return Ok(());
+        }
+        let mut parts = std::path::Path::new(name).components();
+        if matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none() {
+            Ok(())
+        } else {
+            Err(invalid("Incoming name must be one filename for one operand").into())
+        }
     }
 }
 
@@ -296,35 +366,8 @@ pub(crate) fn file_name_error(name: &std::ffi::OsStr) -> Option<&'static str> {
         let Some(text) = name.to_str() else {
             return Some("Enter a valid Unicode file name on Windows");
         };
-        if text.ends_with(['.', ' ']) {
-            return Some("Windows file names cannot end with a dot or space");
-        }
-        if text.chars().any(|c| c < ' ' || "<>:\"|?*".contains(c)) {
-            return Some("Windows file names cannot contain control characters or < > : \" | ? *");
-        }
-        if ["CONIN$", "CONOUT$"]
-            .iter()
-            .any(|name| text.eq_ignore_ascii_case(name))
-        {
-            return Some("Choose another file name; this is a reserved Windows device name");
-        }
-        let stem = text
-            .split('.')
-            .next()
-            .unwrap_or("")
-            .trim_end()
-            .to_ascii_uppercase();
-        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || ["COM", "LPT"].iter().any(|prefix| {
-                stem.strip_prefix(prefix).is_some_and(|suffix| {
-                    matches!(
-                        suffix,
-                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                    )
-                })
-            })
-        {
-            return Some("Choose another file name; this is a reserved Windows device name");
+        if let Some(error) = crate::fs::win32_name_error(text) {
+            return Some(error);
         }
     }
     let path = std::path::Path::new(name);
@@ -384,6 +427,17 @@ pub(super) fn same_object(a: &Identity, b: &Identity) -> bool {
 
 pub(super) fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn require_native_destination(operation: Operation, has_destination: bool) -> io::Result<()> {
+    if matches!(
+        operation,
+        Operation::Copy | Operation::Move | Operation::Rename | Operation::Mkdir
+    ) && !has_destination
+    {
+        return Err(invalid("An explicit destination is required"));
+    }
+    Ok(())
 }
 
 fn validate_marks(pane: &Pane, operands: &[Entry]) -> io::Result<()> {

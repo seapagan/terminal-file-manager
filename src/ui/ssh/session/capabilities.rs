@@ -29,6 +29,11 @@ pub(super) fn rows(facts: &Capabilities, width: u16) -> Vec<Row<Field>> {
         13,
         width,
     ));
+    rows.extend(prose(
+        "Trash is checked for the selected paths before approval.",
+        Role::Muted,
+        width,
+    ));
     rows
 }
 

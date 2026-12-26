@@ -304,6 +304,8 @@ fn add_conflict(
         event: JobEvent::Conflict {
             source: Box::new(terminal_file_manager::fs::inspect(path)),
             destination: Box::new(terminal_file_manager::fs::inspect(path)),
+            paths: None,
+            replace_available: true,
             newer_available: true,
         },
     });

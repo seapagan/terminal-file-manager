@@ -89,7 +89,7 @@ fn completed_job(app: &mut terminal_file_manager::app::App, previous: Operation)
         plan: completed,
         options: Default::default(),
         state: JobState::Completed,
-        record: Some(Record::default()),
+        record: Some(Record::default().into()),
         progress: None,
         started: app.now,
         finished: Some(app.now),

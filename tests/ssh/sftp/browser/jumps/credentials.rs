@@ -18,7 +18,7 @@ async fn manual_recovery_keeps_jump_password_when_a_key_becomes_available() {
         OPEN[0],
         OPEN[1],
         ("SSH password authentication", &password),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     completed_listing(&mut listings, "initial", HOME).await;
     fixture_key(3)
@@ -57,7 +57,7 @@ async fn manual_recovery_unlocks_the_original_key_and_rejects_a_replacement() {
     let (identity, alternate) = encrypted_profile(&home);
     let passphrase = ("SSH private key passphrase", "jump fixture passphrase\r");
     let mut browser = Browser::new(home.command(), b"\x1b[?1049l");
-    browser.until(&[OPEN[0], OPEN[1], passphrase, ("SSH read-only", "")]);
+    browser.until(&[OPEN[0], OPEN[1], passphrase, ("SSH files", "")]);
     completed_listing(&mut listings, "initial", HOME).await;
 
     fixture_key(2)
@@ -126,7 +126,7 @@ pub(crate) async fn agent_recovery_does_not_fall_back_to_a_private_key(
     let identity = home.root.path().join(".ssh/first-key");
     fs::remove_file(&identity).unwrap();
     let mut browser = Browser::new(home.command(), b"\x1b[?1049l");
-    browser.until(&[OPEN[0], OPEN[1], ("SSH read-only", "")]);
+    browser.until(&[OPEN[0], OPEN[1], ("SSH files", "")]);
     let key = fixture_key(2);
     agent.remove_identity(key.public_key()).await.unwrap();
     key.write_openssh_file(identity, LineEnding::LF).unwrap();

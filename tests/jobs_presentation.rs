@@ -27,25 +27,7 @@ fn fixture() -> (tempfile::TempDir, App) {
             .operands
             .iter()
             .enumerate()
-            .map(|(i, e)| EntryResult {
-                source: e.local_path().clone(),
-                destination: Some(root.path().join(format!("unique-trash-{i}"))),
-                kind: e.kind,
-                outcome: Outcome::Completed,
-                bytes: e.size.unwrap(),
-                checksum_verified: false,
-                created_directory: false,
-                recovery: None,
-                detail: format!("native validation record {i}"),
-                trash: Some(TrashResult {
-                    receipt: Receipt::Linux(LinuxReceipt {
-                        path: root.path().join(format!("unique-trash-{i}")),
-                        info: root.path().join(format!("unique-info-{i}.trashinfo")),
-                    }),
-                    validated_files: 1,
-                    validated_directories: 0,
-                }),
-            })
+            .map(|(i, entry)| trash_entry(root.path(), i, entry))
             .collect(),
     };
     let mut app = App::new(root.path().into());
@@ -56,7 +38,7 @@ fn fixture() -> (tempfile::TempDir, App) {
         plan,
         options: Default::default(),
         state: JobState::Completed,
-        record: Some(record),
+        record: Some(record.into()),
         progress: None,
         started: app.now,
         finished: Some(app.now),
@@ -64,6 +46,35 @@ fn fixture() -> (tempfile::TempDir, App) {
     });
     app.operations.show_history = true;
     (root, app)
+}
+
+fn trash_entry(
+    root: &std::path::Path,
+    i: usize,
+    e: &terminal_file_manager::fs::Entry,
+) -> EntryResult {
+    EntryResult {
+        source: e.local_path().clone().into(),
+        destination: Some(root.join(format!("unique-trash-{i}")).into()),
+        kind: e.kind,
+        outcome: Outcome::Completed,
+        bytes: e.size.unwrap(),
+        checksum_verified: false,
+        destination_committed: false,
+        created_directory: false,
+        retry_directory: None,
+        inspection: None,
+        recovery: None,
+        detail: format!("native validation record {i}"),
+        trash: Some(TrashResult {
+            receipt: Receipt::Linux(LinuxReceipt {
+                path: root.join(format!("unique-trash-{i}")),
+                info: root.join(format!("unique-info-{i}.trashinfo")),
+            }),
+            validated_files: 1,
+            validated_directories: 0,
+        }),
+    }
 }
 
 fn draw(app: &App, width: u16, height: u16) -> (String, ui::Geometry) {
@@ -150,6 +161,44 @@ fn evidence_toggle_is_reversible_and_keeps_each_receipt_and_full_source() {
     assert_eq!(c.app.operations.scroll, 0);
 }
 
+#[test]
+fn evidence_pages_cover_all_rows_at_twenty_four_lines() {
+    let (root, mut app) = fixture();
+    app.operations.jobs_evidence = true;
+    let mut c = Controller::new(
+        app,
+        Bindings::new(&Default::default()).unwrap(),
+        Default::default(),
+    );
+    let (_, initial) = draw(&c.app, 100, 24);
+    let limit = initial.operation_scroll_limit;
+    assert!(limit > 14);
+    let columns = initial
+        .operation_controls
+        .iter()
+        .find_map(|control| {
+            matches!(control.target, OperationTarget::Job(_)).then_some(control.area.width)
+        })
+        .unwrap();
+    let mut evidence = String::new();
+    for start in (0..limit).step_by(7).chain([limit]) {
+        let (text, geometry) = draw(&c.app, 100, 24);
+        evidence.push_str(&text);
+        assert_eq!(c.app.operations.scroll, start);
+        key(&mut c, &geometry, KeyCode::PageDown);
+        assert_eq!(c.app.operations.scroll, (start + 7).min(limit));
+    }
+    assert_receipts(&root, &evidence, columns);
+    for start in std::iter::successors(Some(limit), |offset| {
+        (*offset > 0).then_some(offset.saturating_sub(7))
+    }) {
+        let geometry = ui::geometry(&c.app, Rect::new(0, 0, 100, 24));
+        assert_eq!(c.app.operations.scroll, start);
+        key(&mut c, &geometry, KeyCode::PageUp);
+        assert_eq!(c.app.operations.scroll, start.saturating_sub(7));
+    }
+}
+
 fn key(c: &mut Controller, g: &ui::Geometry, code: KeyCode) {
     c.handle(
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE)),
@@ -189,8 +238,9 @@ fn non_success_safety_and_next_action_survive_scrolling_and_narrow_sizes() {
     ] {
         let job = &mut app.operations.history[0];
         job.state = state;
-        job.record.as_mut().unwrap().entries[0].outcome = outcome;
-        job.record.as_mut().unwrap().entries[0].detail = "recorded failure reason".into();
+        std::sync::Arc::make_mut(job.record.as_mut().unwrap()).entries[0].outcome = outcome;
+        std::sync::Arc::make_mut(job.record.as_mut().unwrap()).entries[0].detail =
+            "recorded failure reason".into();
         for (width, height) in [(40, 15), (80, 24), (120, 40), (300, 100)] {
             for evidence in [false, true] {
                 app.operations.jobs_evidence = evidence;
@@ -232,6 +282,8 @@ fn selection_resets_detail_scroll_and_leaves_enter_conflict_routing_intact() {
         event: terminal_file_manager::operations::Event::Conflict {
             source: Box::new(entry.clone()),
             destination: Box::new(entry),
+            paths: None,
+            replace_available: true,
             newer_available: false,
         },
     });
@@ -253,10 +305,10 @@ fn source_root_elision_keeps_rows_relative_and_native_identities_unchanged() {
         .plan
         .operands
         .iter_mut()
-        .zip(&mut job.record.as_mut().unwrap().entries)
+        .zip(&mut std::sync::Arc::make_mut(job.record.as_mut().unwrap()).entries)
     {
         operand.path = Some(root.join(&operand.name));
-        result.source = operand.local_path().clone();
+        result.source = operand.local_path().clone().into();
     }
     let (text, geometry) = draw(&app, 80, 24);
     assert!(text.contains("…"), "{text}");
@@ -281,8 +333,11 @@ fn summary_does_not_describe_links_as_regular_files_or_show_their_size() {
     let job = &mut app.operations.history[0];
     job.plan.operands.truncate(1);
     job.plan.operands[0].kind = terminal_file_manager::fs::EntryKind::Link;
-    job.record.as_mut().unwrap().entries.truncate(1);
-    job.record.as_mut().unwrap().entries[0].kind = terminal_file_manager::fs::EntryKind::Link;
+    std::sync::Arc::make_mut(job.record.as_mut().unwrap())
+        .entries
+        .truncate(1);
+    std::sync::Arc::make_mut(job.record.as_mut().unwrap()).entries[0].kind =
+        terminal_file_manager::fs::EntryKind::Link;
     let (text, _) = draw(&app, 80, 24);
     assert!(text.contains("1 entry trashed"));
     assert!(text.contains("@  file-0.txt"), "{text}");
@@ -357,8 +412,8 @@ fn evidence_preserves_invalid_native_bytes_and_escapes_terminal_controls() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     let (_root, mut app) = fixture();
     let native = std::path::PathBuf::from(OsString::from_vec(b"/source/bad-\xff\x1b".to_vec()));
-    let record = app.operations.history[0].record.as_mut().unwrap();
-    record.entries[0].source = native.clone();
+    let record = std::sync::Arc::make_mut(app.operations.history[0].record.as_mut().unwrap());
+    record.entries[0].source = native.clone().into();
     record.entries[0].outcome = Outcome::Failed;
     record.entries[0].detail = "recorded error \u{1b} \u{202e}".into();
     app.operations.history[0].state = JobState::Partial;
@@ -374,7 +429,7 @@ fn evidence_preserves_invalid_native_bytes_and_escapes_terminal_controls() {
     assert!(!all.contains('\u{1b}'));
     assert_eq!(
         app.operations.history[0].record.as_ref().unwrap().entries[0].source,
-        native
+        native.into()
     );
 }
 

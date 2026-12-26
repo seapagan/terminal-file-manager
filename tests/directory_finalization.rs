@@ -89,7 +89,7 @@ fn directory_remove_failure_never_discards_completed_children_or_retries_a_forei
     let target = root.path().join("target/source");
     let mut injected = false;
     let record = execute(&plan, Options { checksum: true }, &false.into(), |event| {
-        if matches!(event, Event::Progress { stage: Stage::Removing, source: ref path, .. } if path == &source)
+        if matches!(event, Event::Progress { stage: Stage::Removing, source: ref path, .. } if path.as_local() == Some(source.as_path()))
         {
             assert!(!source.join("child").exists());
             fs::write(source.join("late arrival"), b"unrelated bytes").unwrap();
@@ -121,7 +121,7 @@ fn cancellation_after_child_removal_is_a_proven_retained_directory_partial() {
     let source = root.path().join("source");
     let cancel = AtomicBool::new(false);
     let record = execute(&plan, Options::default(), &cancel, |event| {
-        if matches!(event, Event::Progress { stage: Stage::Removing, source: ref path, .. } if path == &source)
+        if matches!(event, Event::Progress { stage: Stage::Removing, source: ref path, .. } if path.as_local() == Some(source.as_path()))
         {
             assert!(!source.join("child").exists());
             cancel.store(true, Ordering::Relaxed);
@@ -143,7 +143,7 @@ fn source_replacement_after_completed_children_remains_unknown_and_quarantined()
     let source = root.path().join("source");
     let held = root.path().join("original-directory");
     let record = execute(&plan, Options::default(), &false.into(), |event| {
-        if matches!(event, Event::Progress { stage: Stage::Removing, source: ref path, .. } if path == &source)
+        if matches!(event, Event::Progress { stage: Stage::Removing, source: ref path, .. } if path.as_local() == Some(source.as_path()))
         {
             assert!(!source.join("child").exists());
             fs::rename(&source, &held).unwrap();

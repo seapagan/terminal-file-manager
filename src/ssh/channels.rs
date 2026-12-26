@@ -119,3 +119,29 @@ impl Drop for Unclaimed {
         }
     }
 }
+
+pub(super) fn channel_open_error(error: io::Error) -> io::Error {
+    use russh::{ChannelOpenFailure, Error};
+    let kind = match error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<Error>())
+    {
+        Some(Error::ChannelOpenFailure(
+            ChannelOpenFailure::ResourceShortage | ChannelOpenFailure::ConnectFailed,
+        )) => io::ErrorKind::ResourceBusy,
+        Some(
+            Error::Disconnect
+            | Error::HUP
+            | Error::NotAuthenticated
+            | Error::UnknownKey
+            | Error::KeyChanged { .. }
+            | Error::WrongServerSig
+            | Error::SendError
+            | Error::KeepaliveTimeout
+            | Error::InactivityTimeout
+            | Error::ConnectionTimeout,
+        ) => io::ErrorKind::ConnectionAborted,
+        _ => return error,
+    };
+    io::Error::new(kind, error)
+}

@@ -55,6 +55,7 @@ fn cancelled_copy(root: &Path, destination: &Path, operation: Operation) {
             ..
         } = event
         {
+            let destination = destination.as_local().unwrap();
             let nested = destination.parent().unwrap();
             observed = Some((
                 mode(nested),

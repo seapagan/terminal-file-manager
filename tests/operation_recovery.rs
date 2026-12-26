@@ -120,7 +120,8 @@ fn recursive_reconciliation_retains_parents_until_their_unknown_children_are_res
             ..
         } = event
         {
-            let path = stage_directory(destination.parent().unwrap()).join("external");
+            let path =
+                stage_directory(destination.as_local().unwrap().parent().unwrap()).join("external");
             fs::write(&path, "preserve").unwrap();
             foreign = Some(path);
         }

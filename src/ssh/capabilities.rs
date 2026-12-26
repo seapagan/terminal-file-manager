@@ -2,6 +2,7 @@
 mod capacity;
 mod exec;
 mod protocol;
+pub(crate) mod trash;
 
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use tokio::sync::{oneshot, watch};
 
 use super::Session;
 pub(crate) use capacity::Evidence;
+pub(crate) use capacity::TransferGuard;
 pub(super) use capacity::{Capacity, Slot, Work};
 #[cfg(test)]
 pub(crate) use exec::Tools;
@@ -35,6 +37,10 @@ pub(crate) enum Check<T> {
 }
 
 impl Session {
+    pub(crate) fn prioritize_transfer(&self) -> TransferGuard {
+        self.capacity.prioritize_transfer()
+    }
+
     pub(crate) fn usable_session_slots(&self) -> usize {
         self.capacity.usable()
     }

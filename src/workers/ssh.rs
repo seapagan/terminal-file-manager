@@ -73,7 +73,12 @@ pub(super) struct Attempt {
 }
 
 impl Pool {
-    pub(crate) fn connect_ssh(&mut self, request: Connect, reconnect: Option<usize>) {
+    pub(crate) fn connect_ssh(
+        &mut self,
+        request: Connect,
+        reconnect: Option<usize>,
+        allow_group_writable_config: bool,
+    ) {
         let previous = reconnect.and_then(|pane| self.sftp[pane].clone());
         if let Some(previous) = &previous {
             self.stop_recovery(previous);
@@ -96,7 +101,13 @@ impl Pool {
         let candidates = [first, second];
         let retirement = self.retirement();
         let result = runtime.spawn(open(
-            request, cancelled, exchange, candidates, retirement, previous,
+            request,
+            cancelled,
+            exchange,
+            candidates,
+            retirement,
+            previous,
+            allow_group_writable_config,
         ));
         self.ssh_attempt = Some(Attempt {
             cancel: Some(cancel),
@@ -145,6 +156,12 @@ impl Pool {
         if let Some(session) = &self.sftp[pane] {
             session.discover(self.runtime.as_ref().expect("live runtime").handle());
         }
+    }
+
+    pub(crate) fn sftp_listing_waits_for_bulk(&self, pane: usize) -> bool {
+        self.sftp[pane]
+            .as_ref()
+            .is_some_and(|session| session.sftp_listing_waits_for_bulk())
     }
 
     pub(crate) fn ssh_capabilities(&self, pane: usize) -> crate::ssh::capabilities::Capabilities {
@@ -301,6 +318,7 @@ async fn open(
     candidates: Candidates,
     retirement: Retire,
     previous: Option<Arc<Connection>>,
+    allow_group_writable_config: bool,
 ) -> ResultSlot {
     if let Some(previous) = previous {
         return tokio::select! {
@@ -315,7 +333,7 @@ async fn open(
     let (session, endpoint) = tokio::select! {
         biased;
         _ = &mut cancelled => return None,
-        result = authenticate(request, exchange, candidates, retirement) => match result {
+        result = authenticate(request, exchange, candidates, retirement, allow_group_writable_config) => match result {
             Ok(session) => session,
             Err(error) => return Some(Err(error)),
         },
@@ -338,8 +356,9 @@ async fn authenticate(
     exchange: Exchange,
     candidates: Candidates,
     retirement: Retire,
+    allow_group_writable_config: bool,
 ) -> Result<(Arc<Connection>, Endpoint), String> {
-    let (host, home, auth) = file_work(move || resolve(request))
+    let (host, home, auth) = file_work(move || resolve(request, allow_group_writable_config))
         .await
         .map_err(|e| e.to_string())?;
     let endpoint = host.destination.endpoint.clone();
@@ -352,12 +371,14 @@ async fn authenticate(
     Ok((connection, endpoint))
 }
 
-fn resolve(request: Connect) -> io::Result<(config::Route, PathBuf, Auth)> {
+fn resolve(
+    request: Connect,
+    allow_group_writable_config: bool,
+) -> io::Result<(config::Route, PathBuf, Auth)> {
     let home = key_picker::home()?;
     let route = match request.target {
-        Target::OpenSsh(alias) => {
-            config::Config::local(&home)?.resolve_route(&alias, &request.auth)?
-        }
+        Target::OpenSsh(alias) => config::Config::local(&home, allow_group_writable_config)?
+            .resolve_route(&alias, &request.auth)?,
         Target::Manual(endpoint) | Target::Managed(endpoint, _) => config::Route {
             jumps: Vec::new(),
             destination: config::Direct {
@@ -372,6 +393,7 @@ fn resolve(request: Connect) -> io::Result<(config::Route, PathBuf, Auth)> {
                 auth_policy: config::AuthPolicy::default(),
                 key_policy: config::KeyPolicy::default(),
                 preferred: russh::Preferred::DEFAULT,
+                symlink_order: None,
             },
         },
     };

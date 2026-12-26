@@ -1,5 +1,6 @@
 //! Bounded I/O lanes for listings, parent identity lookups, metadata and totals.
 mod ssh;
+pub(crate) use ssh::Connection;
 pub(crate) use ssh::{ConnectResult, RecoveryEvent};
 
 use crate::{
@@ -169,6 +170,26 @@ impl Pool {
             #[cfg(test)]
             before_sftp: None,
         })
+    }
+
+    pub(crate) fn operation_lease(&self, pane: usize) -> Option<Arc<Connection>> {
+        self.sftp
+            .get(pane)?
+            .as_ref()
+            .filter(|session| !session.is_closed())
+            .cloned()
+    }
+
+    pub(crate) fn operation_runtime(&self) -> Option<tokio::runtime::Handle> {
+        self.runtime
+            .as_ref()
+            .map(|runtime| runtime.handle().clone())
+    }
+
+    pub(crate) fn operation_leases(&self) -> Vec<Arc<Connection>> {
+        (0..self.sftp.len())
+            .filter_map(|pane| self.operation_lease(pane))
+            .collect()
     }
 
     /// Attach a borrowed session for integration tests that also inspect the same session.

@@ -1,5 +1,7 @@
 use crate::fs::{Entry, EntryKind};
-use std::path::PathBuf;
+use std::{path::Path, sync::Arc};
+
+use super::OperationPath;
 
 /// Stronger verification is opt-in; metadata never proves byte equality.
 #[derive(Clone, Copy, Debug, Default)]
@@ -11,9 +13,19 @@ pub struct Options {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stage {
     Reading,
+    Transferring,
+    Verifying,
+    Publishing,
     Verified,
     Committed,
     Removing,
+}
+
+/// Observed payload rate and remaining transfer time.
+#[derive(Clone, Copy, Debug)]
+pub struct TransferEstimate {
+    pub bytes_per_second: f64,
+    pub seconds_remaining: f64,
 }
 
 /// Conflict responses are scoped by the worker to one job and conflict class.
@@ -22,6 +34,7 @@ pub enum Decision {
     Skip,
     Replace,
     KeepBoth,
+    RenameDestination(String),
     Newer,
     Cancel,
     All(Box<Decision>),
@@ -35,16 +48,62 @@ pub enum Event {
         payload: Box<Entry>,
     },
     Progress {
-        source: PathBuf,
-        destination: PathBuf,
+        source: Arc<OperationPath>,
+        destination: Arc<OperationPath>,
         stage: Stage,
         bytes: u64,
+        estimate: Option<TransferEstimate>,
     },
+    ReserveDestination(OperationPath),
     Conflict {
         source: Box<Entry>,
         destination: Box<Entry>,
+        paths: Option<Box<[super::OperationPath; 2]>>,
+        replace_available: bool,
         newer_available: bool,
     },
+    DestinationName {
+        source: Box<Entry>,
+        reason: String,
+        text: String,
+        win32_remote: bool,
+        editor: crate::editor::Editor,
+    },
+}
+
+pub(crate) fn destination_name_error(text: &str, win32_remote: bool) -> Option<&'static str> {
+    if win32_remote {
+        crate::fs::win32_name_error(text)
+    } else {
+        super::plan::file_name_error(text.as_ref())
+    }
+}
+
+impl Event {
+    pub(super) fn native_progress(
+        source: &Path,
+        destination: &Path,
+        stage: Stage,
+        bytes: u64,
+    ) -> Self {
+        Self::Progress {
+            source: Arc::new(source.to_path_buf().into()),
+            destination: Arc::new(destination.to_path_buf().into()),
+            stage,
+            bytes,
+            estimate: None,
+        }
+    }
+
+    pub(crate) fn destination_is_protected(&self) -> bool {
+        matches!(
+            self,
+            Self::Conflict {
+                replace_available: false,
+                ..
+            }
+        )
+    }
 }
 
 /// Source retention and unknown outcomes are distinct from completed moves.
@@ -78,18 +137,89 @@ impl Outcome {
 #[derive(Clone, Debug)]
 pub struct EntryResult {
     pub trash: Option<TrashResult>,
-    pub recovery: Option<Box<super::Recovery>>,
-    pub source: PathBuf,
-    pub destination: Option<PathBuf>,
+    pub recovery: Option<super::Recovery>,
+    pub source: super::OperationPath,
+    pub destination: Option<super::OperationPath>,
     pub kind: EntryKind,
     pub outcome: Outcome,
     pub bytes: u64,
     pub checksum_verified: bool,
+    /// The job published this destination even if source cleanup did not complete.
+    pub destination_committed: bool,
     pub created_directory: bool,
+    /// Observed destination for resuming an incomplete directory transfer.
+    pub retry_directory: Option<Box<RetryDirectory>>,
+    pub inspection: Option<Box<super::RecoveryInspection>>,
     pub detail: String,
 }
 
-/// Recursive inventory was validated before the single top-level native move.
+#[derive(Clone, Debug)]
+pub struct RetryDirectory {
+    pub(super) observed: Option<Entry>,
+    pub(super) finalize: bool,
+}
+
+impl EntryResult {
+    pub(super) fn new(source: super::OperationPath, kind: EntryKind) -> Self {
+        Self {
+            source,
+            kind,
+            recovery: None,
+            trash: None,
+            destination: None,
+            outcome: Outcome::Completed,
+            bytes: 0,
+            checksum_verified: false,
+            destination_committed: false,
+            created_directory: false,
+            retry_directory: None,
+            inspection: None,
+            detail: String::new(),
+        }
+    }
+
+    pub(super) fn finish(&mut self, outcome: super::safety::Result<()>) -> bool {
+        if let Err(error) = outcome {
+            self.outcome = error.outcome;
+            self.detail = error.detail;
+        }
+        self.outcome == Outcome::Completed
+    }
+
+    pub(super) fn note(&mut self, detail: &str) {
+        if !self.detail.is_empty() {
+            self.detail.push(' ');
+        }
+        self.detail.push_str(detail);
+    }
+
+    pub(super) fn report_compression(&mut self, source: &Entry, target: Option<&Entry>) {
+        if self.kind != EntryKind::File {
+            return;
+        }
+        let before = super::transfer::compression(source);
+        match (before, target.map(super::transfer::compression)) {
+            (Some(a), Some(Some(b))) if a != b => {
+                self.note("The destination file's NTFS compression differs from the source.");
+            }
+            (Some(true), None) => {
+                self.note("SFTP does not carry the source file's NTFS compression attribute.");
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn source_removal_failed(&mut self, error: super::safety::Failure) {
+        self.outcome = if error.outcome == Outcome::OutcomeUnknown {
+            Outcome::OutcomeUnknown
+        } else {
+            Outcome::CopiedSourceRetained
+        };
+        self.note(&error.detail);
+    }
+}
+
+/// Recursive inventory was validated before the single top-level Trash move.
 #[derive(Clone, Debug)]
 pub struct TrashResult {
     pub receipt: super::trash::Receipt,
@@ -154,12 +284,33 @@ impl Record {
     /// Retained ownership evidence is required for an unknown-outcome inspection.
     pub fn reconcilable(&self) -> bool {
         !self.incident()
-            && self
-                .entries
-                .iter()
-                .any(|entry| entry.outcome == Outcome::OutcomeUnknown && entry.recovery.is_some())
+            && self.entries.iter().any(|entry| {
+                super::recovery::sftp_recovery_pending(entry)
+                    || entry.outcome == Outcome::OutcomeUnknown && entry.recovery.is_some()
+            })
     }
-    /// Unresolved outcomes retain locks and block automatic retry and safe exit.
+    pub(super) fn retains_operands(&self) -> bool {
+        self.entries.iter().any(|entry| match entry.outcome {
+            Outcome::SafetyIncident => true,
+            Outcome::OutcomeUnknown => entry
+                .recovery
+                .as_ref()
+                .and_then(super::Recovery::sftp)
+                .is_none_or(super::SftpRecovery::needs_operand_claims),
+            _ => false,
+        })
+    }
+
+    pub(super) fn retained_sftp_stages(&self) -> impl Iterator<Item = &super::SftpPath> {
+        self.entries.iter().filter_map(|entry| {
+            match entry.recovery.as_ref()?.sftp_stage()?.stage.as_ref()? {
+                super::OperationPath::Sftp(path) => Some(path),
+                super::OperationPath::Local(_) => None,
+            }
+        })
+    }
+
+    /// Unresolved mutation outcomes block retry.
     pub fn unresolved(&self) -> bool {
         self.entries
             .iter()

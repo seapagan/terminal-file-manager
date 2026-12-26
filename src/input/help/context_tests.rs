@@ -182,3 +182,39 @@ fn context_resize_clamps_parent_scroll_and_ends_divider_drag() {
         g.context_help.unwrap().scroll_limit
     );
 }
+
+#[test]
+fn unresolved_sftp_exit_help_describes_report_confirmation() {
+    let mut c = controller();
+    c.app.operations.dialog = Some(Dialog::SftpExit { save: false });
+    let topic = HelpTopic::current(&c.app).unwrap();
+    assert_eq!(topic, HelpTopic::SftpExit);
+    assert_eq!(topic.title(), "SFTP Recovery Exit Help");
+    let text: String = topic
+        .text(&c.app)
+        .iter()
+        .flatten()
+        .map(|fragment| fragment.text())
+        .collect();
+    assert!(text.contains("F10 when enabled to save a private recovery report and exit"));
+    assert!(text.contains("Sent SFTP requests may still complete"));
+    assert!(!text.contains("Cancel safely then exit"));
+}
+
+#[test]
+fn transfer_help_explains_route_selection_and_rename_checksum_limits() {
+    let c = controller();
+    for operation in [
+        crate::operations::Operation::Copy,
+        crate::operations::Operation::Move,
+    ] {
+        let text = HelpTopic::Operation(operation)
+            .text(&c.app)
+            .iter()
+            .flatten()
+            .map(|fragment| fragment.text())
+            .collect::<String>();
+        assert!(text.contains("F4 switches between server-side transfer and client streaming"));
+        assert!(text.contains("Server-side rename has no independent checksum"));
+    }
+}

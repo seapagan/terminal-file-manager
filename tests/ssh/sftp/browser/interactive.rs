@@ -42,7 +42,7 @@ async fn standalone_interactive_obeys_echo_and_sends_both_rounds() {
         ("Answer: *********", "\r"),
         (SECOND.0, "\x1b[200~987654\x1b[201~"),
         ("Answer: ******", "\r"),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     assert!(!output.contains("secret?123"));
     assert!(!output.contains("987654"));
@@ -58,9 +58,9 @@ async fn key_mfa_shares_the_authenticated_transport_with_automatic_login() {
         ("Authentication", &request),
         FIRST,
         SECOND,
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", &format!("{}\r", home.endpoint)),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     for _ in 0..2 {
         expect_event(&mut events, Event::HandleClosed).await;
@@ -87,7 +87,7 @@ async fn mfa_accepts_an_answer_after_the_former_transport_idle_deadline() {
     // Cross the old 20-second transport limit while the second answer is pending.
     tokio::time::sleep(Duration::from_secs(21)).await;
     browser.send(SECOND.1.as_bytes());
-    browser.finish(&[("SSH read-only", "q")]);
+    browser.finish(&[("SSH files", "q")]);
     peer.server_finished().await.unwrap();
 }
 
@@ -102,7 +102,7 @@ async fn interactive_rejection_does_not_open_an_sftp_pane() {
         ("SSH server rejected the credentials", "\x1b"),
         ("local-marker", "q"),
     ]);
-    assert!(!rendered_contains(&output, "SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH files"));
     let _ = peer.server_finished().await;
 }
 
@@ -125,9 +125,9 @@ async fn interactive_recovery_authenticates_again_and_restores_both_panes() {
         ("Authentication", &key),
         FIRST,
         SECOND,
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", &reuse),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     assert_eq!(proxy.attempts(), 1);
     proxy.change(Route::Relay);
@@ -158,7 +158,7 @@ pub(crate) async fn agent_completes_mfa() {
         ),
         FIRST,
         SECOND,
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     peer.server_finished().await.unwrap();
 }
@@ -184,7 +184,7 @@ pub(crate) async fn automatic_prefers_agent_over_encrypted_key() {
             ("Authentication", &format!("{host}\r")),
             FIRST,
             SECOND,
-            ("SSH read-only", "q"),
+            ("SSH files", "q"),
         ]);
         assert!(!rendered_contains(&output, "SSH private key passphrase"));
     }
@@ -194,7 +194,7 @@ pub(crate) async fn automatic_prefers_agent_over_encrypted_key() {
         ("SSH private key passphrase", "fixture-key-passphrase\r"),
         FIRST,
         SECOND,
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     peer.server_finished().await.unwrap();
 }
@@ -217,7 +217,7 @@ async fn alias_disabling_interactive_refuses_a_second_factor() {
         ("local-marker", "q"),
     ]);
     assert!(!rendered_contains(&output, "One-time code"));
-    assert!(!rendered_contains(&output, "SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH files"));
     let _ = peer.server_finished().await;
 }
 
@@ -231,7 +231,7 @@ async fn automatic_reuse_rechecks_trust_and_rejects_a_changed_host_key() {
         ("Authentication", &request),
         FIRST,
         SECOND,
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     write_hashed_host(
         &home.known_hosts(),
@@ -269,9 +269,9 @@ async fn automatic_prefers_configured_password_and_reuses_its_live_session() {
         ("local-marker", "\x1bs"),
         ("Authentication", "lab\r"),
         ("SSH password authentication", &format!("{PASSWORD}\r")),
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", "lab\r"),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     for _ in 0..2 {
         expect_event(&mut received, Event::HandleClosed).await;
@@ -300,7 +300,7 @@ async fn automatic_tries_password_after_an_unavailable_key() {
         ("local-marker", "\x1bs"),
         ("Authentication", "lab\r"),
         ("SSH password authentication", &format!("{PASSWORD}\r")),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     expect_event(&mut received, Event::HandleClosed).await;
     expect_event(&mut received, Event::SubsystemEnded).await;
@@ -320,9 +320,9 @@ async fn automatic_never_guesses_between_different_live_authentication_identitie
     home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", &key),
-        ("SSH read-only", "\x1bl"),
+        ("SSH files", "\x1bl"),
         ("Go to directory", "\x1b[H\r"),
         ("root-marker", "\x1bs"),
         ("SSH connection", "\t\r"),
@@ -350,7 +350,7 @@ async fn automatic_discovers_a_default_key_without_an_agent() {
         ("Authentication", &format!("{}\r", home.endpoint)),
         FIRST,
         SECOND,
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     peer.server_finished().await.unwrap();
 }
@@ -370,9 +370,9 @@ async fn automatic_unlocks_a_default_key_and_reuses_the_authenticated_transport(
         ("SSH private key passphrase", &answer),
         FIRST,
         SECOND,
-        ("SSH read-only", "\t\x1bs"),
+        ("SSH files", "\t\x1bs"),
         ("Authentication", &request),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     assert!(!output.contains(PASSPHRASE));
     for _ in 0..2 {
@@ -420,7 +420,7 @@ async fn automatic_stops_after_an_incorrect_key_passphrase() {
         ("local-marker", "q"),
     ]);
     assert!(!rendered_contains(&output, "SSH password authentication"));
-    assert!(!rendered_contains(&output, "SSH read-only"));
+    assert!(!rendered_contains(&output, "SSH files"));
     let _ = peer.server_finished().await;
 }
 #[cfg(windows)]
@@ -456,7 +456,7 @@ async fn automatic_uses_only_the_fixture_agent_pipe() {
         ("local-marker", "\x1bs"),
         ("Authentication", &format!("{}\r", home.endpoint)),
         ("SSH password authentication", &format!("{PASSWORD}\r")),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     assert_eq!(peer.attempts.load(Ordering::Relaxed), 1);
     expect_event(&mut received, Event::HandleClosed).await;

@@ -261,6 +261,11 @@ must use settings TFM can apply or safely treat as inactive. Executable
 management through `AddKeysToAgent` or `UseKeychain` are refused when enabled.
 `IPQoS` controls packet marking and does not affect TFM's connection policy.
 
+On Unix, TFM checks ownership and rejects world writability on the opened
+configuration file, including each Include target. It permits group write
+access under the OS access controls. Windows checks the opened file's ACL.
+See the [security policy](../SECURITY.md#ssh-configuration-on-unix).
+
 Explicit transport algorithm lists retain the configured order within TFM's
 approved set. An empty intersection is an error. `PubkeyAcceptedAlgorithms`
 restricts offered user keys and RSA signature algorithms. `RequiredRSASize`
@@ -318,11 +323,64 @@ on SFTP-only servers and with one session slot.
 Remote metadata reports available fields, including numeric ownership, link
 targets and canonical paths. The capability probe verifies remote zoxide
 availability; M5 owns ranked loading and navigation. Remote recursive totals
-belong to M6 and remain required for v1. The SFTP backend provides acknowledged
-staging and publication primitives for M4. The merged M3 browser remains
-read-only; M4 must integrate remote mutations with the shared operation safety
-contract. The [M0 dependency handover](m0-dependency-feasibility.md) records
-earlier experiments.
+belong to M6 and remain required for v1.
+
+SFTP publication moves a verified sibling stage into place. TFM prefers
+advertised hardlink for a new name and POSIX rename for an approved replacement.
+If the extension is absent or definitively unsupported, TFM checks the
+destination with LSTAT immediately before standard rename. An existing name
+requires a conflict decision. Replace requires fresh evidence matching the
+approved destination. An inconclusive check stops publication. An uncertain
+mutation keeps recovery evidence and blocks fallback and source removal.
+
+When a later operand reaches an output already published by the same SFTP
+job, choose Keep both, Skip or Cancel. This applies to case aliases even
+after an earlier Replace or Newer decision with Apply to all. Jobs retain
+the chosen destination and publication evidence, including a directory
+created before a child transfer failed.
+
+TFM checks directory spellings when existing case variants could refer to
+the same entry. Two distinct directory entries remain eligible for normal
+conflict review, including distinct hardlink names. A same-entry case rename
+uses the server's POSIX rename when supported. TFM refuses it on Win32
+OpenSSH because some deployments can lose the original entry.
+
+When Win32 OpenSSH reports a regular read handle with mode `0666`, TFM
+compares the type, size, modification time and available ownership against
+the named entry. Named-path checks still compare the reported permissions.
+
+A server can overwrite a file created between LSTAT and rename. OpenSSH uses a
+similar stat-and-rename fallback when server-side hardlink is unavailable.
+SFTPGo issue #2068 documents overwrite on standard rename. This window applies
+to the SFTP fallback. Native local operations keep their no-clobber guarantees.
+Local ↔ SSH copy and move use this publication contract through F5 and F6. Each
+job retains its approved authenticated connection while queued and running. [OpenSSH rename](https://sources.debian.org/src/openssh/1:10.0p1-7~bpo12%2B1/sftp-server.c/#L3411)
+· [SFTPGo #2068](https://github.com/drakkan/sftpgo/issues/2068)
+
+The [M0 dependency handover](m0-dependency-feasibility.md) records earlier
+experiments.
+
+### Native SFTP download access policy
+
+TFM leaves access control to the filesystem that holds the file. Source mode
+and ownership describe access on the SSH server and remain part of source
+revalidation. On Linux, macOS and Windows, new native files and directories
+use the destination's normal creation permissions, including umask and
+inherited ACLs where supported.
+
+TFM creates an empty regular file in the destination parent to acquire that
+access policy, then moves it into owned staging before streaming. Publication
+keeps those permissions and supported file timestamps. A replacement file
+uses the same creation policy, and a directory merge keeps the existing
+directory's permissions. New directories on SSH destinations start private
+and receive their supported final modes after their children finish.
+
+For transfers, TFM validates names using the destination's pathname rules.
+Win32 OpenSSH uses Windows filename rules and accepts the server's
+slash-prefixed drive paths. Unix SFTP destinations retain legal raw names.
+If a name is incompatible, edit the suggested destination name, skip the
+entry or cancel the job. TFM keeps the original source name and reviews
+conflicts at the chosen destination.
 
 ## Local operations and future application contracts
 
@@ -331,7 +389,7 @@ earlier experiments.
 `operations::Plan` captures native operands from the visible working set at
 submission. It rejects pending listings, unresolved ignore-hidden scope and
 changed marked objects. The shared coordinator acquires source-read and
-destructive subtree/object claims together, with at most two active jobs.
+destructive subtree/object claims together, with two active jobs by default.
 Workers revalidate the captured objects; they do not consult later pane state.
 
 The local transfer executor recursively merges directories and stages regular
@@ -349,9 +407,9 @@ hard-link/unlink or cross-volume copy/delete fallback.
 Regular-file transfers coalesce zero sectors into destination holes while
 verifying logical bytes and optional SHA-256. Windows marks only the held owned
 stage sparse when the source has the sparse attribute. Allocation validation
-refuses substantial expansion of a sparse/compressed source before commit.
-This preserves tested sparse space behaviour without promising identical extent
-maps or compression. Destination access and modification times come from held
+refuses substantial expansion of a sparse source before commit. NTFS-compressed
+files transfer as logical bytes and inherit the destination filesystem's
+compression behaviour. Destination access and modification times come from held
 source metadata captured before content reads; timestamps are applied after
 checksum reads. Metadata/allocation failures preserve the source.
 
@@ -533,20 +591,122 @@ residual risk. A successful delete callback with no recycled item is a critical
 incident, never Trash success. Native recoverability tests use owned fixtures and
 supported Shell moves; Linux cross-builds do not establish this native proof.
 
-M4 will use the shared operation queue for local and SFTP transfers. Its active
-limit will come from the existing configuration file at startup, default to two,
-and accept integers from one without an arbitrary application maximum. SSH
-channel admission remains independent. Both same-endpoint client streaming and
-cross-endpoint relay require explicit route approval. Genuine server-to-server
-transfer remains post-v1.
+The shared operation queue runs local, local ↔ SSH, same-endpoint SSH and
+explicit SSH relay transfers. Its active limit comes from configuration and defaults to two.
+SSH channel admission remains independent. Streamed file payloads pass
+through bounded buffers into an exclusive stage. Recursive copies merge directories. Moves recheck each
+committed destination and its source before removal. Incomplete branches
+retain the source directory. Retry skips committed entries and requires the
+original verified endpoint and authentication identity.
 
-The approved M4 exit policy distinguishes active local writers from remote
-requests with unconfirmed outcomes and abandoned stages. Stop local writers,
-bound remote draining and attempt practical reconciliation. If uncertainty
-remains, the manager will explain the known and unknown outcomes and permit
-explicitly confirmed exit with proportionate retained recovery information.
-The existing critical-incident acknowledgement remains in force. This policy
-awaits implementation.
+The SFTP worker walks directory transfers with a stack of frames. Each frame
+holds its child iterator, destination, completion status and pending metadata
+finalisation. The worker resolves one child at a time, then finalises and
+removes each directory after its children complete. The 128-directory bound
+applies without nesting worker futures. Conflict review, retained retry
+destinations and cancellation use the same walk.
+
+The approved endpoint context selects the source or relay destination session
+for both the worker and payload adapter. A regular download opens one scoped
+SFTP exchange for source checks and bytes. Production and payload tests share
+stage reservation, verification, publication and cleanup. The worker transport
+seam still supplies deterministic traversal faults, while the payload seam
+tests request and stage failures. Neither selects another endpoint.
+
+At SFTP writer close, match the open handle and the staged path on file
+type, exact size, modification time and UID/GID. Win32 OpenSSH reports
+permission bits through different APIs for the handle and path. Check
+requested metadata against the closed path and retain that snapshot for
+strict revalidation, including mode, before publication or cleanup.
+
+Same-endpoint operations bind the source and destination to one authenticated
+SSH connection. Eligible moves use a validated server-side rename on the same
+filesystem. Regular-file copies use the SFTP `copy-data` extension when the
+server supports the required semantics. The worker copies into an owned
+destination-side stage and uses the existing verification, conflict and
+publication rules. A server-side move still checks source, ancestry and
+destination evidence and records an uncertain rename reply for recovery.
+
+When TFM can offer client streaming, the approval identifies the route before
+the job starts. Shift cannot skip that approval. The plan retains the route,
+destination and verification options. A material route or destination change
+requires a fresh approval. TFM discloses when the route cannot provide
+requested SHA-256 verification and preserves the approved verification
+level. A rejected or uncertain request cannot authorise a route change.
+Client streaming uses the connection's channel admission. The same-endpoint
+route must work within a single SFTP slot.
+Relay keeps an independent job lease for each endpoint. The worker acquires
+both existing SSH channel slots in a consistent session order and releases
+the first if it cannot acquire the second. It reads one bounded source chunk
+and waits for the corresponding destination write acknowledgement before
+reading again. The destination owns staging and mutation acknowledgements.
+Optional SHA-256 independently rereads the source and stage through the
+client. For moves, the worker rechecks the published destination and source
+before it removes the source.
+
+Standalone SSH mutations use the same queue, claims, lease and recovery
+records. An approved deletion preview captures the exact subtree without
+following links. The worker rechecks the subtree before deleting children
+before parents. It records each acknowledgement and stops on uncertainty.
+
+For remote permissions, the worker prefers an advertised no-follow operation
+or a validated regular-file handle. It can use standard SETSTAT for files and
+directories after fresh type, target and ancestor checks, including when it
+cannot open an unreadable file. Link permissions require no-follow support.
+Another client can still change the remote pathname between the final check
+and a pathname mutation. SFTP v3 offers no atomic conditional SETSTAT.
+
+Remote Trash uses bounded, read-only Linux discovery and cross-checks the
+account and mount evidence over SFTP. Same-filesystem home Trash takes
+priority. A qualified per-volume store uses a volume-relative restore path.
+TFM claims the source, payload, metadata and any missing setup directories
+through the existing queue. Servers that restrict discovery or expose
+different exec and SFTP filesystem views can still use ordinary SFTP.
+
+TFM exclusively reserves and verifies the matching `.trashinfo` before
+renaming the selected entry into `files/`. The metadata encodes the exact
+original path bytes and records the deletion time using the server's
+UTC offset observed during qualification.
+Rename preserves link identity. As with other SFTP pathname mutations,
+another client can still race the final checks.
+Jobs retains the original path, recovery paths and acknowledged phase when
+a reply is lost. The permanent-deletion offer comes from an unavailable
+qualification result before Trash starts.
+
+TFM resolves the SFTP SYMLINK operand order before it sends a mutation. A
+recognised value from the `symlink-order@rjk.greenend.org.uk` extension takes
+precedence. Next comes `SFTPSymlinkOrder link-first` or
+`SFTPSymlinkOrder target-first` from the selected OpenSSH `Host` stanza.
+For a config shared with system OpenSSH, put `IgnoreUnknown SFTPSymlinkOrder`
+before the first use of that directive. Otherwise TFM uses the authenticated
+destination's SSH identification. OpenSSH, OpenSSH for Windows, Paramiko and
+ProFTPD's mod_sftp select target-first. AsyncSSH selects link-first. TFM refuses
+the entry if it cannot resolve the order. An SSH banner can identify the SSH
+transport even when a different implementation handles its SFTP subsystem.
+
+TFM reads the source link target without resolving it. Unix sends the raw
+target bytes. Windows sends a lossless UTF-8 encoding of the native target
+or refuses the entry. Relative, absolute, and dangling targets keep their spelling.
+An incorrect override can create a link at the target path. TFM sends no
+reversed request after rejection or an uncertain reply.
+
+Reuse the upload ancestry, destination and staging guards. Reserve a private
+sibling, check that it is absent, then create the link there. Verify its type
+and exact target with LSTAT and READLINK. Publish the link itself by rename.
+A new name requires a fresh destination LSTAT, and an explicitly approved
+replacement uses the supported rename semantics. Clean up only with current
+ownership evidence. An uncertain mutation retains exact paths, recovery
+evidence and claims. Recheck the published link and source before a move
+removes the source. File SHA-256 verification and file metadata preservation
+are unavailable for link uploads. SFTP checks and publication remain separate
+operations, so the existing check-to-mutation race limits apply. Native
+publication keeps its no-clobber guarantees.
+
+Safe exit waits for local writers and drains outstanding remote mutations
+within a bounded interval. TFM attempts read-only reconciliation under the
+original claims. If uncertainty remains, explicitly confirmed exit saves a
+private report of the known outcomes and affected paths. The existing
+critical-incident acknowledgement remains in force.
 
 Viewer, search and comparison must remain bounded and cancellable. Incomplete
 or failed scans never prove equality or authorize deletion. Optional

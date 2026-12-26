@@ -36,6 +36,7 @@ pub(super) struct Reader<'a> {
     home: &'a Path,
     local_user: &'a str,
     overrides: (Option<String>, Option<String>),
+    allow_group_writable_config: bool,
     stack: Vec<PathBuf>,
     count: usize,
     needs_final_pass: bool,
@@ -59,12 +60,14 @@ impl<'a> Reader<'a> {
         local_user: &'a str,
         host: Option<&str>,
         (user, port): (Option<&str>, Option<&str>),
+        allow_group_writable_config: bool,
     ) -> Self {
         Self {
             original_host: host.map(str::to_owned),
             home,
             local_user,
             overrides: (user.map(str::to_owned), port.map(str::to_owned)),
+            allow_group_writable_config,
             stack: Vec::new(),
             count: 0,
             needs_final_pass: false,
@@ -109,7 +112,8 @@ impl<'a> Reader<'a> {
             return Ok(());
         };
         #[cfg(any(unix, windows))]
-        permissions::check(&file, source).map_err(|e| at(path, e))?;
+        permissions::check(&file, source, self.allow_group_writable_config)
+            .map_err(|e| at(path, e))?;
         let data =
             files::text(file, 1_048_576, "SSH config exceeds 1 MiB").map_err(|e| at(path, e))?;
         if data.starts_with('\u{feff}') {

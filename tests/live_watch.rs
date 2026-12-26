@@ -436,7 +436,10 @@ fn native_external_writes_during_copy_do_not_retarget_the_frozen_job() {
         }
     };
     assert_eq!(record.entries.len(), 1);
-    assert_eq!(record.entries[0].source, *frozen.local_path());
+    assert_eq!(
+        record.entries[0].source.as_local(),
+        Some(frozen.local_path().as_path())
+    );
     assert_eq!(record.entries[0].outcome, Outcome::Completed);
     assert_eq!(
         std::fs::read(destination.join("external")).unwrap(),

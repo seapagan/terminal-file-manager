@@ -18,10 +18,14 @@ pub(super) fn capture(entry: &Entry) -> io::Result<HashSet<(u64, u64)>> {
 }
 
 fn directory(entry: &Entry) -> io::Result<HashSet<(u64, u64)>> {
+    #[cfg(test)]
+    DIRECTORY_SCANS.with(|count| count.set(count.get() + 1));
     let guard = safety::Parents::capture(entry.local_path())
         .map_err(|error| io::Error::other(error.detail))?;
     #[cfg(target_os = "linux")]
-    let namespace = std::fs::read("/proc/self/mountinfo")?;
+    let root = super::namespace(entry.local_path())?;
+    #[cfg(target_os = "linux")]
+    let namespace = inventory_mounts(&root)?;
     let mounts = Mounts::capture(Operation::Delete)?;
     let mut objects = HashSet::new();
     scan(
@@ -34,10 +38,22 @@ fn directory(entry: &Entry) -> io::Result<HashSet<(u64, u64)>> {
         .validate()
         .map_err(|error| io::Error::other(error.detail))?;
     #[cfg(target_os = "linux")]
-    if std::fs::read("/proc/self/mountinfo")? != namespace {
+    if inventory_mounts(&root)? != namespace {
         return Err(invalid("Mount namespace changed during alias inventory"));
     }
     Ok(objects)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(in crate::operations) static DIRECTORY_SCANS: std::cell::Cell<usize> = const {
+        std::cell::Cell::new(0)
+    };
+}
+
+#[cfg(target_os = "linux")]
+fn inventory_mounts(root: &Path) -> io::Result<std::collections::BTreeSet<Vec<u8>>> {
+    super::super::mounts::inventory_mounts(&std::fs::read("/proc/self/mountinfo")?, root)
 }
 
 fn scan(
@@ -83,4 +99,26 @@ fn children(
         )?;
     }
     Ok(())
+}
+
+pub(super) fn blocked_native_tree(coordinator: &Coordinator, plan: &Plan) -> bool {
+    if coordinator.claims.is_empty() {
+        return false;
+    }
+    let write = plan.operation != Operation::Copy;
+    plan.operands
+        .iter()
+        .filter(|entry| entry.may_recurse())
+        .filter_map(crate::fs::Entry::native_path)
+        .filter_map(|path| namespace(path).ok())
+        .any(|path| {
+            coordinator
+                .claims
+                .values()
+                .flat_map(|held| &held.claims)
+                .any(|held| {
+                    matches!(held, Claim::Native(held) if (write || held.write)
+                    && (path.starts_with(&held.path) || held.path.starts_with(&path)))
+                })
+        })
 }

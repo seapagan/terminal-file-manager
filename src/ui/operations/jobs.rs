@@ -97,26 +97,11 @@ pub(super) fn details(app: &App) -> Vec<Row> {
         state_role(job.state),
     ));
     if job.active() && job.record.is_some() {
-        rows.push(Row::styled(
-            "Previous result — retained during reconciliation",
-            Role::Warning,
-        ));
+        rows.push(Row::styled("Previous result retained", Role::Warning));
     }
     rows.push(Row::plain(crate::operations::summary(job)));
     rows.extend(route(app, job));
-    if let Some(Event::Progress {
-        source,
-        stage,
-        bytes,
-        ..
-    }) = &job.progress
-    {
-        rows.push(Row::plain(format!(
-            "Last observed stage: {} · {} · {bytes} current-file bytes observed",
-            stage_name(*stage),
-            source.display()
-        )));
-    }
+    add_progress(job, &mut rows);
     rows.extend(disabled(job));
     if let Some(record) = &job.record {
         rows.extend(results(record, &job.plan.operands));
@@ -124,11 +109,39 @@ pub(super) fn details(app: &App) -> Vec<Row> {
     rows
 }
 
+fn add_progress(job: &Job, rows: &mut Vec<Row>) {
+    let Some(Event::Progress {
+        source,
+        destination,
+        stage,
+        bytes,
+        estimate,
+    }) = &job.progress
+    else {
+        return;
+    };
+    rows.push(Row::plain(format!(
+        "Last observed stage: {} · {source} · {}",
+        stage_name(*stage),
+        super::jobs_summary::progress_bytes(*stage, *bytes, *estimate, "observed"),
+    )));
+    if source.as_local().is_none() || destination.as_local().is_none() {
+        rows.push(Row::key_value(
+            "Current destination",
+            destination.to_string(),
+        ));
+    }
+}
+
 fn results(record: &crate::operations::Record, operands: &[crate::fs::Entry]) -> Vec<Row> {
     let mut rows = Vec::new();
     rows.push(Row::plain(format!("Observed bytes: {}", record.bytes())));
-    let root =
-        crate::ui::modal::common_root(record.entries.iter().map(|entry| entry.source.as_path()));
+    let root = crate::ui::modal::common_root(
+        record
+            .entries
+            .iter()
+            .filter_map(|entry| entry.source.as_local()),
+    );
     if let Some(root) = &root {
         rows.push(Row::styled(
             format!("Results from: {}", root.display()),
@@ -137,13 +150,16 @@ fn results(record: &crate::operations::Record, operands: &[crate::fs::Entry]) ->
     }
     let operands: std::collections::HashMap<_, _> = operands
         .iter()
-        .map(|entry| (entry.local_path().as_path(), entry))
+        .filter_map(|entry| Some((entry.native_path()?.as_path(), entry)))
         .collect();
     for entry in &record.entries {
         rows.extend(result(
             entry,
             root.as_deref(),
-            operands.get(entry.source.as_path()).copied(),
+            entry
+                .source
+                .as_local()
+                .and_then(|path| operands.get(path).copied()),
         ));
     }
     rows
@@ -156,26 +172,92 @@ fn route(app: &App, job: &Job) -> Vec<Row> {
         .duration_since(job.started)
         .unwrap_or_default()
         .as_secs();
-    let mut rows = vec![Row::plain(format!(
-        "Route: local → local; elapsed ~{elapsed}s"
-    ))];
+    let route = job.plan.approved_sftp_route();
+    let label = route.map_or("local → local", |(route, _)| route_name(route));
+    let mut rows = vec![Row::plain(format!("Route: {label} · elapsed ~{elapsed}s"))];
     if let Some(id) = job.retry_of {
         rows.push(Row::plain(format!("Retry of job {id}")));
     }
+    rows.extend(standalone_creation(&job.plan).into_iter().flatten());
     rows.extend(content::sources(&job.plan.operands));
-    for operand in &job.plan.operands {
-        rows.push(Row::plain(format!(
-            "Planned source: {}",
-            native_path(operand.local_path())
-        )));
+    if route.is_some() {
+        transfer_paths(&job.plan, &mut rows);
+    } else {
+        rows.extend(job.plan.operands.iter().map(|operand| {
+            Row::plain(format!(
+                "Planned source: {}",
+                native_path(operand.local_path())
+            ))
+        }));
     }
-    if let Some(destination) = &job.plan.destination {
+    if route.is_none()
+        && let Some(destination) = &job.plan.destination
+    {
         rows.push(Row::plain(format!(
             "Destination: {}",
             native_path(destination)
         )));
     }
     rows
+}
+
+pub(super) fn transfer_retry(plan: &crate::operations::Plan, parent: u64) -> Vec<Row> {
+    let (route, options) = plan.approved_sftp_route().expect("SFTP retry");
+    let mut rows = vec![
+        Row::plain(format!(
+            "{} · Retry of job {parent}",
+            content::operation(plan.operation)
+        )),
+        Row::key_value("Route", route_name(route)),
+        Row::key_value(
+            "Verification",
+            if options.checksum {
+                "SHA-256 + metadata"
+            } else {
+                "Metadata"
+            },
+        ),
+    ];
+    transfer_paths(plan, &mut rows);
+    rows
+}
+
+fn transfer_paths(plan: &crate::operations::Plan, rows: &mut Vec<Row>) {
+    for operand in &plan.operands {
+        if let Ok((source, destination)) = plan.operation_paths(operand) {
+            rows.push(Row::key_value("Planned source", source.to_string()));
+            if let Some(destination) = destination {
+                rows.push(Row::key_value("Destination", destination.to_string()));
+            }
+        }
+    }
+}
+
+pub(super) fn standalone_creation(plan: &crate::operations::Plan) -> Option<[Row; 2]> {
+    if !plan.operation.creates_entry() {
+        return None;
+    }
+    let root = crate::operations::OperationPath::Sftp(plan.sftp_mutation_root()?.clone());
+    let name = plan.incoming_name.as_deref()?;
+    Some([
+        Row::key_value("SSH parent", root.to_string()),
+        Row::key_value(
+            "Incoming name",
+            content::remote_name(name.as_encoded_bytes()),
+        ),
+    ])
+}
+
+pub(super) fn route_name(route: crate::operations::SftpRoute) -> &'static str {
+    use crate::operations::SftpRoute;
+    match route {
+        SftpRoute::Upload => "local → SSH",
+        SftpRoute::Download => "SSH → local",
+        SftpRoute::Standalone => "SSH (remote mutation)",
+        SftpRoute::SameEndpoint => "SSH → SSH (server-side)",
+        SftpRoute::SameEndpointStream => "SSH → SSH (client streaming)",
+        SftpRoute::Relay => "SSH → SSH (client relay)",
+    }
 }
 
 fn disabled(job: &Job) -> Vec<Row> {
@@ -219,40 +301,38 @@ fn result(
         Outcome::PermanentlyDeleted => Role::Warning,
         _ => Role::Value,
     };
-    let source = root
-        .and_then(|root| entry.source.strip_prefix(root).ok())
-        .unwrap_or(&entry.source);
-    let mut heading = result_heading(entry, source, operand);
+    let mut heading = if let Some(source) = entry.source.as_local() {
+        let relative = root
+            .and_then(|root| source.strip_prefix(root).ok())
+            .unwrap_or(source);
+        result_heading(entry, relative, operand)
+    } else {
+        Row::plain(entry.source.to_string())
+    };
     heading.role = role;
     let mut rows = vec![heading, Row::styled(outcome(entry.outcome), role)];
-    rows.push(Row::plain(format!(
-        "  Source: {}",
-        native_path(&entry.source)
-    )));
-    if let Some(destination) = &entry.destination {
-        rows.push(Row::plain(format!(
-            "  Destination: {}",
-            native_path(destination)
-        )));
-    }
+    rows.extend(evidence_rows(entry));
     rows.push(Row::plain(format!("  {}", entry.detail)));
     if entry.checksum_verified {
         rows.push(Row::plain("  SHA-256 verified"));
-    }
-    if let Some(path) = entry
-        .recovery
-        .as_ref()
-        .and_then(|evidence| evidence.staging_path())
-    {
-        rows.push(Row::styled(
-            format!("  Owned staging checkpoint: {}", native_path(path)),
-            Role::Warning,
-        ));
     }
     if let Some(trash) = &entry.trash {
         rows.extend(trash_evidence(trash));
     }
     rows
+}
+
+fn evidence_rows(entry: &crate::operations::EntryResult) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let evidence: Result<(), std::convert::Infallible> =
+        crate::operations::visit_evidence(entry, |label, value| {
+            rows.push(Row::plain(format!("  {label}: {value}")));
+            Ok(())
+        });
+    match evidence {
+        Ok(()) => rows,
+        Err(never) => match never {},
+    }
 }
 
 fn result_heading(
@@ -290,7 +370,12 @@ fn result_heading(
 
 pub(super) fn phase(job: &Job) -> String {
     if job.active() && job.record.is_some() {
-        format!("Reconciliation · {}", state(job.state))
+        let action = if job.plan.approved_sftp_route().is_some() {
+            "Recovery inspection"
+        } else {
+            "Reconciliation"
+        };
+        format!("{action} · {}", state(job.state))
     } else {
         state(job.state).into()
     }
@@ -337,6 +422,9 @@ pub(super) fn outcome(outcome: Outcome) -> &'static str {
 pub(super) fn stage_name(stage: Stage) -> &'static str {
     match stage {
         Stage::Reading => "Reading",
+        Stage::Transferring => "Transferring",
+        Stage::Verifying => "Verifying",
+        Stage::Publishing => "Publishing",
         Stage::Verified => "Verified",
         Stage::Committed => "Committed",
         Stage::Removing => "Removing source",
@@ -369,6 +457,10 @@ fn trash_evidence(trash: &crate::operations::TrashResult) -> Vec<Row> {
                 native_path(&receipt.info)
             )));
         }
+        Receipt::Sftp { path, info } => {
+            rows.push(Row::plain(format!("  SSH Trash target: {path}")));
+            rows.push(Row::plain(format!("  Recovery metadata: {info}")));
+        }
         Receipt::Mac { path: Some(path) } => {
             rows.push(Row::plain(format!(
                 "  Native Trash target: {}",
@@ -385,6 +477,9 @@ fn trash_evidence(trash: &crate::operations::TrashResult) -> Vec<Row> {
     }
     rows
 }
+
+#[cfg(test)]
+mod tests;
 
 fn windows_receipt(
     parsing_name: Option<&[u16]>,

@@ -2,6 +2,8 @@
 param(
     [switch] $IsolatedPassword,
     [switch] $HostedPassword,
+    [switch] $Writable,
+    [switch] $CompareWindowsProfile,
     [Parameter(DontShow)] [string] $IsolatedContract
 )
 
@@ -10,10 +12,17 @@ $PSNativeCommandUseErrorActionPreference = $false
 $passwordUser = 'tfm-native-password'
 $passwordFile = '/run/tfm-native-password'
 
+if ($Writable -and ($IsolatedPassword -or $IsolatedContract)) {
+    throw 'Writable fixture testing requires the native loopback fixture.'
+}
+
 if ($HostedPassword -and ($IsolatedPassword -or $IsolatedContract -or
         -not ($IsMacOS -or $IsWindows) -or $env:GITHUB_ACTIONS -cne 'true' -or
         $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch')) {
     throw 'Hosted password testing requires an explicit dispatch on a disposable GitHub-hosted macOS or Windows runner.'
+}
+if ($CompareWindowsProfile -and (-not $IsWindows -or -not $HostedPassword -or -not $Writable)) {
+    throw 'Windows profile comparison requires the writable disposable Windows fixture.'
 }
 
 function Get-CargoExecutable {
@@ -218,15 +227,45 @@ function Set-FixtureMacSshMembership {
     throw "Expected $Name to be $expected of $group."
 }
 
-function Get-MacFixtureSftpProbe {
-    param([string] $Name, [int] $Port, [string] $Root)
+function Get-FixtureSftpProbe {
+    param([string] $Name, [int] $Port, [string] $Root, [string] $Program = '/usr/bin/sftp',
+        [string] $Config = '/dev/null', [string] $Batch = '/dev/null', [string[]] $Options = @())
     $pin = "$Root/known-hosts-probe"
-    Get-ProcessInfo -Program /usr/bin/sftp -Arguments @(
-        '-F', '/dev/null', '-b', '/dev/null', '-P', "$Port", '-i', "$Root/client",
-        '-o', "UserKnownHostsFile=$pin", '-o', 'GlobalKnownHostsFile=/dev/null',
+    $arguments = @(
+        '-F', $Config, '-b', $Batch, '-P', "$Port", '-i', "$Root/client",
+        '-o', "UserKnownHostsFile=$pin", '-o', "GlobalKnownHostsFile=$Config",
         '-o', 'StrictHostKeyChecking=yes', '-o', 'IdentityAgent=none', '-o', 'IdentitiesOnly=yes',
-        '-o', 'PreferredAuthentications=publickey', '-o', 'ConnectTimeout=5', "$Name@127.0.0.1"
+        '-o', 'PreferredAuthentications=publickey', '-o', 'ConnectTimeout=5'
     )
+    Get-ProcessInfo -Program $Program -Arguments ($arguments + $Options + "$Name@127.0.0.1")
+}
+
+function Initialize-WindowsFixtureSftp {
+    param($Scope, [int] $Port, [string] $Root, [string] $ClientDirectory, [string] $Marker, [switch] $Compare)
+    $config = "$Root/probe-config"
+    [IO.File]::WriteAllText($config, '')
+    $options = @('-S', "$ClientDirectory/ssh.exe")
+    $phases = @('cold')
+    if ($Compare) {
+        $options += '-v'
+        $phases += 'initialized'
+    }
+    foreach ($phase in $phases) {
+        $download = "$Root/probe-marker-$phase"
+        $batch = "$Root/probe-batch"
+        [IO.File]::WriteAllText($batch, "get suite/staging/writable-marker `"$download`"`n")
+        $probe = Get-FixtureSftpProbe -Name $Scope.Name -Port $Port -Root $Root -Program "$ClientDirectory/sftp.exe" -Config $config -Batch $batch -Options $options
+        Write-Output "Stock OpenSSH SFTP starting on the $phase Windows profile."
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        Invoke-Bounded -Info $probe -Seconds 45
+        Write-Output ("Stock OpenSSH SFTP completed on the {0} profile in {1:F2} s." -f $phase, $watch.Elapsed.TotalSeconds)
+        if ([IO.File]::ReadAllText($download) -cne $Marker) { throw 'Stock OpenSSH read an unexpected fixture marker.' }
+        $userProfile = Get-CimInstance -ClassName Win32_UserProfile -Filter "SID = '$($Scope.Sid)'" -OperationTimeoutSec 5
+        if (-not $userProfile -or $userProfile.Special -or $userProfile.LocalPath -ine $Scope.Path) {
+            throw 'Stock OpenSSH did not initialize the registered disposable Windows profile.'
+        }
+        Wait-FixtureWindowsProfileRelease -Scope $Scope
+    }
 }
 
 function Confirm-MacFixtureAuthorization {
@@ -417,6 +456,9 @@ if (-not $IsolatedContract) {
     Push-Location -LiteralPath $checkout
     try {
         $contract = Get-CargoExecutable -Target ssh -CargoArguments @('test', '--no-run', '--test', 'ssh')
+        if ($Writable) {
+            $nativeContract = Get-CargoExecutable -Target terminal_file_manager -CargoArguments @('test', '--no-run', '--lib')
+        }
     }
     finally { Pop-Location }
     if ($IsolatedPassword) {
@@ -427,7 +469,10 @@ if (-not $IsolatedContract) {
 
 # A short Unix path also stays within the ssh-agent socket length limit.
 if ($IsWindows) {
-    $root = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath ("tfm-ssh-" + [Guid]::NewGuid().ToString('N'))
+    $runnerTemp = [IO.Path]::GetTempPath()
+    # The disposable SSH user must be able to LSTAT the fixture's ancestors.
+    $parent = if ($HostedPassword -and $Writable) { [IO.Path]::GetPathRoot($env:SystemRoot) } else { $runnerTemp }
+    $root = Join-Path -Path $parent -ChildPath ("tfm-ssh-" + [Guid]::NewGuid().ToString('N'))
 }
 else {
     $root = & mktemp -d /tmp/tfm-ssh.XXXXXXXX
@@ -556,6 +601,34 @@ try {
         $listener.Stop()
     }
     $config = "$rootPath/sshd_config"
+    $sftpMode = if ($Writable) { '' } else { '-R ' }
+    if ($Writable) {
+        $writableMarker = [Guid]::NewGuid().ToString('N')
+        [IO.Directory]::CreateDirectory("$remote/suite/staging") | Out-Null
+        [IO.File]::WriteAllText("$remote/suite/staging/writable-marker", $writableMarker)
+        if ($IsWindows) {
+            $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
+            Write-Output "Native volume $($drive.Name), filesystem $($drive.DriveFormat)"
+            if ($drive.DriveFormat -cne 'NTFS') { throw 'Writable Windows coverage requires NTFS.' }
+            if ($HostedPassword) {
+                $staging = "$remote/suite/staging"
+                $acl = Get-Acl -LiteralPath $staging
+                $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+                    $windowsAccount.SID, 'Modify', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+                $acl.AddAccessRule($rule)
+                Set-Acl -LiteralPath $staging -AclObject $acl
+            }
+        }
+        elseif ($IsMacOS) {
+            $volume = (& /bin/df -P $root | Select-Object -Last 1) -split '\s+' | Select-Object -First 1
+            $disk = & /usr/sbin/diskutil info $volume
+            Write-Output $disk
+            if ($LASTEXITCODE -ne 0 -or -not ($disk -match 'File System Personality:\s+APFS')) {
+                throw 'Writable macOS coverage requires APFS.'
+            }
+            if ($HostedPassword) { Invoke-FixtureSudo @('/usr/sbin/chown', $user, "$remote/suite/staging") }
+        }
+    }
     $authentication = if ($passwordEnabled) { 'publickey password' } else { 'publickey' }
     $allowPassword = if ($passwordEnabled) { 'yes' } else { 'no' }
     if ($IsolatedContract) { [IO.File]::Copy($passwordFile, "$fixture/password") }
@@ -575,7 +648,7 @@ AllowUsers $user
 DisableForwarding yes
 PermitTTY no
 Subsystem sftp internal-sftp
-ForceCommand internal-sftp -R -d $sftpDirectory
+ForceCommand internal-sftp ${sftpMode}-d $sftpDirectory
 "@ | Set-Content -LiteralPath $config -Encoding utf8NoBOM
     if (-not $IsWindows) {
         $usePam = if ($HostedPassword) { 'yes' } else { 'no' }
@@ -609,6 +682,11 @@ Match LocalPort $restrictedPort
         SSH_AUTH_SOCK = "$rootPath/agent"
         SSH_AGENT_PID = ''
     }
+    if ($Writable) { $environment.TFM_SSH_INTEROP_WRITABLE_MARKER = $writableMarker }
+    if ($IsWindows -and $HostedPassword -and $Writable) {
+        # Read-only comparison with the ancestor chain used in the previous fixture.
+        $environment.TFM_SSH_INTEROP_LEGACY_TEMP = '/' + $runnerTemp.Replace('\', '/').TrimEnd('/')
+    }
     if ($IsWindows) {
         # Win32 OpenSSH needs SYSTEM for public-key logon. Do not touch its service.
         $hostKey = "$fixture/host"
@@ -621,7 +699,7 @@ Match LocalPort $restrictedPort
         if (-not $HostedPassword) { $daemonArguments += ' -E "{0}"' -f $log }
         $action = New-ScheduledTaskAction -Execute $sshd -Argument $daemonArguments -WorkingDirectory $root
         $system = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount
-        $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 3) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         $task = Register-ScheduledTask -TaskName $taskName -Action $action -Principal $system -Settings $settings
         Start-ScheduledTask -InputObject $task
     }
@@ -651,20 +729,50 @@ Match LocalPort $restrictedPort
         throw "Unexpected Win32 OpenSSH preview banner: $banner"
     }
     Wait-OpenSsh -Port $restrictedPort -Server $daemon | Out-Null
-    if ($IsMacOS -and $HostedPassword) {
+    if ($HostedPassword -and ($IsMacOS -or ($IsWindows -and $Writable))) {
         $hostKey = [IO.File]::ReadAllText("$fixture/host.pub").Trim()
         [IO.File]::WriteAllText("$rootPath/known-hosts-probe", "[127.0.0.1]:$port $hostKey`n")
-        $probe = Get-MacFixtureSftpProbe -Name $user -Port $port -Root $rootPath
+    }
+    if ($IsMacOS -and $HostedPassword) {
+        $probe = Get-FixtureSftpProbe -Name $user -Port $port -Root $rootPath
         Confirm-MacFixtureAuthorization -Name $user -Probe $probe -Log $log -MembershipOwned ([ref] $macMembershipOwned)
+    }
+    if ($IsWindows -and $HostedPassword -and $Writable) {
+        # Finish first-logon profile creation before the TFM connection tests.
+        Initialize-WindowsFixtureSftp -Scope $windowsProfileScope -Port $port -Root $rootPath -ClientDirectory $windowsPreview -Marker $writableMarker -Compare:$CompareWindowsProfile
     }
     $scenarios = @(
         'interoperability::authentication', 'interoperability::browsing', 'interoperability::host_identity',
         'interoperability::listings', 'interoperability::recovery', 'interoperability::primitives::read_primitives'
     )
+    if ($Writable -and -not $HostedPassword) {
+        $scenarios += 'interoperability::primitives::staging_primitives'
+        $scenarios += 'interoperability::primitives::native_stream_measurement'
+    }
     $arguments = @('--ignored', '--test-threads=1', '--show-output', '--exact') + $scenarios
     $info = Get-ProcessInfo -Program $contract -Arguments $arguments -Environment $environment
     $scenariosPassed = $false
+    $nativePassed = -not $Writable
     $evidencePassed = -not $passwordEnabled
+    if ($Writable) {
+        try {
+            $nativeScenarios = @(
+                'ssh::sftp::staging::native_characterization::native_filesystem_operations',
+                'ssh::sftp::staging::native_characterization::native_namespace_and_read_handle'
+            )
+            if ($IsMacOS) {
+                $nativeScenarios += 'operations::execute::sftp::payload::download::tests::download_inherits_direct_child_macos_acl'
+            }
+            $nativeArgs = @('--ignored', '--test-threads=1', '--show-output', '--exact') + $nativeScenarios
+            $nativeInfo = Get-ProcessInfo -Program $nativeContract -Arguments $nativeArgs -Environment $environment
+            Invoke-Bounded -Info $nativeInfo -Seconds 45 -ExpectedTests $nativeScenarios.Count
+            $nativePassed = $true
+        }
+        catch {
+            $result = 1
+            [Console]::Error.WriteLine("SSH native characterisation failed: $_")
+        }
+    }
     try {
         Invoke-Bounded -Info $info -Seconds 90 -ExpectedTests $scenarios.Count
         $scenariosPassed = $true
@@ -683,7 +791,7 @@ Match LocalPort $restrictedPort
             [Console]::Error.WriteLine("SSH authentication evidence failed: $_")
         }
     }
-    if ($scenariosPassed -and $evidencePassed) { $result = 0 }
+    if ($scenariosPassed -and $nativePassed -and $evidencePassed) { $result = 0 }
 }
 catch {
     $result = 1
@@ -753,6 +861,9 @@ finally {
     Invoke-FixtureCleanup 'temporary directory' {
         if ($IsWindows) {
             if ([IO.Directory]::Exists($root)) { Remove-Item -LiteralPath $root -Recurse -Force }
+        }
+        elseif ($macAccount) {
+            Invoke-FixtureSudo @('/bin/rm', '-rf', '--', $root)
         }
         else {
             # Native rm preserves filenames that PowerShell cannot decode.

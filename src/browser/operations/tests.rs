@@ -10,7 +10,7 @@ use crossterm::event::{Event as InputEvent, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use std::{fs, path::Path, time::Instant};
 
-fn fixture() -> (tempfile::TempDir, Controller, Queue, Plan) {
+pub(super) fn fixture() -> (tempfile::TempDir, Controller, Queue, Plan) {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir(root.path().join("target")).unwrap();
     fs::write(root.path().join("source"), "approved bytes").unwrap();
@@ -26,7 +26,7 @@ fn fixture() -> (tempfile::TempDir, Controller, Queue, Plan) {
     (root, controller, Queue::new().unwrap(), plan)
 }
 
-fn acknowledge(controller: &mut Controller, queue: &mut Queue, decision: Decision) -> u64 {
+pub(super) fn acknowledge(input: &mut Controller, queue: &mut Queue, decision: Decision) -> u64 {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -39,14 +39,14 @@ fn acknowledge(controller: &mut Controller, queue: &mut Queue, decision: Decisio
             Update::Finished { id, .. } | Update::Preview { id, .. } => Some(*id),
             _ => None,
         };
-        controller.complete_operation(update);
+        input.complete_operation(update);
         if let Some(id) = finished {
             return id;
         }
     }
 }
 
-fn key(controller: &mut Controller, code: KeyCode) {
+pub(super) fn key(controller: &mut Controller, code: KeyCode) {
     let geometry = crate::ui::geometry(&controller.app, Rect::new(0, 0, 120, 30));
     controller.handle(
         InputEvent::Key(KeyEvent::new(code, KeyModifiers::NONE)),
@@ -333,14 +333,14 @@ fn terminal_or_active_jobs_cannot_bypass_retry_and_reconciliation_guards() {
             record.entries[0].outcome = outcome;
             controller.complete_operation(Update::Finished { id: 100, record });
         }
-        assert!(retry(&mut controller, &mut queue, 100).is_err());
-        assert!(reconcile(&mut controller, &mut queue, 100).is_err());
+        assert!(retry(&mut controller, &mut queue, None, 100).is_err());
+        assert!(reconcile(&mut controller, &mut queue, 100, None).is_err());
         assert!(controller.app.operations.dialog.is_none());
         assert_eq!(controller.app.operations.history.len(), 1);
         assert!(queue.next(Duration::ZERO).is_none());
     }
-    assert!(retry(&mut controller, &mut queue, 999).is_err());
-    assert!(reconcile(&mut controller, &mut queue, 999).is_err());
+    assert!(retry(&mut controller, &mut queue, None, 999).is_err());
+    assert!(reconcile(&mut controller, &mut queue, 999, None).is_err());
     assert_eq!(
         fs::read(root.path().join("source")).unwrap(),
         b"approved bytes"
@@ -366,7 +366,7 @@ fn partial_delete(controller: &mut Controller, queue: &mut Queue, root: &Path) {
             stage: Stage::Removing,
             ..
         } = event
-            && source.starts_with(&pending)
+            && source.as_local().unwrap().starts_with(&pending)
         {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -436,13 +436,11 @@ fn affirmative_delete_retry_counts_then_removes_only_unfinished_operands() {
         (record.completed_files(), record.completed_directories()),
         (1, 1)
     );
-    assert!(
-        record
-            .entries
-            .iter()
-            .all(|entry| entry.source.starts_with(root.path().join("pending")))
-    );
-    assert!(!root.path().join("pending").exists());
+    let pending = root.path().join("pending");
+    for entry in &record.entries {
+        assert!(entry.source.as_local().unwrap().starts_with(&pending));
+    }
+    assert!(!pending.exists());
     assert_eq!(
         fs::read(root.path().join("source")).unwrap(),
         b"new occupant of completed path"
@@ -514,3 +512,6 @@ fn delete_retry_cannot_preview_or_authorize_a_replaced_original_root() {
 
 #[path = "reconciliation_summary_tests.rs"]
 mod reconciliation_summary_tests;
+
+#[path = "sftp_exit_tests.rs"]
+pub(super) mod sftp_exit_tests;

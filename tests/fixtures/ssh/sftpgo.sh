@@ -2,6 +2,9 @@
 set -eu
 
 sh /fixture/layout.sh /tmp/tfm-home
+file=/tmp/tfm-home/suite/staging/transfers/attributes-file
+printf 'mode target\000\377\r\n' > "$file"
+chmod 640 "$file"
 cp /fixture/host /tmp/tfm-host
 chmod 600 /tmp/tfm-host
 sftpgo --version

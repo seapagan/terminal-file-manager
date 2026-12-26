@@ -3,11 +3,12 @@ use super::{JoinHandle, PathBuf, Pool, config, file_work, io, key_picker};
 use tokio::runtime::Runtime;
 
 impl Pool {
-    pub(crate) fn duplicate_ssh_host(&mut self, alias: String) {
+    pub(crate) fn duplicate_ssh_host(&mut self, alias: String, allow_group_writable_config: bool) {
         let runtime = self.runtime.as_ref().expect("live runtime");
         stop_file_task(&mut self.ssh_duplicate);
         self.ssh_duplicate = Some(runtime.spawn(file_work(move || {
-            config::Config::local(&key_picker::home()?)?.duplicate(&alias)
+            config::Config::local(&key_picker::home()?, allow_group_writable_config)?
+                .duplicate(&alias)
         })));
     }
 
@@ -18,11 +19,11 @@ impl Pool {
         )
     }
 
-    pub(crate) fn scan_ssh_hosts(&mut self) {
+    pub(crate) fn scan_ssh_hosts(&mut self, allow_group_writable_config: bool) {
         let runtime = self.runtime.as_ref().expect("live runtime");
         stop_file_task(&mut self.ssh_hosts);
-        self.ssh_hosts = Some(runtime.spawn(file_work(|| {
-            config::Config::local(&key_picker::home()?)?.aliases()
+        self.ssh_hosts = Some(runtime.spawn(file_work(move || {
+            config::Config::local(&key_picker::home()?, allow_group_writable_config)?.aliases()
         })));
     }
 

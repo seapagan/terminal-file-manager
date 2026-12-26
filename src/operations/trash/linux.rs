@@ -244,20 +244,11 @@ fn private_directory(path: &Path) -> io::Result<()> {
 }
 
 fn write_info(file: &mut fs::File, path: &Path) -> io::Result<()> {
-    let mut encoded = String::new();
-    for byte in path.as_os_str().as_bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(byte) {
-            encoded.push(char::from(*byte));
-        } else {
-            use std::fmt::Write;
-            write!(encoded, "%{byte:02X}").map_err(io::Error::other)?;
-        }
-    }
-    writeln!(
-        file,
-        "[Trash Info]\nPath={encoded}\nDeletionDate={}",
-        chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")
-    )?;
+    let info = super::metadata::trashinfo(
+        path.as_os_str().as_bytes(),
+        chrono::Local::now().format("%Y-%m-%dT%H:%M:%S"),
+    );
+    file.write_all(info.as_bytes())?;
     file.sync_all()
 }
 

@@ -68,6 +68,21 @@ on settings it cannot apply, including executable `ProxyCommand` and
 port forwarding. TFM saves host definitions without passwords,
 passphrases or MFA answers.
 
+Debian and Ubuntu OpenSSH can accept group-writable SSH configuration files
+when the file's group contains only its owner. On Unix, TFM rejects group-writable
+SSH configuration by default. Run `chmod g-w` on the file named in the error.
+If you trust everyone who can write your user SSH configuration, set the
+following in your [TFM config.toml](#configuration-and-sessions) and restart
+TFM.
+
+```toml
+[ssh]
+allow_group_writable_config = true
+```
+
+The setting covers user configuration and its includes. For details, see
+[SSH configuration on Unix](SECURITY.md#ssh-configuration-on-unix).
+
 **SSH session capacity.** Allow at least four sessions per connection for
 full concurrency (`MaxSessions 4` or higher on OpenSSH). With fewer slots,
 TFM gives browsing priority and queues work. One slot can serve both panes
@@ -88,28 +103,84 @@ another host. If the connection drops, TFM keeps the last listing marked
 stale and retries. Use Alt+s to cancel or reconnect by hand. Enter fresh
 credentials if prompted.
 
-Remote panes are read-only. Browsing needs only SFTP on the server. You can
-navigate and mark remote entries, inspect metadata and copy paths. File
-changes and transfers are local only. Remote ownership appears as numeric IDs
-when available. Recursive directory totals are local only. Remote file
-viewing and editing are planned for later milestones.
+**First connection to Windows OpenSSH.** A newly created Windows account may
+take long enough to initialise its user profile that TFM disconnects before the
+first SFTP listing. If this happens, sign in with the OpenSSH `sftp` client
+using the same account and run `ls`. Once it lists the directory, retry in TFM.
+
+Browsing and transfers need only SFTP on the server. Use **F5** to copy
+between a local pane and an SSH pane, or **F6** to move. A move removes each
+source only after TFM verifies the destination. Remote ownership appears as
+numeric IDs when available. TFM can download readable symbolic links to Unix
+filesystems. TFM uploads the link itself and preserves its target as read
+from the source, including relative, absolute, and dangling targets. Unix keeps
+the raw target bytes. Windows requires a target that TFM can encode as UTF-8
+without loss. TFM uses the order advertised by the SFTP server, then an explicit SSH host
+override, then the order for a recognised server. OpenSSH (including Windows),
+Paramiko and ProFTPD's mod_sftp use target-first. AsyncSSH uses link-first.
+TFM refuses the upload and keeps the source when the order is unknown.
+
+If you know the server's order, set `SFTPSymlinkOrder link-first` or
+`SFTPSymlinkOrder target-first` in the selected `Host` stanza of your SSH
+config. If you share the file with system OpenSSH, put
+`IgnoreUnknown SFTPSymlinkOrder` before the first `SFTPSymlinkOrder` directive.
 
 ## Work with files
 
 File operations use the visible marked entries, or the highlighted entry if
 no marked entries are visible. Hidden or filtered-out marks stay selected but
-are excluded from operations. With two visible local panes, copy and move
-target the other pane. A single entry starts at once, and multiple entries
-ask for confirmation. Shift+F5 and Shift+F6 skip that confirmation. In
-one-pane mode, choose a destination in the dialog. F2 in a transfer dialog
-toggles SHA-256 verification. Matching directories merge. Conflict prompts
-default to **Skip**, including when you use a quick transfer shortcut.
+are excluded from operations. With two visible panes, copy and move target
+the other pane. For local and local ↔ SSH transfers, a single entry starts at
+once and multiple entries ask for confirmation. Shift+F5 and Shift+F6 skip
+that routine confirmation. In one-pane mode, edit the destination in the
+dialog. Press F3 to select the other backend and its connected host. F2 in a
+transfer dialog toggles SHA-256 verification. Matching directories merge.
+Conflict prompts default to **Skip**, including with a quick shortcut.
+If the destination cannot represent a filename, edit the suggested name,
+skip the entry or cancel the job.
+
+Copy and Move transfer the logical contents of NTFS-compressed files. The
+destination filesystem applies its own compression settings. Transfer progress
+shows logical bytes, and Jobs reports known compression differences.
+
+Within the same authenticated SSH endpoint, use **F5** to copy or **F6** to
+move. TFM uses server-side transfers where supported. If TFM offers to
+stream the data through your client, approve that route before starting.
+Shift cannot skip route approval.
+
+Between two connected SSH endpoints, F5 and F6 ask you to approve a client
+relay. Review both endpoints before starting. The file data passes through
+your client. SHA-256 verification reads both remote files back through the
+client.
+
+In **Jobs**, SFTP transfers show acknowledged file bytes and a transfer rate
+and time estimate when enough data has arrived. Verification and publication
+appear as separate stages. If the connection has one usable session slot, a
+directory listing waits for the active SFTP operation to release it. You can
+continue using the local pane or request cancellation while the listing waits.
+
+In an SSH pane, you can create an empty file or directory, rename an entry
+and change permissions where the server supports it. Changing permissions on
+a symbolic link requires server support for changing the link itself.
+For Win32 OpenSSH, use a distinct intermediate name to change only the case
+of an entry's name.
+
+Press **F8** to check whether the selected SSH entries can move to the
+server’s Freedesktop Trash. When Trash is unavailable, you can open a
+separate permanent-deletion preview. Permanent deletion requires its own
+confirmation, including when you use a shortcut.
 
 Review the Trash or permanent-deletion preview before confirming. **Enter
 cancels permanent deletion.** If Windows asks whether to delete an item it
 cannot recycle, choose **No** to keep it. Open **Jobs** with F9 for progress,
-cancellation, retry and outcome checks. An unknown outcome blocks retry and
-ordinary exit until resolved.
+cancellation and retry. SFTP retries keep the original route and destination.
+Confirm retries that use client streaming or relay. If the original destination
+directory has changed, review the destination before starting a new transfer.
+
+In **Jobs**, press **e** for **Evidence** and use **Inspect recovery paths**
+when available. An unresolved outcome blocks retry. If TFM opens the
+recovery exit prompt, press **F10** when enabled to save a private report and
+quit. If saving fails, retry, return to TFM or choose **Exit without report**.
 Notification history (Alt+h or Shift+F9) keeps expired toasts until you quit.
 
 Press `y` to copy names or paths as plain text. For example, `y h f` copies
@@ -220,6 +291,7 @@ owner = false
 | `mouse` | Enable mouse input. Default `true`. |
 | `fuzzy_timestamps`, `owner_display` | Relative times with `true`, dates by default. Owners use `"names"` or `"numeric"`. |
 | `path_hover`, `inactive_pane_border`, `ssh_pane_border` | Hex colours such as `"#70e080"` for path hover, inactive borders and the active SSH border. The SSH border defaults to bright green. |
+| `operation_concurrency` | Active file operation jobs. Default 2, minimum 1. Changes take effect when you restart tfm. |
 | `toast_placement`, `toast_expiry_seconds` | `"top-left"`, `"top-right"`, `"bottom-left"` or `"bottom-right"` (default). Expiry 1–60 seconds, default 5. |
 | `clipboard.osc52_fallback` | Set `osc52_fallback = true` under `[clipboard]` to allow local terminal clipboard fallback. Default `false`. |
 | `pattern_mode`, `pattern_case_sensitive` | Startup pattern defaults. Use `"wildcard"` (default) or `"regex"`, with case sensitivity on by default. |

@@ -123,6 +123,48 @@ fn partial_openssh_discovery_warns_and_keeps_a_valid_alias_selectable() {
     ]);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_tfm_config_can_opt_into_group_writable_ssh_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let peer = Peer::start().await;
+    let home = Home::new(peer.port);
+    let ssh = home.root.path().join(".ssh");
+    let main = ssh.join("config");
+    let include = ssh.join("direct.conf");
+    fs::write(&main, "Include direct.conf\n").unwrap();
+    fs::write(&include, "[ssh]\nallow_group_writable_config = true\n").unwrap();
+    fs::set_permissions(&include, fs::Permissions::from_mode(0o664)).unwrap();
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "group-test\r"),
+        ("Group-writable", "\x1b"),
+        ("local-marker", "q"),
+    ]);
+
+    let settings = home.history().with_file_name("config.toml");
+    fs::write(settings, "[ssh]\nallow_group_writable_config = true\n").unwrap();
+    fs::set_permissions(&main, fs::Permissions::from_mode(0o664)).unwrap();
+    fs::write(
+        &include,
+        format!(
+            "Host group-test\nHostName 127.0.0.1\nPort {}\nUser {USER}\n",
+            peer.port
+        ),
+    )
+    .unwrap();
+    home.run(&[
+        ("local-marker", "\x1bs"),
+        ("Authentication", "\x1bOR"),
+        ("group-test", "group-test\r"),
+        ("SSH host: group-test", "\r"),
+        ("Verify SSH host", "\x1b"),
+        ("local-marker", "q"),
+    ]);
+    let _ = peer.server_finished().await;
+}
+
 #[test]
 fn edits_and_promotes_a_manual_host_without_leaving_duplicate_history() {
     let home = Home::new(2222);
@@ -238,7 +280,7 @@ async fn openssh_alias_uses_an_included_identity_and_its_own_known_hosts() {
     )).unwrap();
     let steps = [("local-marker", "\x1bs"), ("Authentication", "lab\r")];
     let mut first = steps.to_vec();
-    first.extend([("Verify SSH host", "\x1b[D\r"), ("SSH read-only", "q")]);
+    first.extend([("Verify SSH host", "\x1b[D\r"), ("SSH files", "q")]);
     let output = home.run(&first);
     assert!(rendered_contains(&output, "lab-key"));
     let remembered = fs::read_to_string(ssh.join("lab-hosts")).unwrap();
@@ -253,7 +295,7 @@ async fn openssh_alias_uses_an_included_identity_and_its_own_known_hosts() {
         ("Authentication", "\x1bOR"),
         ("lab · OpenSSH", "lb\r"),
         ("Authentication", "\r"),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ];
     assert!(!home.run(&again).contains("Verify SSH host"));
     peer.server_finished().await.unwrap();
@@ -319,7 +361,7 @@ async fn openssh_transport_preferences_apply_during_host_trust_and_authenticatio
         ("local-marker", "\x1bs"),
         ("Authentication", "lab\r"),
         ("Verify SSH host", "\x1b[D\x1b[D\r"),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     expect_event(&mut received, Event::HandleClosed).await;
     expect_event(&mut received, Event::SubsystemEnded).await;
@@ -360,15 +402,15 @@ pub(crate) async fn restricted_agent_uses_only_the_configured_public_key() {
         ("local-marker", "q"),
     ]);
     let transcript = home.run(&rejected);
-    assert!(!rendered_contains(&transcript, "SSH read-only"));
+    assert!(!rendered_contains(&transcript, "SSH files"));
     for (endpoint, mut received) in [("allowed", allowed), ("encrypted", encrypted)] {
         let endpoint = agent(endpoint);
         home.run(&[
             ("local-marker", "\x1bs"),
             ("Authentication", &endpoint),
-            ("SSH read-only", "\t\x1bs"),
+            ("SSH files", "\t\x1bs"),
             ("Authentication", &endpoint),
-            ("SSH read-only", "q"),
+            ("SSH files", "q"),
         ]);
         for _ in 0..2 {
             expect_event(&mut received, Event::HandleClosed).await;

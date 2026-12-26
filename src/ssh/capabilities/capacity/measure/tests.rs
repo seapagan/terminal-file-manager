@@ -112,6 +112,36 @@ async fn expired_measurement_does_not_readmit_on_an_idle_transport() {
 }
 
 #[tokio::test]
+async fn discovery_waits_for_a_foreground_transfer_then_measures_the_same_connection() {
+    timeout(PROBE_TIMEOUT, async {
+        let (opened, mut opens) = mpsc::unbounded_channel();
+        let (closed, mut closes) = mpsc::unbounded_channel();
+        let (client, peer) = start(OneSlot {
+            opened,
+            closed,
+            delay: None,
+            active: None,
+            eof: None,
+            eof_seen: false,
+        })
+        .await;
+        let transfer = client.prioritize_transfer();
+        let mut cancelled = None;
+        let mut discovery = Box::pin(measure(&client, &mut cancelled));
+        polls_pending(&mut discovery).await;
+        assert!(opens.try_recv().is_err());
+        drop(transfer);
+        assert_eq!(discovery.await, Evidence::Usable(1));
+        assert!(opens.try_recv().is_ok());
+        assert!(closes.try_recv().is_ok());
+        client.disconnect().await.unwrap();
+        peer.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn an_unanswered_measurement_gives_browsing_a_recovery_path() {
     for late in [false, true] {
         timeout(PROBE_TIMEOUT, verify_unanswered_measurement(late))
@@ -159,11 +189,11 @@ async fn unanswered_listing(
         _ = &mut measurement => panic!("measurement finished before the server saw its OPEN"),
     };
     let (evidence, listing) = tokio::join!(&mut measurement, client.list_sftp(None));
-    assert_eq!(evidence, Evidence::Inconclusive);
+    assert_eq!(evidence, None);
     let error = listing
         .err()
         .expect("foreground reservation remains uncertain");
-    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(error.kind(), std::io::ErrorKind::ResourceBusy);
     assert!(error.to_string().contains("disconnect and reconnect"));
     assert!(
         opens.try_recv().is_err(),
@@ -319,7 +349,8 @@ async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {
         ..Default::default()
     });
     let peer = tokio::spawn(server::run_stream(config, server_stream, handler));
-    let pin = PinnedHost::Pinned(host_key.clone());
+    let pin = PinnedHost::pinned(host_key.clone());
+    let server_software = Arc::clone(&pin.server_software);
     let mut handle = client::connect_stream(
         pin.config(russh::Preferred::DEFAULT).unwrap().into(),
         client_stream,
@@ -343,6 +374,8 @@ async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {
         direct_endpoint: None,
         host_key,
         authentication: Some(crate::ssh::Authentication::Password),
+        server_software,
+        symlink_order: None,
         key_policy: Default::default(),
         ignore: Default::default(),
     };

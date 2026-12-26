@@ -53,24 +53,19 @@ fn superseded_preview_completion_and_queued_cancellation_release_all_worker_stat
 
 #[test]
 fn reconciliation_without_evidence_keeps_the_original_quarantined_claims() {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("source"), "preserved").unwrap();
-    std::fs::create_dir(root.path().join("target")).unwrap();
-    let plan = Plan::paths(
-        super::super::Operation::Move,
-        vec![root.path().join("source")],
-        Some(root.path().join("target")),
-    )
-    .unwrap();
+    let (root, plan) = recovery_fixture();
     let mut coordinator = Coordinator::default();
     assert!(coordinator.acquire(1, &plan).unwrap());
     coordinator.quarantine(1);
     let mut pending = VecDeque::from([Submission {
         id: 1,
         plan: plan.clone(),
+        leases: Vec::new(),
         options: Options::default(),
         cancel: Arc::new(false.into()),
         preview: false,
+        runtime: None,
+        blocker: None,
         reconciliation: Some(unsuccessful(
             &plan,
             Outcome::OutcomeUnknown,
@@ -97,7 +92,7 @@ fn reconciliation_without_evidence_keeps_the_original_quarantined_claims() {
     assert!(!coordinator.acquire(2, &plan).unwrap());
     assert_eq!(
         std::fs::read(root.path().join("source")).unwrap(),
-        b"preserved"
+        b"original bytes"
     );
 }
 
@@ -126,6 +121,7 @@ impl Driver {
                 tokens: HashMap::new(),
                 handle: None,
                 next_id: 1,
+                admission_limit: 64,
             },
             submissions,
             updates,
@@ -284,3 +280,120 @@ fn queue_owned_reconciliation_releases_quarantine_only_after_owned_cleanup() {
     assert!(target.join("later").is_dir());
     assert!(driver.pending.is_empty());
 }
+
+#[test]
+fn unavailable_sftp_reconciliation_keeps_same_claims_without_touching_source() {
+    let (root, plan, record) = unavailable_sftp_fixture();
+    let mut driver = Driver::new();
+    let pool = crate::workers::Pool::new(Default::default()).unwrap();
+    assert!(driver.coordinator.acquire(7, &plan).unwrap());
+    driver.coordinator.quarantine(7);
+    driver
+        .queue
+        .reconcile_sftp(7, plan.clone(), record, &pool)
+        .unwrap();
+    driver.pump();
+    let record = driver.finish(7);
+    assert!(record.unresolved());
+    let inspection = record.entries[0].inspection.as_deref().unwrap();
+    assert_eq!(
+        inspection.destination.as_ref().unwrap().to_string(),
+        "trusted access unavailable"
+    );
+    assert!(
+        record.entries[0]
+            .detail
+            .contains("publication acknowledgement missing")
+    );
+    assert!(!driver.coordinator.acquire(8, &plan).unwrap());
+    assert_eq!(
+        std::fs::read(root.path().join("source")).unwrap(),
+        b"original bytes"
+    );
+}
+
+#[test]
+fn sftp_plans_cannot_enter_native_submission_or_reconciliation_paths() {
+    let (_root, plan, record) = unavailable_sftp_fixture();
+    let mut driver = Driver::new();
+    let errors = [
+        driver
+            .queue
+            .submit(plan.clone(), Options::default())
+            .unwrap_err(),
+        driver.queue.preview(plan.clone()).unwrap_err(),
+        driver.queue.reconcile(7, plan, record).unwrap_err(),
+    ];
+    for error in errors {
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+    assert!(driver.queue.tokens.is_empty());
+    assert!(driver.submissions.try_recv().is_err());
+}
+
+#[test]
+fn remote_reconciliation_rejects_a_record_without_retained_remote_evidence() {
+    let (_root, plan, mut record) = unavailable_sftp_fixture();
+    record.entries[0].outcome = Outcome::Failed;
+    record.entries[0].recovery = None;
+    let mut driver = Driver::new();
+    let pool = crate::workers::Pool::new(Default::default()).unwrap();
+    let error = driver
+        .queue
+        .reconcile_sftp(7, plan, record, &pool)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("No unresolved SFTP evidence"));
+    assert!(driver.queue.tokens.is_empty());
+    assert!(driver.submissions.try_recv().is_err());
+}
+
+fn unavailable_sftp_fixture() -> (tempfile::TempDir, Plan, Record) {
+    use super::super::{OperationPath, Recovery, SftpRecovery, SftpRecoveryPhase};
+    use crate::ssh::SftpWriterState;
+
+    let (root, mut plan) = recovery_fixture();
+    let target = remote_path(b"/destination");
+    plan.destination = None;
+    plan.sftp = Some(super::super::backend::SftpPlan {
+        destination: Some(target),
+        source: None,
+        route: super::super::SftpRoute::Upload,
+        options: Options::default(),
+    });
+    let mut record = unsuccessful(
+        &plan,
+        Outcome::OutcomeUnknown,
+        "publication acknowledgement missing",
+    );
+    record.entries[0].destination = Some(OperationPath::Sftp(remote_path(b"/destination/source")));
+    record.entries[0].recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+        receipt: Default::default(),
+        stage: Some(OperationPath::Sftp(remote_path(
+            b"/destination/.tfm-stage-test",
+        ))),
+        phase: SftpRecoveryPhase::Publication,
+        last_acknowledged: Some(SftpRecoveryPhase::StageVerified),
+        writer: SftpWriterState::Closed,
+        acknowledged_bytes: 14,
+    })));
+
+    (root, plan, record)
+}
+
+fn remote_path(path: &[u8]) -> super::super::SftpPath {
+    use crate::ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint};
+    use russh::keys::ssh_key::Fingerprint;
+
+    super::super::SftpPath::new(
+        Endpoint::parse("fixture@offline").unwrap(),
+        FilesystemIdentity {
+            host_key: Fingerprint::Sha256([7; 32]),
+            authentication: Authentication::Password,
+        },
+        path,
+    )
+    .unwrap()
+}
+
+mod admission;

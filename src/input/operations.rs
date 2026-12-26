@@ -55,11 +55,29 @@ fn open(
     operation: Operation,
     geometry: &Geometry,
 ) -> std::io::Result<()> {
-    let pane = controller.app.active;
     if let Some(message) = routine_feedback(controller, operation, geometry) {
         controller.app.status = message.into();
         return Ok(());
     }
+    let dual = geometry.panes.iter().all(Option::is_some);
+    if matches!(operation, Operation::Copy | Operation::Move)
+        && controller.app.panes.iter().any(crate::app::Pane::is_remote)
+    {
+        return super::operation_transfer::open(controller, action, operation, dual);
+    }
+    if controller.app.panes[controller.app.active].is_remote() {
+        return super::operation_mutation::open(controller, operation);
+    }
+    open_native(controller, action, operation, geometry)
+}
+
+fn open_native(
+    controller: &mut Controller,
+    action: Action,
+    operation: Operation,
+    geometry: &Geometry,
+) -> std::io::Result<()> {
+    let pane = controller.app.active;
     let base = controller.app.panes[pane].local_path().clone();
     let destination = initial_destination(controller, operation);
     let mut plan = if operation == Operation::Mkdir {
@@ -99,7 +117,17 @@ fn routine_feedback(
     if pane.error.is_some() {
         return None;
     }
-    if !operation.creates_entry() && pane.eligible().is_empty() {
+    if !operation.creates_entry()
+        && if pane.is_remote() {
+            pane.current().is_none()
+                && !pane
+                    .visible
+                    .iter()
+                    .any(|&index| pane.marked(&pane.entries[index]))
+        } else {
+            pane.eligible().is_empty()
+        }
+    {
         return Some("No visible entry selected");
     }
     if matches!(operation, Operation::Copy | Operation::Move)
@@ -113,10 +141,17 @@ fn routine_feedback(
     None
 }
 
-fn open_dialog(controller: &mut Controller, plan: Plan, native_target: std::path::PathBuf) {
+pub(super) fn open_dialog(
+    controller: &mut Controller,
+    plan: Plan,
+    native_target: std::path::PathBuf,
+) {
     controller.app.operations.scroll = 0;
     let pane = controller.app.active;
-    let base = controller.app.panes[pane].local_path().clone();
+    let base = controller.app.panes[pane]
+        .native_path()
+        .cloned()
+        .unwrap_or_default();
     let text = initial_text(&plan, &native_target);
     let destructive = matches!(plan.operation, Operation::Delete | Operation::Trash);
     if destructive {
@@ -143,6 +178,7 @@ fn open_dialog(controller: &mut Controller, plan: Plan, native_target: std::path
         preview_id: None,
         track_scope: true,
         retry_of: None,
+        trash_unavailable: None,
         error: None,
     })));
 }
@@ -193,37 +229,55 @@ fn immediate(action: Action, plan: &Plan, geometry: &Geometry) -> bool {
     plan.operands.len() == 1 || matches!(action, Action::CopyQuick | Action::MoveQuick)
 }
 
-fn validate_single(plan: &Plan) -> std::io::Result<()> {
+pub(super) fn validate_single(plan: &Plan) -> std::io::Result<()> {
     if plan.operation == Operation::Rename && plan.operands.len() != 1 {
         return Err(std::io::Error::other("Select one entry to rename"));
     }
     if matches!(
         plan.operation,
         Operation::Permissions(_) | Operation::ReadOnly(_)
-    ) && plan.operands.iter().any(|entry| {
-        !matches!(
-            entry.kind,
-            crate::fs::EntryKind::File | crate::fs::EntryKind::Directory
-        )
-    }) {
-        return Err(std::io::Error::other(
-            "Cannot change attributes of links or special entries; linked targets stay unchanged",
-        ));
+    ) {
+        validate_attribute_scope(plan)?;
     }
     Ok(())
+}
+
+fn validate_attribute_scope(plan: &Plan) -> std::io::Result<()> {
+    use crate::fs::EntryKind::{Directory, File, Link};
+
+    let sftp = plan.sftp_mutation_root().is_some();
+    if plan.operands.iter().all(|entry| match entry.kind {
+        File | Directory => true,
+        Link => sftp,
+        _ => false,
+    }) {
+        return Ok(());
+    }
+    Err(std::io::Error::other(if sftp {
+        "Cannot change SSH permissions on unsupported special entries"
+    } else {
+        "Cannot change attributes of links or special entries; linked targets stay unchanged"
+    }))
 }
 
 fn initial_text(plan: &Plan, target: &std::path::Path) -> String {
     match plan.operation {
         Operation::Mkdir | Operation::CreateFile => String::new(),
-        Operation::Rename => plan.operands[0]
-            .name
-            .to_str()
-            .map_or_else(|| format!("{:?}", plan.operands[0].name), str::to_owned),
+        Operation::Rename => rename_text(&plan.operands[0]),
         Operation::Permissions(_) => format!("{:04o}", plan.operands[0].mode.unwrap_or(0) & 0o7777),
         Operation::ReadOnly(_) => "true".into(),
         _ => target.to_str().unwrap_or("").into(),
     }
+}
+
+fn rename_text(entry: &crate::fs::Entry) -> String {
+    if let Some(raw) = entry.remote_name() {
+        return std::str::from_utf8(raw).unwrap_or_default().to_owned();
+    }
+    entry
+        .name
+        .to_str()
+        .map_or_else(|| format!("{:?}", entry.name), str::to_owned)
 }
 
 pub(super) fn handle(controller: &mut Controller, event: &Event, geometry: &Geometry) -> bool {
@@ -265,6 +319,9 @@ pub(super) fn handle(controller: &mut Controller, event: &Event, geometry: &Geom
 fn handle_dialog(controller: &mut Controller, dialog: Dialog, event: &Event, geometry: &Geometry) {
     controller.app.operations.dialog =
         super::operation_dialog::handle(controller, dialog, event, geometry);
+    if controller.app.operations.dialog.is_none() {
+        controller.app.transfer.form = None;
+    }
     if controller.app.operations.dialog.is_none()
         && !controller.app.operations.show_history
         && !controller.app.operations.conflicts.is_empty()
@@ -294,19 +351,24 @@ fn scroll(controller: &mut Controller, event: &Event, geometry: &Geometry) -> bo
     }
     let limit = geometry.operation_scroll_limit;
     state.scroll = state.scroll.min(limit);
-    let Some(delta) = scroll_delta(event, geometry) else {
+    let page = if state.show_history && state.dialog.is_none() {
+        geometry.operation_page_height()
+    } else {
+        8
+    };
+    let Some(delta) = scroll_delta(event, geometry, page) else {
         return false;
     };
     state.scroll = state.scroll.saturating_add_signed(delta).min(limit);
     true
 }
 
-fn scroll_delta(event: &Event, geometry: &Geometry) -> Option<isize> {
+fn scroll_delta(event: &Event, geometry: &Geometry, page: isize) -> Option<isize> {
     match event {
         Event::Key(key) => match key.code {
             KeyCode::PageUp | KeyCode::PageDown if key.kind != KeyEventKind::Press => Some(0),
-            KeyCode::PageUp => Some(-8),
-            KeyCode::PageDown => Some(8),
+            KeyCode::PageUp => Some(-page),
+            KeyCode::PageDown => Some(page),
             _ => None,
         },
         Event::Mouse(mouse) => {

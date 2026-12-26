@@ -331,3 +331,54 @@ async fn connect(
     );
     (ssh, server.await.unwrap().unwrap())
 }
+
+#[derive(Clone)]
+struct AdmissionOnly;
+
+impl russh_sftp::server::Handler for AdmissionOnly {
+    type Error = russh_sftp::server::StatusReply;
+
+    fn unimplemented(&self) -> Self::Error {
+        panic!("channel admission must not send an SFTP request");
+    }
+
+    async fn init(
+        &mut self,
+        _: u32,
+        _: std::collections::HashMap<String, String>,
+    ) -> Result<russh_sftp::protocol::Version, Self::Error> {
+        panic!("channel admission must not start SFTP");
+    }
+}
+
+#[tokio::test]
+async fn channel_admission_can_cancel_or_release_before_starting_sftp() {
+    let (session, peer) = crate::ssh::test_sftp::connect(AdmissionOnly).await;
+    let (stop, stopped) = oneshot::channel();
+    stop.send(()).unwrap();
+
+    let Err(error) = session.acquire_sftp(Work::Browse, &mut Some(stopped)).await else {
+        panic!("pre-cancelled channel admission succeeded");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+
+    let measurement = session.capacity.acquire(Work::Measure).await;
+    let (stop, stopped) = oneshot::channel();
+    let mut cancelled = Some(stopped);
+    let mut waiting = Box::pin(session.acquire_sftp(Work::Bulk, &mut cancelled));
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("foreground admission bypassed the owned measurement"),
+        () = std::future::ready(()) => {}
+    }
+    stop.send(()).unwrap();
+    let Err(error) = waiting.await else {
+        panic!("cancelled foreground admission succeeded");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    drop(measurement);
+
+    let opened = session.acquire_sftp(Work::Browse, &mut None).await.unwrap();
+    session.finish_sftp(opened, None, Ok(())).await.unwrap();
+    crate::ssh::test_sftp::finish(session, peer).await;
+}

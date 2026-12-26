@@ -30,7 +30,7 @@ fn fixture() -> (tempfile::TempDir, App) {
         plan,
         options: Default::default(),
         state: JobState::Completed,
-        record: Some(Record { entries }),
+        record: Some(Record { entries }.into()),
         progress: None,
         started: SystemTime::UNIX_EPOCH,
         finished: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1)),
@@ -44,13 +44,16 @@ fn result_entries(source: std::path::PathBuf, target: std::path::PathBuf) -> Vec
     let long = "nested_segment_0123456789/".repeat(40);
     let mut entries: Vec<_> = (0..2500)
         .map(|index| EntryResult {
-            source: source.join(format!("{long}file-{index}")),
-            destination: Some(target.join(format!("{long}file-{index}"))),
+            source: source.join(format!("{long}file-{index}")).into(),
+            destination: Some(target.join(format!("{long}file-{index}")).into()),
             kind: EntryKind::File,
             outcome: Outcome::Completed,
             bytes: 1,
             checksum_verified: true,
+            destination_committed: false,
             created_directory: false,
+            retry_directory: None,
+            inspection: None,
             recovery: None,
             trash: None,
             // Structured source rows now truncate; long diagnostics still need full-size offsets.
@@ -58,13 +61,16 @@ fn result_entries(source: std::path::PathBuf, target: std::path::PathBuf) -> Vec
         })
         .collect();
     entries.push(EntryResult {
-        source,
-        destination: Some(target),
+        source: source.into(),
+        destination: Some(target.into()),
         kind: EntryKind::Directory,
         outcome: Outcome::Completed,
         bytes: 0,
         checksum_verified: false,
+        destination_committed: false,
         created_directory: true,
+        retry_directory: None,
+        inspection: None,
         recovery: None,
         trash: None,
         detail: "LAST_RESULT_REACHED".into(),
@@ -100,7 +106,7 @@ fn large_job_details_scroll_beyond_u16_rows_and_reach_the_final_result() {
         Bindings::new(&Default::default()).unwrap(),
         Default::default(),
     );
-    for (code, expected) in [(KeyCode::PageDown, 8), (KeyCode::PageUp, 0)] {
+    for (code, expected) in [(KeyCode::PageDown, 10), (KeyCode::PageUp, 0)] {
         controller.handle(
             Event::Key(KeyEvent::new(code, KeyModifiers::NONE)),
             &geometry,

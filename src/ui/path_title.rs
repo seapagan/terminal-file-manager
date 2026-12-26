@@ -13,8 +13,8 @@ pub(super) fn header_parts(
     width: u16,
 ) -> (&'static str, u16, &'static str) {
     let marker = match (active, pane.is_remote()) {
-        (true, true) => "> SSH read-only ",
-        (false, true) => "  SSH read-only ",
+        (true, true) => "> SSH files ",
+        (false, true) => "  SSH files ",
         (true, false) => "> ",
         (false, false) => "  ",
     };

@@ -142,6 +142,17 @@ impl Session {
         resize: bool,
     ) -> io::Result<()> {
         let mut script = self.script();
+        self.drive_script(&mut script, steps, deadline, transcript, resize)
+    }
+
+    pub fn drive_script(
+        &mut self,
+        script: &mut Script,
+        steps: &[(&str, &str)],
+        deadline: Instant,
+        transcript: &mut Vec<u8>,
+        resize: bool,
+    ) -> io::Result<()> {
         let mut eof = false;
         let mut status = None;
         while !eof || status.is_none() {
@@ -159,7 +170,7 @@ impl Session {
                     ),
                 ));
             }
-            eof |= self.read_step(remaining.min(POLL), &mut script, steps, transcript, resize)?;
+            eof |= self.read_step(remaining.min(POLL), script, steps, transcript, resize)?;
             if status.is_none() {
                 status = self.child.try_wait()?;
                 if status.is_some() {

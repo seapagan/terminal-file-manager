@@ -1,7 +1,7 @@
 //! An explicit SSH endpoint carries no authentication material.
 use std::{fmt, net::Ipv6Addr};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct Endpoint {
     pub user: String,
     pub host: String,

@@ -44,20 +44,6 @@ before v1 without weakening object-identity or no-follow safety guarantees.
 The current implementation deliberately fails closed. Never introduce an unsafe
 pathname fallback.
 
-### NTFS compressed transfers
-
-Support native NTFS-compressed source transfers before v1. M2 refuses files
-with `FILE_ATTRIBUTE_COMPRESSED` before writing their payload because the
-current sparse allocation query does not establish compression fidelity.
-The source and any previous destination remain intact.
-
-Acceptance: create an actually compressed file with `compact.exe` on NTFS,
-then prove Copy and Move preserve all logical bytes, native compression and
-bounded allocation, including cancellation and destination collision. Until
-that support exists, the native refusal regression must preserve both original
-objects and their identities. See the
-[Claude correction round](docs/acceptance.md#m2-claude-review-corrections--24-october-2026).
-
 ## Pre-v1 reliability
 
 Define durable ownership, discovery, quarantine and reconciliation for orphan
@@ -81,33 +67,33 @@ blockers nor M4 prerequisites.
   macOS developers.
 - Standardise cross-platform test invocation and verification.
 
-## Post-v1 TODO
+## Post-initial-release development
 
-These items are deferred contracts, without dormant implementations. Each needs
-separate approved scope and review; none removes a v1 acceptance obligation.
+Plan these features after the initial release. Approve each scope and its
+acceptance tests before implementation.
 
 | Priority / scope | Rationale | Acceptance before shipping |
 | --- | --- | --- |
 | First: byte-level transfer resume | Avoid repeating large transfers while preserving integrity | Persist/validate stage and source identities and verified prefix; changed sources, capability mismatch, cleanup, committed destination preservation; local/SSH and approved relay; direct only after its separate route exists |
 | First: one-way Update and Mirror together | Reuse comparison/planning/execution with explicit deletion semantics | Preview, direction, fresh validation and opt-in Mirror; Update keeps destination-only entries; Mirror uses Trash-first planned removals; local/local, local/SSH, SSH/SSH cancel/partial/recovery/error tests; optional rsync never bypasses verified plans or route approval |
-| Genuine direct SSH-to-SSH transfer | V1 explicitly labelled relay is sufficient; exact-path and supervision proof is incomplete | Both directions: existing trust/auth, exact-byte namespace/frame/stage, independent payload-bypass accounting and relay control, finite owned worker identity, reachable cancel acknowledgement and partition reconciliation; no forwarded/copied credentials, silent route switch or unverified removal |
+| High priority: filesystem mutation undo/redo | Recover from reversible file operations across local and remote backends | Record acknowledged changes and their inverse operations, revalidate identity and conflicts before replay, and expose support and failures in Jobs. Cover partial and uncertain outcomes, reconnect, stale targets, and reversibility limits including permanent deletion. |
+| Genuine direct SSH-to-SSH transfer | The initial release’s explicitly labelled relay is sufficient; exact-path and supervision proof is incomplete | Both directions: existing trust/auth, exact-byte namespace/frame/stage, independent payload-bypass accounting and relay control, finite owned worker identity, reachable cancel acknowledgement and partition reconciliation; no forwarded/copied credentials, silent route switch or unverified removal |
 | Native macOS remote Trash and Windows remote Recycle Bin | M4 supports Freedesktop-compatible remote Trash. These are remote server facilities, independent of the client OS. | Prove recoverable placement and restoration, exact namespace, per-path capability, collision and acknowledgement handling, and refusal on unsupported paths. Permanent deletion requires separate confirmation. |
-| Internal text editor | Keep v1 read-only viewing focused | Evaluate embeddable component; undo, dirty state, search, staged save and conflict tests |
+| Internal text editor | Keep read-only viewing focused for the initial release | Evaluate embeddable component; undo, dirty state, search, staged save and conflict tests |
 | Remote external editing | Requires a safe upload lifecycle | Download/edit/revalidate/upload/commit and cleanup; no silent overwrite |
-| Keyboard/right-click context menu | Additional action access beyond v1 dispatcher | Shared dispatcher, visible disabled reasons and accessible navigation |
+| Keyboard/right-click context menu | Additional action access beyond the initial release’s dispatcher | Shared dispatcher, visible disabled reasons and accessible navigation |
 | Configurable pane-header path display | Choose absolute paths with smart middle elision (default) or paths relative to an explicit base, likely startup; consider basename-only if justified | Design the base, navigation outside it, independently navigated panes and Windows roots before implementing a display toggle |
 | Terminal identification through SSH and multiplexers | `VTE_VERSION` may not reach TFM, leaving terminal-specific faint behaviour unidentified | Test whether forwarding `VTE_VERSION` is necessary and effective across SSH; compare GNOME Terminal, Ptyxis and Ghostty with and without forwarding; verify OpenSSH `SendEnv`/`AcceptEnv` behaviour and the effect of multiplexers; investigate terminal capability queries and reliable fallbacks. Only after confirming the results, add concise README troubleshooting with tested configuration examples and a verification command |
-| Detached transfers and persistent queue | Requires durable ownership and recovery | Reconnect/orphan/cancel lifecycle, desktop/OS notifications including Wayland/headless fallback; no v1 daemon or OS notifications |
-| Recursive content search | V1 searches filenames | Optional local/remote ripgrep with safe framing and usable fallback |
+| Detached transfers and persistent queue | Requires durable ownership and recovery | Reconnect/orphan/cancel lifecycle, desktop/OS notifications including Wayland/headless fallback; the initial release has no daemon or OS notifications |
+| Recursive content search | The initial release searches filenames | Optional local/remote ripgrep with safe framing and usable fallback |
 | Bidirectional synchronization | Needs history and conflict/deletion model | Separate model after one-way Update/Mirror; conflict, stale history and deletion/recovery tests |
 | Syntax highlighting and hex viewer | Optional richer viewing | Preserve bounded memory and text/terminal safety |
-| Extract lsplus or git-diff-out libraries | Only if reuse proves worthwhile | Demonstrate stable filesystem/clipboard boundary and consumer tests; no v1 extraction mandate |
+| Extract lsplus or git-diff-out libraries | Only if reuse proves worthwhile | Demonstrate stable filesystem/clipboard boundary and consumer tests; the initial release does not require extraction |
 | Advanced actions, pane-contained previews, richer clipboard or agent forwarding | Need a later explicit product/security request | Reviewed action semantics, capability errors and targeted security/native proof |
 
 Multimedia/image/Kitty/Sixel previews, implicit external execution/launchers,
 embedded terminal, plugin/scripting ecosystem, drag-and-drop and cloud backends
-remain excluded from v1. No sync/resume/editor implementation is added merely
-for future readiness.
+remain outside the initial release.
 
 ## Future Windows automatic refresh investigation
 

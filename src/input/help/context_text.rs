@@ -8,6 +8,9 @@ pub(super) fn text(topic: HelpTopic, app: &App) -> Vec<HelpParagraph> {
     match topic {
         HelpTopic::Metadata => metadata(app),
         HelpTopic::Policy(action) => policy(app, action),
+        HelpTopic::Exit => action_paragraphs(app, Action::Quit, EXIT),
+        HelpTopic::SftpExit => action_paragraphs(app, Action::Quit, SFTP_EXIT),
+        HelpTopic::Incident => action_paragraphs(app, Action::Quit, INCIDENT),
         _ => {
             let (action, lines) = action_text(topic);
             action_paragraphs(app, action, lines)
@@ -23,10 +26,12 @@ fn action_text(topic: HelpTopic) -> (Action, &'static [&'static str]) {
         HelpTopic::Pattern => (Action::PatternSelection, PATTERN),
         HelpTopic::Conflict => (Action::Jobs, CONFLICT),
         HelpTopic::Jobs => (Action::Jobs, JOBS),
-        HelpTopic::Exit => (Action::Quit, EXIT),
-        HelpTopic::Incident => (Action::Quit, INCIDENT),
         HelpTopic::Operation(operation) => operation_text(operation),
-        HelpTopic::Metadata | HelpTopic::Policy(_) => unreachable!("dynamic help text"),
+        HelpTopic::Metadata
+        | HelpTopic::Policy(_)
+        | HelpTopic::Exit
+        | HelpTopic::SftpExit
+        | HelpTopic::Incident => unreachable!("help topic already handled"),
     }
 }
 
@@ -117,6 +122,7 @@ fn ssh_text(topic: SshHelpTopic) -> &'static [&'static str] {
         SshHelpTopic::Hosts => &[
             "Search recently used hosts, TFM saved hosts and OpenSSH aliases. Use `Up` / `Down` to choose a result, then press `Enter` to fill the SSH host field.",
             "Use `F3` for a new host, `F4` to save a manual entry, `F5` to edit, `F6` to duplicate or `F8` to remove the selected entry. Removing a recent saved host keeps its definition.",
+            "On Unix, remove group write access if TFM rejects your OpenSSH configuration. To trust group writers for user SSH files, set `ssh.allow_group_writable_config` to true in TFM's config.toml.",
         ],
     }
 }
@@ -137,27 +143,28 @@ const PATTERN: &[&str] = &[
     "`Enter` in ‘Pattern’ moves to an available action; press `Enter` again to apply it. Correct invalid or overlong expressions before applying. `Esc` cancels the form without changing marks.",
 ];
 const TRANSFER: &[&str] = &[
-    "Copy or move the listed selection to the destination you enter. The selection stays fixed while you edit. `Ctrl+a` clears the destination, `Backspace` edits, `Enter` starts and `Esc` cancels.",
-    "`F2` toggles SHA-256 verification. Check the source, destination and selection before starting. If an entry already exists, choose how to handle it in the conflict prompt.",
+    "Copy or move the listed selection to the destination you enter. In single-pane view, the destination starts in the source directory. Use `F3` to select Local or an authenticated SSH host when available. `Ctrl+a` clears the destination, `Backspace` edits, `Enter` starts and `Esc` cancels.",
+    "`F2` toggles SHA-256 verification. Same-endpoint SSH transfers show their route before approval. `F4` switches between server-side transfer and client streaming. Server-side rename has no independent checksum. Relay between two SSH endpoints requires approval even with Shift. Data passes through the client. SHA-256 rereads both files through the client. If an entry already exists, choose how to handle it in the conflict prompt.",
 ];
 const CREATE: &[&str] = &[
-    "Create an empty file or directory in the shown parent. Type one name. `Ctrl+a` clears the field and `Backspace` edits. Existing entries are never overwritten.",
+    "Create an empty file or directory in the shown parent. The parent label shows the local directory or SSH location. Type one name. `Ctrl+a` clears the field and `Backspace` edits. Existing entries are never overwritten.",
     "Press `Enter` to create once the name is valid and the required details fit on screen. `Esc` cancels. Click the field or a control to focus it.",
 ];
 const RENAME: &[&str] = &[
-    "Rename the selected entry in its current directory. Type the new name; `Ctrl+a` clears the field. `Enter` renames and `Esc` cancels.",
-    "Check the source and new name. tfm will not overwrite another entry. If the original name contains escaped filename bytes, type the replacement name.",
+    "Rename the selected entry in its current local or SSH directory. Type the new name; `Ctrl+a` clears the field. `Enter` renames and `Esc` cancels.",
+    "Check the source and new name. Local rename refuses an occupied name. SSH rename may prompt you about an occupied name. If the original name contains escaped filename bytes, type the replacement name.",
 ];
 const TRASH: &[&str] = &[
     "Review the selected entries and folder totals. You cannot confirm while tfm is counting, after an error, or when required details do not fit on screen.",
+    "On SSH, TFM checks whether each selected path can use Trash. If Trash is unavailable, a separate review can prepare permanent deletion. A failed Trash job stays in Jobs for inspection.",
     "Only uppercase `T` confirms the move to Trash. Lowercase `t` does not confirm. `Enter` and `Esc` cancel. Close Help before confirming.",
 ];
 const DELETE: &[&str] = &[
-    "Permanent deletion cannot be undone. Check the selected entries and folder totals. Counting must finish without errors, and the required details and selected entries must be visible before you can confirm.",
+    "Permanent deletion cannot be undone. Check the selected entries and folder totals on the local or SSH filesystem. Counting must finish without errors, and the required details and selected entries must be visible before you can confirm.",
     "Only uppercase `D` confirms permanent deletion. Lowercase `d` does not confirm. `Enter` and `Esc` cancel. Close Help before confirming.",
 ];
 const ATTRIBUTES: &[&str] = &[
-    "Change supported permissions or the read-only setting for the shown selection. tfm refuses links and unsupported entries. `Ctrl+a` clears the field; `Enter` applies the change and `Esc` cancels.",
+    "Change supported permissions or the local read-only setting for the shown selection. SSH permissions use octal mode bits. TFM refuses local links and special entries. To change an SSH link itself, the server must support no-follow permissions. `Ctrl+a` clears the field; `Enter` applies the change and `Esc` cancels.",
 ];
 const CONFLICT: &[&str] = &[
     "Compare ‘Incoming’ (source) with ‘Existing’ (destination). Use `Up` / `Down` to choose an available action, then `Enter` to apply it.",
@@ -166,15 +173,20 @@ const CONFLICT: &[&str] = &[
 ];
 const JOBS: &[&str] = &[
     "Choose a job with `Up` / `Down` or a click. Press `e` ‘Evidence’ to see entry details, receipts and recovery paths; press it again for the summary.",
-    "`c` ‘Cancel’ requests a safe stop. Use `r` ‘Retry’ for unfinished work, or `x` ‘Reconcile’ to check an unknown result. Only available actions are enabled. `Enter` opens a pending file conflict; `Esc` closes ‘Jobs’.",
+    "SFTP progress counts acknowledged file bytes. When a rate and time estimate appear, they cover the transfer stage. Verification and publication appear separately.",
+    "`c` ‘Cancel’ requests a safe stop. Use `r` ‘Retry’ for unfinished work, or `x` to ‘Reconcile’ a native result or ‘Inspect recovery paths’ for an SFTP job. Only available actions are enabled. `Enter` opens a pending file conflict; `Esc` closes ‘Jobs’.",
     "Scroll details with `PageUp` / `PageDown` or the mouse wheel. Action letters work in either case. Close Help to return to the selected job and scroll position.",
 ];
 const EXIT: &[&str] = &[
     "Wait for jobs to finish or stop safely before you quit. `r` ‘Return’ (also `Enter` or `Esc`), `w` ‘Wait then exit’, `c` ‘Cancel safely then exit’. These letters work in either case.",
     "Close Help to return to the exit choices. Choose an action there to quit or stop jobs.",
 ];
+const SFTP_EXIT: &[&str] = &[
+    "Sent SFTP requests may still complete. After checks finish, press `F10` when enabled to save a private recovery report and exit. TFM preserves unverified stages.",
+    "Press `Enter` or `Esc` to stay. If report saving fails, press `F10` to retry or `q` to exit without the report. Close Help before choosing an exit action.",
+];
 const INCIDENT: &[&str] = &[
-    "Your system reported a critical problem during a Trash operation. Check the job details and recovery information. You cannot quit while jobs are active or their results are unknown.",
+    "Your system reported a critical problem during a Trash operation. Check the job details and recovery information. Wait for active jobs and reconcile unknown native outcomes before acknowledging. Unresolved SFTP outcomes require separate exit confirmation.",
     "Type ACKNOWLEDGE exactly, then press `F10` when enabled. `Enter` and `Esc` keep tfm open. Close Help before entering the acknowledgement.",
 ];
 
