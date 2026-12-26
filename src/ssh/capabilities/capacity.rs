@@ -3,7 +3,10 @@ mod measure;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use tokio::{
     sync::{OnceCell, watch},
@@ -37,9 +40,11 @@ pub(in crate::ssh) struct Capacity {
     pub(super) evidence: Arc<OnceCell<Evidence>>,
 }
 
+#[derive(Clone)]
 struct State {
     limit: usize,
     active: [usize; 7],
+    abandoned_opens: [usize; 7],
     transfers: usize,
     unconfirmed_release: bool,
     measure_deadline: Option<Instant>,
@@ -51,6 +56,7 @@ impl Default for Capacity {
             state: watch::channel(State {
                 limit: 1,
                 active: [0; 7],
+                abandoned_opens: [0; 7],
                 transfers: 0,
                 unconfirmed_release: false,
                 measure_deadline: None,
@@ -110,6 +116,17 @@ impl State {
             && self.count(work) == 0
             && (work == Ignore || self.limit > 1 && work == Probe)
     }
+
+    fn blocked_by_abandoned_open(&self, work: Work) -> bool {
+        if !self.abandoned_opens.iter().any(|&count| count != 0) || self.admits(work) {
+            return false;
+        }
+        let mut recovered = self.clone();
+        for (active, abandoned) in recovered.active.iter_mut().zip(self.abandoned_opens) {
+            *active -= abandoned;
+        }
+        recovered.admits(work)
+    }
 }
 
 impl Capacity {
@@ -131,6 +148,7 @@ impl Capacity {
                 return Arc::new(Slot {
                     capacity: self.clone(),
                     work,
+                    abandoned_opens: AtomicUsize::new(0),
                 });
             }
             let _ = changes.changed().await;
@@ -143,6 +161,7 @@ impl Capacity {
         Slot {
             capacity: self.clone(),
             work,
+            abandoned_opens: AtomicUsize::new(0),
         }
     }
 
@@ -209,6 +228,23 @@ impl Capacity {
             .await;
     }
 
+    pub(in crate::ssh) async fn wait_for_abandoned_open(&self, work: Work) {
+        let _ = self
+            .state
+            .subscribe()
+            .wait_for(|state| state.blocked_by_abandoned_open(work))
+            .await;
+    }
+
+    #[cfg(test)]
+    pub(in crate::ssh) async fn wait_for_browse_waiter(&self) {
+        let _ = self
+            .state
+            .subscribe()
+            .wait_for(|state| state.count(Work::Waiting) != 0)
+            .await;
+    }
+
     pub(in crate::ssh) async fn wait_for_overdue_measurement(&self) {
         let mut changes = self.state.subscribe();
         loop {
@@ -230,6 +266,20 @@ impl Capacity {
 pub(in crate::ssh) struct Slot {
     capacity: Capacity,
     work: Work,
+    abandoned_opens: AtomicUsize,
+}
+
+pub(in crate::ssh) struct AbandonedOpen(Arc<Slot>);
+
+impl Drop for AbandonedOpen {
+    fn drop(&mut self) {
+        let slot = &self.0;
+        slot.capacity.state.send_modify(|state| {
+            if slot.abandoned_opens.fetch_sub(1, Ordering::Relaxed) == 1 {
+                state.abandoned_opens[slot.work as usize] -= 1;
+            }
+        });
+    }
 }
 
 pub(crate) struct TransferGuard(Capacity);
@@ -241,6 +291,15 @@ impl Drop for TransferGuard {
 }
 
 impl Slot {
+    pub(in crate::ssh) fn abandon_open(self: &Arc<Self>) -> AbandonedOpen {
+        self.capacity.state.send_modify(|state| {
+            if self.abandoned_opens.fetch_add(1, Ordering::Relaxed) == 0 {
+                state.abandoned_opens[self.work as usize] += 1;
+            }
+        });
+        AbandonedOpen(self.clone())
+    }
+
     fn mark_measurement(&self, deadline: Instant) {
         self.capacity
             .state

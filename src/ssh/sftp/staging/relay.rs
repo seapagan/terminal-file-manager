@@ -2,7 +2,7 @@ use super::{
     copy::{CopySource, stage_failure},
     *,
 };
-use crate::ssh::sftp::OpenedSession;
+use crate::ssh::{channels::transport_closed, sftp::OpenedSession};
 
 impl Session {
     pub(crate) async fn stage_sftp_relay(
@@ -174,10 +174,32 @@ async fn acquire_pair(
     } else {
         (destination, source)
     };
-    let opened = first.acquire_sftp(Work::Bulk, cancelled).await?;
-    match second.acquire_sftp(Work::Bulk, cancelled).await {
-        Ok(other) if source_first => Ok((opened, other)),
-        Ok(other) => Ok((other, opened)),
+    let opened = tokio::select! {
+        biased;
+        () = second.opens.retired() => return Err(transport_closed()),
+        opened = first.acquire_sftp(Work::Bulk, cancelled) => opened?,
+    };
+    let (opened, other) = acquire_second((first, opened), second, cancelled).await?;
+    if source_first {
+        Ok((opened, other))
+    } else {
+        Ok((other, opened))
+    }
+}
+
+async fn acquire_second(
+    (first, opened): (&Session, OpenedSession),
+    second: &Session,
+    cancelled: &mut Option<oneshot::Receiver<()>>,
+) -> io::Result<(OpenedSession, OpenedSession)> {
+    // The first slot is held while the second is acquired.
+    let other = tokio::select! {
+        biased;
+        () = first.opens.retired() => Err(transport_closed()),
+        result = second.acquire_sftp_bounded(Work::Bulk, cancelled) => result,
+    };
+    match other {
+        Ok(other) => Ok((opened, other)),
         Err(error) => first.finish_sftp(opened, None, Err(error)).await,
     }
 }

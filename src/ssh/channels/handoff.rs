@@ -4,10 +4,29 @@ use std::{future::Future, io, sync::Arc, time::Duration};
 use russh::ChannelMsg;
 use tokio::sync::oneshot;
 
-use super::{Openers, SessionChannel, Slot};
-use crate::ssh::{timed_out, timeout};
+use super::{OpenedSession, Openers, Priority, SessionChannel, Slot};
+use crate::ssh::{Session, timed_out, timeout};
 
 pub(in crate::ssh) const UNCONFIRMED_RELEASE: &str = "SSH server has not released its only session slot. Retry when the remote SFTP subsystem finishes";
+
+impl Session {
+    pub(in crate::ssh) async fn open_foreground_channel(
+        &self,
+        slot: Arc<Slot>,
+    ) -> io::Result<OpenedSession> {
+        if slot.is_sole() && self.is_openssh() {
+            // OpenSSH reclaims the slot after processing its input batch.
+            // A round trip separates the reciprocal CLOSE and the next OPEN.
+            self.handle.send_ping().await.map_err(io::Error::other)?;
+            if self.handle.is_closed() {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+        }
+        self.opens
+            .open(&self.handle, Priority::Foreground, Some(slot))
+            .await
+    }
+}
 
 impl Openers {
     pub(in crate::ssh) fn finish_release(
@@ -17,6 +36,8 @@ impl Openers {
         eof_sent: bool,
         budget: Duration,
     ) -> impl Future<Output = io::Result<()>> + use<> {
+        #[cfg(test)]
+        self.releases.send_modify(|count| *count += 1);
         let (report, result) = oneshot::channel();
         let mut stop = self.stop.subscribe();
         tokio::spawn(async move {

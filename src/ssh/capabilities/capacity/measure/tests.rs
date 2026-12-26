@@ -1,12 +1,7 @@
 use super::*;
-use crate::ssh::PinnedHost;
-use russh::{
-    Channel, ChannelId, ChannelOpenFailure, client,
-    keys::{PrivateKey, ssh_key::private::Ed25519Keypair},
-    server,
-};
+use russh::{Channel, ChannelId, ChannelOpenFailure, client, server};
 use std::{future::Future, sync::Arc, time::Duration};
-use tokio::{io::duplex, sync::mpsc, time::timeout};
+use tokio::{sync::mpsc, time::timeout};
 
 struct OneSlot {
     opened: mpsc::UnboundedSender<ChannelId>,
@@ -382,44 +377,5 @@ async fn browse_after_release(
 }
 
 async fn start(handler: OneSlot) -> (Session, server::RunningSession<OneSlot>) {
-    let (client_stream, server_stream) = duplex(65536);
-    let key = PrivateKey::from(Ed25519Keypair::from_seed(&[11; 32]));
-    let host_key = key.public_key().clone();
-    let config = Arc::new(server::Config {
-        keys: vec![key],
-        ..Default::default()
-    });
-    let peer = tokio::spawn(server::run_stream(config, server_stream, handler));
-    let pin = PinnedHost::pinned(host_key.clone());
-    let server_software = Arc::clone(&pin.server_software);
-    let mut handle = client::connect_stream(
-        pin.config(russh::Preferred::DEFAULT).unwrap().into(),
-        client_stream,
-        pin,
-    )
-    .await
-    .unwrap();
-    assert!(
-        handle
-            .authenticate_password("fixture", "fixture")
-            .await
-            .unwrap()
-            .success()
-    );
-    let transport = Session {
-        forward: Default::default(),
-        handle: Arc::new(handle),
-        opens: Default::default(),
-        capacity: Default::default(),
-        jumps: Vec::new(),
-        direct_endpoint: None,
-        host_key,
-        authentication: Some(crate::ssh::Authentication::Password),
-        server_software,
-        symlink_order: None,
-        key_policy: Default::default(),
-        ignore: Default::default(),
-        publication_refusal: Default::default(),
-    };
-    (transport, peer.await.unwrap().unwrap())
+    crate::ssh::test_sftp::connect_session(handler, 11, None).await
 }

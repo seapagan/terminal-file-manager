@@ -134,7 +134,7 @@ async fn destination_appeared(
     transport: &mut impl Transport,
     path: &SftpPath,
 ) -> bool {
-    match transport.stat(path).await {
+    match cancellable(worker.cancel(), |cancelled| transport.stat(path, cancelled)).await {
         Ok(_) => true,
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => {
@@ -200,18 +200,20 @@ async fn observe_committed(
     expected: &FileAttributes,
     link_target: Option<&SftpString>,
 ) -> safety::Result<FileAttributes> {
-    let actual = transport
-        .stat(destination)
-        .await
-        .map_err(|error| observation_failure(worker, error))?;
+    let actual = cancellable(worker.cancel(), |cancelled| {
+        transport.stat(destination, cancelled)
+    })
+    .await
+    .map_err(|error| observation_failure(worker, error))?;
     if !same_named_entry(expected, &actual) {
         return Err(committed_changed());
     }
     if let Some(expected) = link_target
-        && &transport
-            .read_link(destination)
-            .await
-            .map_err(|error| observation_failure(worker, error))?
+        && &cancellable(worker.cancel(), |cancelled| {
+            transport.read_link(destination, cancelled)
+        })
+        .await
+        .map_err(|error| observation_failure(worker, error))?
             != expected
     {
         return Err(committed_changed());

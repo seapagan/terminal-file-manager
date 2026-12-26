@@ -26,7 +26,10 @@ use std::{
     task::{Context, Poll},
     time::{Duration, Instant, SystemTime},
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::oneshot,
+};
 
 const CHUNK: usize = 64 * 1024;
 
@@ -167,16 +170,17 @@ async fn check_remote_parents(
     transport: &mut impl Transport,
     source: &SftpPath,
 ) -> safety::Result<()> {
-    transport
-        .check_source_parents(source)
-        .await
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::InvalidData {
-                safety::changed("Remote transfer ancestor is no longer a directory")
-            } else {
-                worker.remote_error(error)
-            }
-        })
+    cancellable(worker.cancel(), |cancelled| {
+        transport.check_source_parents(source, cancelled)
+    })
+    .await
+    .map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidData {
+            safety::changed("Remote transfer ancestor is no longer a directory")
+        } else {
+            worker.remote_error(error)
+        }
+    })
 }
 
 // These adapters run on the dedicated queue thread that owns block_on. Each

@@ -1,7 +1,7 @@
 //! Bounded Linux filesystem discovery for remote Trash.
 use super::{Session, Work};
 use crate::ssh::{
-    channels::{Priority, SessionChannel},
+    channels::SessionChannel,
     sftp::{close_channel, interrupted, sftp_error, use_sftp_stream},
 };
 use russh::ChannelMsg;
@@ -121,8 +121,7 @@ impl Session {
         let open = async {
             let slot = self.capacity.acquire(Work::Browse).await;
             let (channel, slot) = self
-                .opens
-                .open(&self.handle, Priority::Foreground, Some(slot))
+                .open_foreground_channel(slot)
                 .await
                 .map_err(io::Error::other)?;
             Ok((channel, slot.expect("Trash channel holds its slot")))

@@ -42,14 +42,14 @@ async fn session_payload_adapter_retains_then_discards_a_rejected_link_stage() {
     let publication = UploadStage::publish(owned, &destination, SftpCommit::Publish, &cancel).await;
     assert!(matches!(publication, Ok(None)));
     assert_eq!(
-        Transport::stat(&mut transport, &destination)
+        Transport::stat(&mut transport, &destination, None)
             .await
             .unwrap()
             .file_type(),
         FileType::Symlink
     );
     assert_eq!(
-        Transport::read_link(&mut transport, &destination)
+        Transport::read_link(&mut transport, &destination, None)
             .await
             .unwrap()
             .as_bytes(),

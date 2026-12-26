@@ -130,14 +130,20 @@ impl<'a> SftpStage<'a> {
     /// Refuses unguarded staging names, changed evidence, or uncertain removal.
     pub async fn discard(
         self,
-        cancelled: Option<oneshot::Receiver<()>>,
+        mut cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<(), SftpMutation> {
         let guards = self
             .guards
             .as_ref()
             .ok_or_else(|| invalid("No guarded SFTP stage to discard"))?;
+        // Cleanup may be the last step of an already cancelled operation.
+        let opened = self
+            .session
+            .acquire_sftp_bounded(Work::Bulk, &mut cancelled)
+            .await
+            .map_err(SftpMutation::Failed)?;
         self.session
-            .sftp_mutation((cancelled, None), async |sftp, _, _, pending| {
+            .sftp_mutation_on(opened, (cancelled, None), async |sftp, _, _, pending| {
                 guards.validate_parent(sftp).await?;
                 self.validate_stage(sftp).await?;
                 pending

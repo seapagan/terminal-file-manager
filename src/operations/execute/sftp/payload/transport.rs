@@ -13,9 +13,21 @@ pub(in crate::operations::execute::sftp) type TransferControl<'a> =
 pub(in crate::operations::execute::sftp) trait Transport {
     type Stage: UploadStage;
 
-    async fn stat(&mut self, path: &SftpPath) -> io::Result<FileAttributes>;
-    async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString>;
-    async fn check_source_parents(&mut self, source: &SftpPath) -> io::Result<()>;
+    async fn stat(
+        &mut self,
+        path: &SftpPath,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<FileAttributes>;
+    async fn read_link(
+        &mut self,
+        path: &SftpPath,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<SftpString>;
+    async fn check_source_parents(
+        &mut self,
+        source: &SftpPath,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<()>;
     fn stage_path(&self, destination: &SftpPath) -> Result<Vec<u8>, SftpMutation>;
     async fn stage_link(
         &mut self,
@@ -126,25 +138,37 @@ impl<'session> SessionTransport<'session, 'static> {
 impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
     type Stage = SftpStage<'session>;
 
-    async fn stat(&mut self, path: &SftpPath) -> io::Result<FileAttributes> {
+    async fn stat(
+        &mut self,
+        path: &SftpPath,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<FileAttributes> {
         if let Some(scope) = &self.scope {
             scope.lstat(path.as_bytes()).await
         } else {
             self.endpoints
                 .for_path(path)
-                .lstat_sftp(path.as_bytes())
+                .lstat_sftp_cancelled(path.as_bytes(), cancelled)
                 .await
         }
     }
 
-    async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString> {
+    async fn read_link(
+        &mut self,
+        path: &SftpPath,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<SftpString> {
         self.endpoints
             .for_path(path)
-            .read_link_sftp(path.as_bytes())
+            .read_link_sftp_cancelled(path.as_bytes(), cancelled)
             .await
     }
 
-    async fn check_source_parents(&mut self, source: &SftpPath) -> io::Result<()> {
+    async fn check_source_parents(
+        &mut self,
+        source: &SftpPath,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<()> {
         let mut parent = source.parent();
         let mut directories = Vec::new();
         while let Some(directory) = parent {
@@ -153,10 +177,13 @@ impl<'session, 'scope> Transport for SessionTransport<'session, 'scope> {
         }
         if self.scope.is_none() {
             let paths: Vec<_> = directories.iter().map(SftpPath::as_bytes).collect();
-            self.endpoints.source.check_sftp_directories(&paths).await
+            self.endpoints
+                .source
+                .check_sftp_directories(&paths, cancelled)
+                .await
         } else {
             for directory in &directories {
-                if self.stat(directory).await?.file_type() != FileType::Dir {
+                if self.stat(directory, None).await?.file_type() != FileType::Dir {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "Remote transfer ancestor is no longer a directory",

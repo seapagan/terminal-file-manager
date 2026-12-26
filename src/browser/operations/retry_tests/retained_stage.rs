@@ -7,6 +7,7 @@ use crate::operations::{
 };
 use std::{fs, path::Path};
 
+mod admission;
 mod wire;
 use wire::Wire;
 
@@ -175,6 +176,16 @@ fn upload(
     source: &Path,
     destination: &str,
 ) -> SftpApproval {
+    upload_operation(controller, pool, source, destination, Operation::Copy)
+}
+
+fn upload_operation(
+    controller: &mut Controller,
+    pool: &Pool,
+    source: &Path,
+    destination: &str,
+    operation: Operation,
+) -> SftpApproval {
     install_listing(controller, source.parent().unwrap());
     controller.app.panes[0].entries = vec![crate::fs::inspect(source)];
     controller.app.panes[0].show_hidden = true;
@@ -193,7 +204,7 @@ fn upload(
         pool,
         0,
         1,
-        Operation::Copy,
+        operation,
         SftpRoute::Upload,
         Options::default(),
     )

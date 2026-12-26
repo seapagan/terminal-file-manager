@@ -161,7 +161,7 @@ async fn late_directory_contender_returns_to_conflict_review_at_root_and_nested_
         } else {
             b"/target/tree/nested (copy 1)/file".as_slice()
         };
-        assert_eq!(remote.stat(copied).await.unwrap().size, Some(7));
+        assert_eq!(remote.stat(copied, None).await.unwrap().size, Some(7));
         assert_eq!(fs::read(tree.join("nested/file")).unwrap(), b"payload");
     }
 }

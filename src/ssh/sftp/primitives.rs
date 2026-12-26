@@ -114,7 +114,7 @@ impl Session {
     /// # Errors
     /// Returns an error if STAT or the owning channel fails.
     pub async fn stat_sftp(&self, path: &[u8]) -> io::Result<FileAttributes> {
-        self.sftp_attributes(path, true).await
+        self.sftp_attributes(path, true, None).await
     }
 
     /// Read attributes of the named entry, preserving symbolic links.
@@ -122,21 +122,38 @@ impl Session {
     /// # Errors
     /// Returns an error if LSTAT or the owning channel fails.
     pub async fn lstat_sftp(&self, path: &[u8]) -> io::Result<FileAttributes> {
-        self.sftp_attributes(path, false).await
+        self.lstat_sftp_cancelled(path, None).await
     }
 
-    async fn sftp_attributes(&self, path: &[u8], follow: bool) -> io::Result<FileAttributes> {
-        self.with_sftp(Work::Browse, &mut None, async |sftp| {
+    pub(crate) async fn lstat_sftp_cancelled(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<FileAttributes> {
+        self.sftp_attributes(path, false, cancelled).await
+    }
+
+    async fn sftp_attributes(
+        &self,
+        path: &[u8],
+        follow: bool,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<FileAttributes> {
+        self.with_sftp_browse(cancelled, async |sftp| {
             attributes(sftp, SftpString::from(path), follow).await
         })
         .await
     }
 
-    pub(crate) async fn check_sftp_directories(&self, paths: &[&[u8]]) -> io::Result<()> {
+    pub(crate) async fn check_sftp_directories(
+        &self,
+        paths: &[&[u8]],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<()> {
         if paths.is_empty() {
             return Ok(());
         }
-        self.with_sftp(Work::Browse, &mut None, async |sftp| {
+        self.with_sftp_browse(cancelled, async |sftp| {
             for path in paths {
                 let attributes = sftp
                     .symlink_metadata(SftpString::from(*path))
@@ -214,7 +231,15 @@ impl Session {
     /// # Errors
     /// Returns an error if READLINK or the owning channel fails.
     pub async fn read_link_sftp(&self, path: &[u8]) -> io::Result<SftpString> {
-        self.with_sftp(Work::Browse, &mut None, async |sftp| {
+        self.read_link_sftp_cancelled(path, None).await
+    }
+
+    pub(crate) async fn read_link_sftp_cancelled(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<SftpString> {
+        self.with_sftp_browse(cancelled, async |sftp| {
             sftp.read_link(SftpString::from(path))
                 .await
                 .map_err(|error| sftp_error("SFTP READLINK", error))

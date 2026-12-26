@@ -6,13 +6,42 @@ use russh::{
     server as ssh,
 };
 use russh_sftp::server as sftp;
+use std::collections::HashMap;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-use tokio::{io::duplex, time::timeout};
+use tokio::{
+    io::{copy_bidirectional, duplex, join},
+    sync::{oneshot, watch},
+    time::timeout,
+};
 
 pub(crate) use super::sftp::copy_peer;
+
+pub(crate) async fn wait_for_browse_waiter(session: &Session) {
+    session.capacity.wait_for_browse_waiter().await;
+}
+
+pub(crate) async fn wait_for_release(session: &Session) {
+    let _ = session
+        .opens
+        .releases
+        .subscribe()
+        .wait_for(|count| *count != 0)
+        .await;
+}
+
+pub(crate) async fn disconnect_peer<H: ssh::Handler>(peer: &ssh::RunningSession<H>) {
+    peer.handle()
+        .disconnect(
+            russh::Disconnect::ByApplication,
+            String::new(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+}
 
 pub(crate) fn refuse_publication_after(session: &Session, successful: usize) {
     let mut refusal = session.publication_refusal.lock().unwrap();
@@ -38,8 +67,59 @@ pub(crate) fn publication_admission(session: &Session) -> Result<(), super::Sftp
 
 pub(crate) struct Peer<H> {
     wire: H,
-    pending: Option<Channel<ssh::Msg>>,
+    pending: HashMap<ChannelId, Channel<ssh::Msg>>,
+    gated_close: Option<ChannelId>,
     exec: ExecReply,
+    opens: Option<Arc<AtomicUsize>>,
+    control: Option<ChannelControl>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ChannelControl(Arc<ChannelGates>);
+
+#[derive(Default)]
+struct ChannelGates {
+    open: Mutex<Option<Gate>>,
+    close: Mutex<Option<Gate>>,
+    closed: watch::Sender<usize>,
+}
+
+pub(crate) struct Gate {
+    arrived: oneshot::Sender<()>,
+    resume: oneshot::Receiver<()>,
+}
+
+pub(crate) fn gate() -> (Gate, oneshot::Receiver<()>, oneshot::Sender<()>) {
+    let (arrived, seen) = oneshot::channel();
+    let (release, resume) = oneshot::channel();
+    (Gate { arrived, resume }, seen, release)
+}
+
+impl Gate {
+    pub(crate) async fn wait(self) {
+        let _ = self.arrived.send(());
+        let _ = self.resume.await;
+    }
+}
+
+impl ChannelControl {
+    pub(crate) fn hold_open(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        Self::arm(&self.0.open)
+    }
+
+    pub(crate) fn hold_close(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        Self::arm(&self.0.close)
+    }
+
+    fn arm(target: &Mutex<Option<Gate>>) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (gate, seen, release) = gate();
+        assert!(target.lock().unwrap().replace(gate).is_none());
+        (seen, release)
+    }
+
+    pub(crate) fn closes(&self) -> watch::Receiver<usize> {
+        self.0.closed.subscribe()
+    }
 }
 
 pub(crate) enum ExecReply {
@@ -88,8 +168,49 @@ impl<H: sftp::Handler + Clone + Send + 'static> ssh::Handler for Peer<H> {
         reply: ssh::ChannelOpenHandle,
         _: &mut ssh::Session,
     ) -> Result<(), Self::Error> {
-        assert!(self.pending.replace(channel).is_none());
-        reply.accept().await;
+        assert!(self.pending.insert(channel.id(), channel).is_none());
+        if let Some(opens) = &self.opens {
+            opens.fetch_add(1, Ordering::Relaxed);
+        }
+        let gate = self
+            .control
+            .as_ref()
+            .and_then(|control| control.0.open.lock().unwrap().take());
+        if let Some(gate) = gate {
+            tokio::spawn(async move {
+                gate.wait().await;
+                reply.accept().await;
+            });
+        } else {
+            reply.accept().await;
+        }
+        Ok(())
+    }
+
+    async fn channel_eof(
+        &mut self,
+        id: ChannelId,
+        session: &mut ssh::Session,
+    ) -> Result<(), Self::Error> {
+        if self.control.is_some() && self.gated_close != Some(id) {
+            session.eof(id)?;
+            session.close(id)?;
+        }
+        Ok(())
+    }
+
+    async fn channel_close(
+        &mut self,
+        id: ChannelId,
+        _: &mut ssh::Session,
+    ) -> Result<(), Self::Error> {
+        self.pending.remove(&id);
+        if self.gated_close == Some(id) {
+            self.gated_close = None;
+        }
+        if let Some(control) = &self.control {
+            control.0.closed.send_modify(|count| *count += 1);
+        }
         Ok(())
     }
 
@@ -100,9 +221,18 @@ impl<H: sftp::Handler + Clone + Send + 'static> ssh::Handler for Peer<H> {
         session: &mut ssh::Session,
     ) -> Result<(), Self::Error> {
         assert_eq!(name, "sftp");
-        let stream = self.pending.take().unwrap().into_stream();
+        let opened = self.pending.remove(&channel).unwrap();
         session.channel_success(channel)?;
-        sftp::run(stream, self.wire.clone()).await;
+        let gate = self
+            .control
+            .as_ref()
+            .and_then(|control| control.0.close.lock().unwrap().take());
+        if let Some(gate) = gate {
+            assert!(self.gated_close.replace(channel).is_none());
+            tokio::spawn(serve_with_gated_close(opened, self.wire.clone(), gate));
+        } else {
+            sftp::run(opened.into_stream(), self.wire.clone()).await;
+        }
         Ok(())
     }
 
@@ -112,8 +242,10 @@ impl<H: sftp::Handler + Clone + Send + 'static> ssh::Handler for Peer<H> {
         _: &[u8],
         session: &mut ssh::Session,
     ) -> Result<(), Self::Error> {
-        let pending = self.pending.take().expect("opened fixture exec channel");
-        assert_eq!(pending.id(), channel);
+        let _pending = self
+            .pending
+            .remove(&channel)
+            .expect("opened fixture exec channel");
         match &self.exec {
             ExecReply::Denied => session.channel_failure(channel)?,
             ExecReply::Output {
@@ -138,6 +270,24 @@ impl<H: sftp::Handler + Clone + Send + 'static> ssh::Handler for Peer<H> {
     }
 }
 
+async fn serve_with_gated_close(
+    mut channel: Channel<ssh::Msg>,
+    wire: impl sftp::Handler + Send + 'static,
+    gate: Gate,
+) {
+    // A ChannelStream sends CLOSE when dropped at EOF. Borrow the channel instead
+    // so the gate still owns CLOSE after forwarding finishes.
+    let (stream, mut bridge) = duplex(64 * 1024);
+    sftp::run(stream, wire).await;
+    {
+        let writer = channel.make_writer();
+        let mut wire = join(channel.make_reader(), writer);
+        copy_bidirectional(&mut bridge, &mut wire).await.unwrap();
+    }
+    gate.wait().await;
+    channel.close().await.unwrap();
+}
+
 pub(crate) async fn connect<H>(wire: H) -> (Session, ssh::RunningSession<Peer<H>>)
 where
     H: sftp::Handler + Clone + Send + 'static,
@@ -152,9 +302,40 @@ pub(crate) async fn connect_with_exec<H>(
 where
     H: sftp::Handler + Clone + Send + 'static,
 {
-    timeout(CONNECT_TIMEOUT, handshake(wire, exec))
+    timeout(CONNECT_TIMEOUT, handshake(wire, exec, None, None))
         .await
         .unwrap()
+}
+
+pub(crate) async fn connect_counting_opens<H>(
+    wire: H,
+    opens: Arc<AtomicUsize>,
+) -> (Session, ssh::RunningSession<Peer<H>>)
+where
+    H: sftp::Handler + Clone + Send + 'static,
+{
+    timeout(
+        CONNECT_TIMEOUT,
+        handshake(wire, ExecReply::Denied, Some(opens), None),
+    )
+    .await
+    .unwrap()
+}
+
+pub(crate) async fn connect_controlled<H>(
+    wire: H,
+    opens: Arc<AtomicUsize>,
+    control: ChannelControl,
+) -> (Session, ssh::RunningSession<Peer<H>>)
+where
+    H: sftp::Handler + Clone + Send + 'static,
+{
+    timeout(
+        CONNECT_TIMEOUT,
+        handshake(wire, ExecReply::Denied, Some(opens), Some(control)),
+    )
+    .await
+    .unwrap()
 }
 
 pub(crate) async fn connect_at<H>(
@@ -169,25 +350,59 @@ where
     (session, peer)
 }
 
-async fn handshake<H>(wire: H, exec: ExecReply) -> (Session, ssh::RunningSession<Peer<H>>)
+async fn handshake<H>(
+    wire: H,
+    exec: ExecReply,
+    opens: Option<Arc<AtomicUsize>>,
+    control: Option<ChannelControl>,
+) -> (Session, ssh::RunningSession<Peer<H>>)
 where
     H: sftp::Handler + Clone + Send + 'static,
 {
-    let (client_stream, server_stream) = duplex(65536);
-    let key = PrivateKey::from(Ed25519Keypair::from_seed(&[5; 32]));
-    let host_key = key.public_key().clone();
-    let config = Arc::new(ssh::Config {
-        keys: vec![key],
-        ..Default::default()
-    });
+    let banner = control.as_ref().map(|_| "SSH-2.0-OpenSSH_fixture");
     let handler = Peer {
         wire,
-        pending: None,
+        pending: HashMap::new(),
+        gated_close: None,
         exec,
+        opens,
+        control,
     };
-    let peer = tokio::spawn(ssh::run_stream(config, server_stream, handler));
+    let (mut session, peer) = connect_session(handler, 5, banner).await;
+    session.direct_endpoint = Some(super::endpoint::Endpoint::parse("fixture@host").unwrap());
+    (session, peer)
+}
+
+pub(in crate::ssh) async fn connect_session<H>(
+    handler: H,
+    host_seed: u8,
+    banner: Option<&'static str>,
+) -> (Session, ssh::RunningSession<H>)
+where
+    H: ssh::Handler<Error = russh::Error> + Send + 'static,
+{
+    let (client_stream, server_stream) = duplex(65536);
+    let key = PrivateKey::from(Ed25519Keypair::from_seed(&[host_seed; 32]));
+    let host_key = key.public_key().clone();
+    let mut config = ssh::Config {
+        keys: vec![key],
+        ..Default::default()
+    };
+    if let Some(banner) = banner {
+        config.server_id = russh::SshId::Standard(banner.into());
+    }
+    let peer = tokio::spawn(ssh::run_stream(Arc::new(config), server_stream, handler));
+    let session = pinned_client(client_stream, host_key).await;
+    (session, peer.await.unwrap().unwrap())
+}
+
+async fn pinned_client(
+    client_stream: tokio::io::DuplexStream,
+    host_key: russh::keys::PublicKey,
+) -> Session {
     let pin = PinnedHost::pinned(host_key.clone());
     let server_software = Arc::clone(&pin.server_software);
+    let opens = pin.opens.clone();
     let config = pin.config(russh::Preferred::DEFAULT).unwrap().into();
     let mut handle = client::connect_stream(config, client_stream, pin)
         .await
@@ -199,13 +414,13 @@ where
             .unwrap()
             .success()
     );
-    let session = Session {
+    Session {
         handle: Arc::new(handle),
-        opens: Default::default(),
+        opens,
         forward: Default::default(),
         capacity: Default::default(),
         jumps: Vec::new(),
-        direct_endpoint: Some(super::endpoint::Endpoint::parse("fixture@host").unwrap()),
+        direct_endpoint: None,
         host_key,
         authentication: Some(Authentication::Password),
         server_software,
@@ -213,8 +428,7 @@ where
         key_policy: Default::default(),
         ignore: Default::default(),
         publication_refusal: Default::default(),
-    };
-    (session, peer.await.unwrap().unwrap())
+    }
 }
 
 pub(crate) async fn finish<H>(session: Session, peer: ssh::RunningSession<Peer<H>>)

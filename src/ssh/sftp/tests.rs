@@ -1,4 +1,5 @@
 use super::*;
+use crate::ssh::channels::Priority;
 use russh::{
     ChannelId,
     keys::{PrivateKey, PublicKeyOrCertificate, ssh_key::private::Ed25519Keypair},
@@ -6,6 +7,8 @@ use russh::{
 };
 use std::sync::Arc;
 use tokio::sync::mpsc;
+
+mod admission;
 
 struct Client(russh::keys::PublicKey, mpsc::UnboundedSender<ChannelId>);
 
@@ -381,4 +384,68 @@ async fn channel_admission_can_cancel_or_release_before_starting_sftp() {
     let opened = session.acquire_sftp(Work::Browse, &mut None).await.unwrap();
     session.finish_sftp(opened, None, Ok(())).await.unwrap();
     crate::ssh::test_sftp::finish(session, peer).await;
+}
+
+#[tokio::test]
+async fn a_healthy_sole_slot_can_wait_past_the_open_deadline() {
+    use crate::ssh::test_sftp::{self, copy_peer::*};
+    use std::sync::atomic::AtomicUsize;
+
+    let (wire, _) = adapter_peer(State::default());
+    let opens = Arc::new(AtomicUsize::new(0));
+    let (session, peer) = test_sftp::connect_counting_opens(wire, opens.clone()).await;
+    let (admit, admitted) = oneshot::channel();
+    let (release, held) = oneshot::channel();
+    let mut cancelled = None;
+    let owner = session.with_sftp(Work::Bulk, &mut cancelled, async |_| {
+        admit.send(()).unwrap();
+        held.await.unwrap();
+        Ok(())
+    });
+    let browsing = async {
+        admitted.await.unwrap();
+        let lookup = session.lstat_sftp(SOURCE);
+        tokio::pin!(lookup);
+        assert!(
+            timeout(CONNECT_TIMEOUT + Duration::from_millis(50), &mut lookup)
+                .await
+                .is_err()
+        );
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
+        release.send(()).unwrap();
+        let entry = timeout(DISCONNECT_TIMEOUT, lookup).await.unwrap().unwrap();
+        assert_eq!(entry.size, Some(CONTENT.len() as u64));
+    };
+    let (owner, ()) = tokio::join!(owner, browsing);
+    owner.unwrap();
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    test_sftp::finish(session, peer).await;
+}
+
+#[tokio::test]
+async fn peer_disconnect_wakes_admission_while_the_slot_is_still_held() {
+    let (session, peer) = crate::ssh::test_sftp::connect(AdmissionOnly).await;
+    let held = session.acquire_sftp(Work::Bulk, &mut None).await.unwrap();
+    let lookup = session.lstat_sftp(b"/waiting");
+    tokio::pin!(lookup);
+    tokio::select! {
+        biased;
+        _ = &mut lookup => panic!("lookup bypassed the sole slot"),
+        () = std::future::ready(()) => {}
+    }
+    peer.handle()
+        .disconnect(
+            russh::Disconnect::ByApplication,
+            "fixture retired".into(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+    let error = timeout(DISCONNECT_TIMEOUT, &mut lookup)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    drop(held);
+    peer.await.unwrap();
 }

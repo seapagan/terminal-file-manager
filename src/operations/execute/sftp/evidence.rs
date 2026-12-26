@@ -26,13 +26,11 @@ impl<T: TransferTransport> Worker<'_, T> {
             OperationPath::Local(path) => {
                 Ok(safety::existing(path)?.map(|entry| Item::local(path, entry)))
             }
-            OperationPath::Sftp(path) => {
-                match self.endpoints.for_path(path).stat(path.as_bytes()).await {
-                    Ok(attrs) => Ok(Some(Item::remote(path, attrs))),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-                    Err(error) => Err(self.remote_error(error)),
-                }
-            }
+            OperationPath::Sftp(path) => match self.remote_attributes(path).await {
+                Ok(attrs) => Ok(Some(Item::remote(path, attrs))),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(self.remote_error(error)),
+            },
         }
     }
 
@@ -44,13 +42,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         if let OperationPath::Sftp(path) = path
             && item.entry.kind == EntryKind::Link
         {
-            let target = self
-                .endpoints
-                .for_path(path)
-                .read_link(path.as_bytes())
-                .await
-                .map_err(|error| self.remote_error(error))?;
-            item.link_target = Some(target);
+            item.link_target = Some(self.remote_link(path).await?);
         }
         Ok(item)
     }
@@ -90,12 +82,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                     return Err(safety::changed("Remote entry changed"));
                 }
                 if let Some(expected) = &item.link_target {
-                    let target = self
-                        .endpoints
-                        .for_path(path)
-                        .read_link(path.as_bytes())
-                        .await
-                        .map_err(|error| self.remote_error(error))?;
+                    let target = self.remote_link(path).await?;
                     if &target != expected {
                         return Err(safety::changed("Remote symlink target changed"));
                     }
@@ -120,18 +107,36 @@ impl<T: TransferTransport> Worker<'_, T> {
                     .iter()
                     .map(|directory| directory.as_bytes())
                     .collect();
-                self.endpoints
-                    .for_path(path)
-                    .check_directories(&paths)
-                    .await
-                    .map_err(|error| {
-                        if error.kind() == io::ErrorKind::InvalidData {
-                            safety::changed("Remote transfer ancestor is no longer a directory")
-                        } else {
-                            self.remote_error(error)
-                        }
-                    })
+                let transport = self.endpoints.for_path(path);
+                cancellable(self.cancel, |cancelled| {
+                    transport.check_directories(&paths, cancelled)
+                })
+                .await
+                .map_err(|error| {
+                    if error.kind() == io::ErrorKind::InvalidData {
+                        safety::changed("Remote transfer ancestor is no longer a directory")
+                    } else {
+                        self.remote_error(error)
+                    }
+                })
             }
         }
+    }
+
+    pub(super) async fn remote_attributes(&self, path: &SftpPath) -> io::Result<FileAttributes> {
+        let transport = self.endpoints.for_path(path);
+        cancellable(self.cancel, |cancelled| {
+            transport.stat(path.as_bytes(), cancelled)
+        })
+        .await
+    }
+
+    async fn remote_link(&mut self, path: &SftpPath) -> Result<SftpString> {
+        let transport = self.endpoints.for_path(path);
+        cancellable(self.cancel, |cancelled| {
+            transport.read_link(path.as_bytes(), cancelled)
+        })
+        .await
+        .map_err(|error| self.remote_error(error))
     }
 }

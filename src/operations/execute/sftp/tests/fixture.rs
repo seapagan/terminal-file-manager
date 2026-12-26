@@ -1,5 +1,4 @@
 use super::*;
-use crate::operations::backend::SftpPlan;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -7,6 +6,9 @@ use std::{
 };
 
 mod native;
+mod plans;
+
+pub(super) use plans::{download, remote_path, same_endpoint, upload};
 
 #[derive(Default)]
 pub(super) struct Remote {
@@ -66,7 +68,11 @@ impl TransferTransport for Remote {
         self.win32
     }
 
-    async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes> {
+    async fn stat(
+        &self,
+        path: &[u8],
+        _cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<FileAttributes> {
         let barrier = self.stat_barrier.borrow().clone();
         if let Some((expected, barrier)) = barrier
             && path == expected
@@ -94,7 +100,11 @@ impl TransferTransport for Remote {
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }
 
-    async fn read_link(&self, path: &[u8]) -> io::Result<SftpString> {
+    async fn read_link(
+        &self,
+        path: &[u8],
+        _cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<SftpString> {
         Ok(self
             .links
             .borrow()
@@ -212,7 +222,7 @@ impl TransferTransport for Remote {
         _: Option<oneshot::Receiver<()>>,
     ) -> std::result::Result<(), SftpMutation> {
         let mut attributes = self
-            .stat(path.as_bytes())
+            .stat(path.as_bytes(), None)
             .await
             .map_err(SftpMutation::Failed)?;
         assert!(same_named_entry(expected, &attributes));
@@ -285,7 +295,7 @@ impl TransferTransport for Remote {
             .push((source.into(), destination.into()));
         assert!(same_named_entry(
             expected,
-            &self.stat(source).await.unwrap()
+            &self.stat(source, None).await.unwrap()
         ));
         assert_eq!(self.links.borrow().get(source), link);
         assert_eq!(self.contains(destination), previous.is_some());
@@ -394,7 +404,7 @@ impl TransferTransport for Remote {
         result: &mut EntryResult,
     ) -> Result<Entry> {
         let remote = worker.endpoints.source;
-        if !same_named_entry(attrs, &remote.stat(source.as_bytes()).await?) {
+        if !same_named_entry(attrs, &remote.stat(source.as_bytes(), None).await?) {
             return Err(safety::changed("SFTP source changed since approval"));
         }
         remote
@@ -439,62 +449,6 @@ pub(super) fn attributes(permissions: u32, size: u64) -> FileAttributes {
         mtime: Some(42),
         ..Default::default()
     }
-}
-
-pub(super) fn remote_path(raw: &[u8]) -> SftpPath {
-    SftpPath::new(
-        crate::ssh::endpoint::Endpoint::parse("fixture@host").unwrap(),
-        crate::ssh::FilesystemIdentity {
-            host_key: russh::keys::ssh_key::Fingerprint::Sha256([9; 32]),
-            authentication: crate::ssh::Authentication::Password,
-        },
-        raw,
-    )
-    .unwrap()
-}
-
-pub(super) fn download(remote: &Remote, local: &Path, names: &[&[u8]]) -> Plan {
-    let mut plan = Plan::mkdir(local.into());
-    plan.operation = Operation::Move;
-    plan.sftp = Some(SftpPlan {
-        source: Some(remote_path(b"/source")),
-        destination: None,
-        route: SftpRoute::Download,
-        options: Options::default(),
-    });
-    for name in names {
-        let path = remote_path(b"/source").child(name).unwrap();
-        let attrs = remote.entries.borrow()[path.as_bytes()].clone();
-        plan.operands.push(Item::remote(&path, attrs).entry);
-    }
-    plan
-}
-
-pub(super) fn same_endpoint(
-    remote: &Remote,
-    names: &[&[u8]],
-    operation: Operation,
-    route: SftpRoute,
-) -> Plan {
-    let mut plan = download(remote, Path::new("unused"), names);
-    let sftp = plan.sftp.as_mut().unwrap();
-    sftp.route = route;
-    sftp.destination = Some(remote_path(b"/target"));
-    plan.destination = None;
-    plan.operation = operation;
-    plan
-}
-
-pub(super) fn upload(source: &Path, operation: Operation) -> Plan {
-    let mut plan = Plan::paths(operation, vec![source.into()], Some(source.into())).unwrap();
-    plan.destination = None;
-    plan.sftp = Some(SftpPlan {
-        source: None,
-        destination: Some(remote_path(b"/target")),
-        route: SftpRoute::Upload,
-        options: Options::default(),
-    });
-    plan
 }
 
 pub(super) async fn run(

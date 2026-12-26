@@ -131,8 +131,7 @@ async fn approve_copy(
     }
     fs::check_cancelled(worker.cancel())?;
     check_remote_parents(worker, transport, path).await?;
-    let observed = transport
-        .stat(path)
+    let observed = cancellable(worker.cancel(), |cancelled| transport.stat(path, cancelled))
         .await
         .map_err(|error| worker.remote_error(error))?;
     if !same_named_entry(
@@ -142,10 +141,11 @@ async fn approve_copy(
         return Err(safety::changed("SFTP source changed after staging"));
     }
     if let Some(expected) = &source.link_target
-        && &transport
-            .read_link(path)
-            .await
-            .map_err(|error| worker.remote_error(error))?
+        && &cancellable(worker.cancel(), |cancelled| {
+            transport.read_link(path, cancelled)
+        })
+        .await
+        .map_err(|error| worker.remote_error(error))?
             != expected
     {
         return Err(safety::changed(

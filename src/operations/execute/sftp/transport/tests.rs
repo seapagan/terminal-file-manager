@@ -29,9 +29,11 @@ async fn session_adapter_preserves_raw_listing_and_link_operands() {
         panic!("missing directory unexpectedly listed");
     };
     assert_eq!(missing.kind(), io::ErrorKind::NotFound);
-    let attrs = TransferTransport::stat(&session, LINK).await.unwrap();
+    let attrs = TransferTransport::stat(&session, LINK, None).await.unwrap();
     assert_eq!(attrs.permissions, Some(0o120777));
-    let target = TransferTransport::read_link(&session, LINK).await.unwrap();
+    let target = TransferTransport::read_link(&session, LINK, None)
+        .await
+        .unwrap();
     assert_eq!(target.as_bytes(), TARGET);
     #[cfg(unix)]
     download_link(&session, entries[0].0.clone()).await;
@@ -77,7 +79,7 @@ async fn session_adapter_publishes_an_exclusively_staged_empty_file() {
     assert_eq!(entry.outcome, Outcome::Completed, "{record:?}");
     assert_eq!(entry.destination.as_ref(), Some(&target));
     assert_eq!(entry.bytes, 0);
-    let published = TransferTransport::stat(&session, copy_peer::EMPTY_FILE)
+    let published = TransferTransport::stat(&session, copy_peer::EMPTY_FILE, None)
         .await
         .unwrap();
     assert_eq!(published.file_type(), FileType::File);
@@ -95,13 +97,13 @@ async fn mutate_entries(session: &Session, link: &FileAttributes) {
     TransferTransport::mkdir(session, EMPTY, None, None)
         .await
         .unwrap();
-    let directory = TransferTransport::stat(session, EMPTY).await.unwrap();
+    let directory = TransferTransport::stat(session, EMPTY, None).await.unwrap();
     assert_eq!(directory.file_type(), FileType::Dir);
     let path = remote_path(session, EMPTY);
     TransferTransport::chmod(session, &path, &directory, None, 0o700, None)
         .await
         .unwrap();
-    let directory = TransferTransport::stat(session, EMPTY).await.unwrap();
+    let directory = TransferTransport::stat(session, EMPTY, None).await.unwrap();
     assert_eq!(directory.permissions, Some(0o40700));
     TransferTransport::remove(session, EMPTY, &directory, None, true, None)
         .await
@@ -117,7 +119,9 @@ async fn mutate_entries(session: &Session, link: &FileAttributes) {
     .await
     .unwrap();
     for path in [EMPTY, MOVED] {
-        let error = TransferTransport::stat(session, path).await.unwrap_err();
+        let error = TransferTransport::stat(session, path, None)
+            .await
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 }
@@ -147,7 +151,9 @@ async fn copy_link(session: &Session, entry: Entry) {
     .await;
     assert_eq!(record.entries[0].outcome, Outcome::Completed, "{record:?}");
     for path in [LINK, COPIED] {
-        let target = TransferTransport::read_link(session, path).await.unwrap();
+        let target = TransferTransport::read_link(session, path, None)
+            .await
+            .unwrap();
         assert_eq!(target.as_bytes(), TARGET);
     }
 }
@@ -166,10 +172,14 @@ async fn rename_link(session: &Session, attrs: &FileAttributes, target: &SftpStr
     )
     .await
     .unwrap();
-    let error = TransferTransport::stat(session, LINK).await.unwrap_err();
+    let error = TransferTransport::stat(session, LINK, None)
+        .await
+        .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     assert_eq!(
-        TransferTransport::read_link(session, MOVED).await.unwrap(),
+        TransferTransport::read_link(session, MOVED, None)
+            .await
+            .unwrap(),
         *target
     );
 }
@@ -263,7 +273,7 @@ async fn session_adapter_uploads_a_native_dangling_link() {
     )
     .await;
     assert_eq!(record.entries[0].outcome, Outcome::Completed, "{record:?}");
-    let remote = TransferTransport::read_link(&session, COPIED)
+    let remote = TransferTransport::read_link(&session, COPIED, None)
         .await
         .unwrap();
     assert_eq!(remote.as_bytes(), TARGET);

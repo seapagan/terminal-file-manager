@@ -50,7 +50,11 @@ pub(super) trait TransferTransport: Sized {
     fn is_win32_openssh(&self) -> bool {
         false
     }
-    async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes>;
+    async fn stat(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<FileAttributes>;
     async fn stat_group(
         &self,
         paths: &[&[u8]],
@@ -58,13 +62,17 @@ pub(super) trait TransferTransport: Sized {
     ) -> io::Result<Vec<io::Result<FileAttributes>>> {
         let mut results = Vec::with_capacity(paths.len());
         for path in paths {
-            results.push(self.stat(path).await);
+            results.push(self.stat(path, None).await);
         }
         Ok(results)
     }
-    async fn check_directories(&self, paths: &[&[u8]]) -> io::Result<()> {
+    async fn check_directories(
+        &self,
+        paths: &[&[u8]],
+        _cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<()> {
         for path in paths {
-            if self.stat(path).await?.file_type() != FileType::Dir {
+            if self.stat(path, None).await?.file_type() != FileType::Dir {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "Remote transfer ancestor is no longer a directory",
@@ -73,7 +81,11 @@ pub(super) trait TransferTransport: Sized {
         }
         Ok(())
     }
-    async fn read_link(&self, path: &[u8]) -> io::Result<SftpString>;
+    async fn read_link(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<SftpString>;
     async fn list(
         &self,
         path: &[u8],
@@ -104,7 +116,7 @@ pub(super) trait TransferTransport: Sized {
                 path.push(b'/');
             }
             path.extend_from_slice(&name);
-            match self.stat(&path).await {
+            match self.stat(&path, None).await {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(name)),
                 Ok(_) => {}
                 Err(error) => return Err(error),
@@ -214,16 +226,28 @@ impl TransferTransport for Session {
         Session::is_win32_openssh(self)
     }
 
-    async fn stat(&self, path: &[u8]) -> io::Result<FileAttributes> {
-        self.lstat_sftp(path).await
+    async fn stat(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<FileAttributes> {
+        self.lstat_sftp_cancelled(path, cancelled).await
     }
 
-    async fn check_directories(&self, paths: &[&[u8]]) -> io::Result<()> {
-        self.check_sftp_directories(paths).await
+    async fn check_directories(
+        &self,
+        paths: &[&[u8]],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<()> {
+        self.check_sftp_directories(paths, cancelled).await
     }
 
-    async fn read_link(&self, path: &[u8]) -> io::Result<SftpString> {
-        self.read_link_sftp(path).await
+    async fn read_link(
+        &self,
+        path: &[u8],
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<SftpString> {
+        self.read_link_sftp_cancelled(path, cancelled).await
     }
 
     async fn list(
@@ -387,11 +411,11 @@ impl TransferTransport for Session {
 
 impl<T: TransferTransport> crate::operations::preview::SftpPreviewSource for T {
     async fn lstat(&self, path: &[u8]) -> io::Result<FileAttributes> {
-        self.stat(path).await
+        self.stat(path, None).await
     }
 
     async fn readlink(&self, path: &[u8]) -> io::Result<SftpString> {
-        self.read_link(path).await
+        self.read_link(path, None).await
     }
 
     async fn list(

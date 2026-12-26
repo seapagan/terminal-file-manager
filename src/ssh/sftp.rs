@@ -1,3 +1,4 @@
+mod admission;
 mod handoff;
 mod payload;
 mod primitives;
@@ -39,12 +40,11 @@ use self::handoff::Subsystem;
 use super::{
     CONNECT_TIMEOUT, DISCONNECT_TIMEOUT, Session,
     capabilities::Work,
-    channels::{OpenedSession, Priority, SessionChannel, UNCONFIRMED_RELEASE, channel_open_error},
+    channels::{OpenedSession, SessionChannel},
     timed_out, timeout,
 };
 
 const SFTP_STREAM_BUFFER: usize = 64 * 1024;
-const MEASUREMENT_PENDING: &str = "SSH server has not confirmed a channel opened to measure session capacity. Retry after confirmation, or disconnect and reconnect using Alt+s";
 
 enum Target<'a> {
     List(&'a [u8]),
@@ -162,30 +162,13 @@ impl Session {
         cancelled: &mut Option<oneshot::Receiver<()>>,
         work: impl AsyncFnOnce(DuplexStream) -> io::Result<T>,
     ) -> io::Result<T> {
-        let opened = self.acquire_sftp(kind, cancelled).await?;
+        let opened = if kind == Work::Ignore {
+            self.acquire_sftp_bounded(kind, cancelled).await?
+        } else {
+            self.acquire_sftp(kind, cancelled).await?
+        };
         self.exchange_sftp(opened, kind, true, (cancelled, None), work)
             .await
-    }
-
-    async fn acquire_sftp(
-        &self,
-        kind: Work,
-        cancelled: &mut Option<oneshot::Receiver<()>>,
-    ) -> io::Result<OpenedSession> {
-        tokio::select! {
-            biased;
-            () = cancellation(cancelled) => Err(interrupted()),
-            () = self.capacity.wait_for_unconfirmed_release(kind) => {
-                Err(io::Error::new(io::ErrorKind::ResourceBusy, UNCONFIRMED_RELEASE))
-            }
-            () = self.capacity.wait_for_overdue_measurement() => {
-                Err(io::Error::new(io::ErrorKind::ResourceBusy, MEASUREMENT_PENDING))
-            }
-            opened = timeout(CONNECT_TIMEOUT, self.open_sftp(kind)) => {
-                let error = || timed_out("Opening the SSH channel for SFTP timed out");
-                opened.map_err(|_| error())?
-            }
-        }
     }
 
     async fn exchange_sftp<T>(
@@ -385,33 +368,6 @@ async fn sftp_over_stream<T>(
         .await
         .map_err(|error| sftp_error("SFTP close", error));
     result.and_then(|result| closed.map(|()| result))
-}
-
-impl Session {
-    async fn open_sftp(&self, kind: Work) -> io::Result<OpenedSession> {
-        let slot = self.capacity.acquire(kind).await;
-        let opening = async {
-            if slot.is_sole() && self.is_openssh() {
-                // OpenSSH reclaims the slot after processing its input batch.
-                // A round trip separates the reciprocal CLOSE and the next OPEN.
-                self.handle.send_ping().await.map_err(io::Error::other)?;
-                if self.handle.is_closed() {
-                    return Err(io::ErrorKind::BrokenPipe.into());
-                }
-            }
-            self.opens
-                .open(&self.handle, Priority::Foreground, Some(slot))
-                .await
-        };
-        tokio::select! {
-            biased;
-            () = self.capacity.yield_to_browsing(kind) => Err(yielded()),
-            result = opening => result.map_err(|error| {
-                let error = channel_open_error(error);
-                io::Error::new(error.kind(), format!("Could not open SSH channel for SFTP: {error}"))
-            }),
-        }
-    }
 }
 
 pub(super) async fn cancellation(signal: &mut Option<oneshot::Receiver<()>>) {

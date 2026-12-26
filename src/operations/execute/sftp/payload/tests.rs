@@ -178,17 +178,29 @@ pub(in crate::operations::execute::sftp) struct Wire {
 impl Transport for Wire {
     type Stage = StageHandle;
 
-    async fn stat(&mut self, path: &SftpPath) -> io::Result<FileAttributes> {
+    async fn stat(
+        &mut self,
+        path: &SftpPath,
+        _cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<FileAttributes> {
         assert!(matches!(path.as_bytes(), REMOTE | SAME_SOURCE));
         self.stats.pop_front().expect("unexpected stat")
     }
 
-    async fn read_link(&mut self, path: &SftpPath) -> io::Result<SftpString> {
+    async fn read_link(
+        &mut self,
+        path: &SftpPath,
+        _cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<SftpString> {
         assert!(matches!(path.as_bytes(), REMOTE | SAME_SOURCE));
         self.links.pop_front().expect("unexpected readlink")
     }
 
-    async fn check_source_parents(&mut self, path: &SftpPath) -> io::Result<()> {
+    async fn check_source_parents(
+        &mut self,
+        path: &SftpPath,
+        _cancelled: Option<oneshot::Receiver<()>>,
+    ) -> io::Result<()> {
         assert!(matches!(path.as_bytes(), REMOTE | SAME_SOURCE));
         self.parent_checks += 1;
         self.parent_error

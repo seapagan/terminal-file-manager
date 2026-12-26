@@ -14,6 +14,14 @@ use std::{
 pub(super) struct Wire {
     state: Arc<Mutex<BTreeMap<Vec<u8>, Entry>>>,
     listed: bool,
+    hold: Arc<Mutex<Option<(Reply, crate::ssh::test_sftp::Gate)>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::browser::operations::retry_tests) enum Reply {
+    LinkTarget,
+    PublishedLinkAttributes,
+    Publish,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +56,27 @@ impl Entry {
 }
 
 impl Wire {
+    pub(super) fn hold_reply(&self, reply: Reply, gate: crate::ssh::test_sftp::Gate) {
+        assert!(self.hold.lock().unwrap().replace((reply, gate)).is_none());
+    }
+
+    async fn release_reply(&self, reply: Reply) {
+        let gate = {
+            let mut hold = self.hold.lock().unwrap();
+            if hold
+                .as_ref()
+                .is_some_and(|(expected, _)| *expected == reply)
+            {
+                hold.take().map(|(_, gate)| gate)
+            } else {
+                None
+            }
+        };
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
+    }
+
     pub(super) fn seed(&self, path: &[u8], mode: u32, data: &[u8]) {
         self.state
             .lock()
@@ -92,20 +121,23 @@ impl Handler for Wire {
     }
 
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
-        let entries = self.state.lock().unwrap();
-        let entry = entries
-            .get(path.as_bytes())
-            .or_else(|| {
-                entries
-                    .iter()
-                    .find(|(key, _)| key.eq_ignore_ascii_case(path.as_bytes()))
-                    .map(|(_, entry)| entry)
-            })
-            .ok_or(StatusCode::NoSuchFile)?;
-        Ok(Attrs {
-            id,
-            attrs: entry.attrs(),
-        })
+        let attrs = {
+            let entries = self.state.lock().unwrap();
+            entries
+                .get(path.as_bytes())
+                .or_else(|| {
+                    entries
+                        .iter()
+                        .find(|(key, _)| key.eq_ignore_ascii_case(path.as_bytes()))
+                        .map(|(_, entry)| entry)
+                })
+                .ok_or(StatusCode::NoSuchFile)?
+                .attrs()
+        };
+        if path.as_bytes() == b"/target/link" {
+            self.release_reply(Reply::PublishedLinkAttributes).await;
+        }
+        Ok(Attrs { id, attrs })
     }
 
     async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, Self::Error> {
@@ -135,6 +167,7 @@ impl Handler for Wire {
     async fn readlink(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
         let entry = self.entry(path.as_bytes()).ok_or(StatusCode::NoSuchFile)?;
         assert_eq!(entry.mode & 0o170000, 0o120000);
+        self.release_reply(Reply::LinkTarget).await;
         Ok(Name {
             id,
             files: vec![File::dummy(entry.data)],
@@ -256,14 +289,17 @@ impl Handler for Wire {
         old: SftpString,
         new: SftpString,
     ) -> Result<Status, Self::Error> {
-        let mut entries = self.state.lock().unwrap();
-        assert!(
-            !entries
-                .keys()
-                .any(|key| key.eq_ignore_ascii_case(new.as_bytes()))
-        );
-        let stage = entries.remove(old.as_bytes()).expect("verified stage");
-        entries.insert(new.as_bytes().into(), stage);
+        {
+            let mut entries = self.state.lock().unwrap();
+            assert!(
+                !entries
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case(new.as_bytes()))
+            );
+            let stage = entries.remove(old.as_bytes()).expect("verified stage");
+            entries.insert(new.as_bytes().into(), stage);
+        }
+        self.release_reply(Reply::Publish).await;
         Ok(ok(id))
     }
 }

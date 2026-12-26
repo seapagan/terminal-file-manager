@@ -40,7 +40,10 @@ async fn assert_cached_policy_protects_output(insensitive: bool, policy: Decisio
     let record = run_cached_policy(&plan, &remote, policy).await;
     assert_eq!(outcomes(&record), [Outcome::Completed; 3]);
     assert_move_destinations(&remote, &record, name).await;
-    assert_eq!(remote.stat(b"/target/file").await.unwrap().size, Some(99));
+    assert_eq!(
+        remote.stat(b"/target/file", None).await.unwrap().size,
+        Some(99)
+    );
     assert!(!remote.contains(b"/source/file"));
     assert!(!remote.contains(&incoming));
 }
@@ -80,7 +83,7 @@ async fn assert_move_destinations(remote: &Remote, record: &Record, last: &[u8])
             entry.destination.as_ref(),
             Some(&OperationPath::Sftp(remote_path(name)))
         );
-        assert_eq!(remote.stat(name).await.unwrap().size, Some(size));
+        assert_eq!(remote.stat(name, None).await.unwrap().size, Some(size));
     }
 }
 

@@ -285,14 +285,25 @@ async fn validate_directory(
     let (cancel, cancelled) = oneshot::channel();
     let listing = session.browse_sftp(path, false, cancelled);
     tokio::pin!(listing);
+    let superseded = || {
+        io::Error::new(
+            io::ErrorKind::Interrupted,
+            "SSH directory validation was superseded",
+        )
+    };
     let result = tokio::select! {
         biased;
         _ = changed.changed() => {
             drop(cancel);
-            listing.await
+            // A listing already in channel teardown can still report success.
+            let _ = listing.await;
+            return Err(superseded());
         }
         result = &mut listing => result,
     };
+    if changed.has_changed().unwrap_or(true) {
+        return Err(superseded());
+    }
     result.map(|_| ())
 }
 

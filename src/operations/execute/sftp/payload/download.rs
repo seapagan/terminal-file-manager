@@ -143,10 +143,11 @@ async fn download_link(
 
     safety::destination_matches(destination, previous)?;
     check_remote_source(worker, transport, source, expected).await?;
-    let target = transport
-        .read_link(source)
-        .await
-        .map_err(|error| worker.remote_error(error))?;
+    let target = cancellable(worker.cancel(), |cancelled| {
+        transport.read_link(source, cancelled)
+    })
+    .await
+    .map_err(|error| worker.remote_error(error))?;
     let mut entry = Entry::from_sftp_metadata(
         SftpString::from(source.as_bytes()),
         SftpString::from(source.filename()),
@@ -160,10 +161,11 @@ async fn download_link(
         verify_link_stage(&mut stage, target.as_bytes())?;
         progress(worker, result, Stage::Verified);
         check_remote_leaf(worker, transport, source, expected).await?;
-        let current = transport
-            .read_link(source)
-            .await
-            .map_err(|error| worker.remote_error(error))?;
+        let current = cancellable(worker.cancel(), |cancelled| {
+            transport.read_link(source, cancelled)
+        })
+        .await
+        .map_err(|error| worker.remote_error(error))?;
         if current != target {
             return Err(safety::changed(
                 "SFTP symlink target changed before publication",
@@ -284,7 +286,11 @@ async fn check_remote_leaf(
     source: &SftpPath,
     expected: &FileAttributes,
 ) -> safety::Result<()> {
-    match transport.stat(source).await {
+    match cancellable(worker.cancel(), |cancelled| {
+        transport.stat(source, cancelled)
+    })
+    .await
+    {
         Ok(actual) if same_named_entry(expected, &actual) => Ok(()),
         Ok(_) => Err(safety::changed("SFTP source changed since approval")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

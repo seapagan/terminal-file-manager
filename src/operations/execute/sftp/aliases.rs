@@ -255,7 +255,7 @@ impl<T: TransferTransport> Worker<'_, T> {
     }
 
     async fn remote_publication_exists(&mut self, path: &SftpPath) -> Result<bool> {
-        match self.endpoints.for_path(path).stat(path.as_bytes()).await {
+        match self.remote_attributes(path).await {
             Ok(_) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) if attributes::unavailable(&error) => Ok(true),

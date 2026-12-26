@@ -11,7 +11,7 @@ use tokio::sync::{oneshot, watch};
 use super::Session;
 pub(crate) use capacity::Evidence;
 pub(crate) use capacity::TransferGuard;
-pub(super) use capacity::{Capacity, Slot, Work};
+pub(super) use capacity::{AbandonedOpen, Capacity, Slot, Work};
 #[cfg(test)]
 pub(crate) use exec::Tools;
 pub(crate) use exec::{Exec, Zoxide};

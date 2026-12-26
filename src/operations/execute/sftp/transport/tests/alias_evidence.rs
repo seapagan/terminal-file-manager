@@ -1,6 +1,6 @@
 use super::*;
 use crate::{operations::backend::SftpPlan, ssh::test_sftp};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 
 const OCCUPANT: &[u8] = b"/parent/file";
 const PUBLISHED: &[u8] = b"/parent/published";
@@ -59,21 +59,7 @@ async fn session_requalifies_the_approved_occupant_before_starting_publication()
     wire.size.store(13, Ordering::Relaxed);
     let (session, peer) = test_sftp::connect(wire.clone()).await;
     let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("file");
-    fs::write(&source, b"incoming payload").unwrap();
-    let mut plan = Plan::paths(
-        Operation::Move,
-        vec![source.clone()],
-        Some(dir.path().into()),
-    )
-    .unwrap();
-    plan.destination = None;
-    plan.sftp = Some(SftpPlan {
-        source: None,
-        destination: Some(remote_path(&session, b"/parent")),
-        route: SftpRoute::Upload,
-        options: Options::default(),
-    });
+    let (mut plan, source) = upload_plan(&session, dir.path());
     plan.committed_destinations
         .insert(OperationPath::Sftp(remote_path(&session, PUBLISHED)));
 
@@ -101,6 +87,61 @@ async fn session_requalifies_the_approved_occupant_before_starting_publication()
     assert_eq!(fs::read(source).unwrap(), b"incoming payload");
     assert_eq!(session.lstat_sftp(OCCUPANT).await.unwrap().size, Some(17));
     test_sftp::finish(session, peer).await;
+}
+
+#[tokio::test]
+async fn a_worker_waiting_for_remote_attributes_can_cancel_without_an_open() {
+    let opens = Arc::new(AtomicUsize::new(0));
+    let (session, peer) = test_sftp::connect_counting_opens(Peer::default(), opens.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (plan, source) = upload_plan(&session, dir.path());
+    let (idle, busy) = oneshot::channel();
+    let (hold, held) = oneshot::channel();
+    let owner = session.with_sftp_browse(None, async |_| {
+        hold.send(()).unwrap();
+        busy.await.unwrap();
+        Ok(())
+    });
+    let job = async {
+        held.await.unwrap();
+        let cancel = AtomicBool::new(false);
+        let operation =
+            execute_with_transport(&plan, Options::default(), &cancel, &session, |_| {
+                panic!("the waiting job reached conflict or staging")
+            });
+        tokio::pin!(operation);
+        tokio::select! {
+            biased;
+            _ = &mut operation => panic!("the job bypassed the held slot"),
+            () = std::future::ready(()) => {}
+        }
+        cancel.store(true, Ordering::Relaxed);
+        let result = tokio::time::timeout(Duration::from_secs(3), operation)
+            .await
+            .unwrap();
+        assert_eq!(result.entries[0].outcome, Outcome::Cancelled);
+        assert!(!result.entries[0].destination_committed);
+        assert_eq!(opens.load(Ordering::Relaxed), 1);
+        idle.send(()).unwrap();
+    };
+    let (owner, ()) = tokio::join!(owner, job);
+    owner.unwrap();
+    assert_eq!(fs::read(source).unwrap(), b"incoming payload");
+    test_sftp::finish(session, peer).await;
+}
+
+fn upload_plan(session: &Session, root: &Path) -> (Plan, std::path::PathBuf) {
+    let source = root.join("file");
+    fs::write(&source, b"incoming payload").unwrap();
+    let mut plan = Plan::paths(Operation::Move, vec![source.clone()], Some(root.into())).unwrap();
+    plan.destination = None;
+    plan.sftp = Some(SftpPlan {
+        source: None,
+        destination: Some(remote_path(session, b"/parent")),
+        route: SftpRoute::Upload,
+        options: Options::default(),
+    });
+    (plan, source)
 }
 
 #[tokio::test]

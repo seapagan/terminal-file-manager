@@ -164,6 +164,7 @@ impl Session {
             HostTrust::Known(_, observation, _) => Err(observation.clone()),
         };
         let server_software = Arc::clone(&check.server_software);
+        let opens = check.opens.clone();
         let handle = timeout(CONNECT_TIMEOUT, async {
             match via {
                 Some(parent) => handshake::forward(config, (host, port), check, parent).await,
@@ -182,7 +183,7 @@ impl Session {
         };
         Ok(Self {
             handle: Arc::new(handle),
-            opens: Default::default(),
+            opens,
             forward: Default::default(),
             capacity: Default::default(),
             jumps: Vec::new(),
@@ -345,6 +346,14 @@ enum HostObservation {
 struct PinnedHost {
     trust: HostTrust,
     server_software: Arc<OnceLock<Option<String>>>,
+    opens: channels::Openers,
+}
+
+impl Drop for PinnedHost {
+    fn drop(&mut self) {
+        // The transport task owns the handler, including on peer disconnect.
+        self.opens.retire();
+    }
 }
 
 enum HostTrust {
@@ -407,6 +416,7 @@ impl PinnedHost {
         Self {
             trust: HostTrust::Pinned(key),
             server_software: Default::default(),
+            opens: Default::default(),
         }
     }
 
@@ -418,6 +428,7 @@ impl PinnedHost {
         Self {
             trust: HostTrust::Known(records, observation, policy),
             server_software: Default::default(),
+            opens: Default::default(),
         }
     }
 
