@@ -635,14 +635,37 @@ requested SHA-256 verification and preserves the approved verification
 level. A rejected or uncertain request cannot authorise a route change.
 Client streaming uses the connection's channel admission. The same-endpoint
 route must work within a single SFTP slot.
-Relay keeps an independent job lease for each endpoint. The worker acquires
-both existing SSH channel slots in a consistent session order and releases
-the first if it cannot acquire the second. It reads one bounded source chunk
-and waits for the corresponding destination write acknowledgement before
-reading again. The destination owns staging and mutation acknowledgements.
-Optional SHA-256 independently rereads the source and stage through the
-client. For moves, the worker rechecks the published destination and source
-before it removes the source.
+
+Relay holds an independent job lease for each authenticated endpoint. For a
+regular file, the worker acquires one SFTP channel slot on each connection in
+stable session order. It observes cancellation and retirement of either
+transport during acquisition. Healthy contention for the first local slot can
+wait without a fixed deadline, and the SSH OPEN has its own deadline. The
+second acquisition is bounded while the first slot is held. If it fails, the
+worker releases the first channel. Cleanup retains uncertain slots while it
+waits for the peer to resolve a late OPEN or confirm channel release, or for
+the transport to retire.
+
+The worker fills a source window of up to four read ranges, then submits a
+destination window of up to four writes. Each chunk is capped at 64 KiB and
+fits both servers' request limits. The worker drains the write replies before
+opening the next read window. It credits only acknowledged write bytes to
+transfer progress.
+
+The worker claims a private stage in the destination namespace and records
+the destination server's mutation replies. Before publication, it checks the
+source and closed stage and verifies the transferred length and supported
+metadata. With SHA-256 enabled, it rereads the source and stage independently
+through the client. Both staging exchanges enter channel teardown before
+publication. The worker uses the destination session's admission guards to
+publish and recheck the named destination. For a move, it verifies the
+committed destination and source again before removing the source.
+
+The destination mutation owner drains submitted replies within the existing
+deadlines. The worker preserves acknowledged progress and publication
+evidence through cancellation and source-channel teardown. Unresolved
+mutations retain their receipts and affected path claims for reconciliation.
+The worker keeps the source when it cannot establish safe removal.
 
 Standalone SSH mutations use the same queue, claims, lease and recovery
 records. An approved deletion preview captures the exact subtree without
