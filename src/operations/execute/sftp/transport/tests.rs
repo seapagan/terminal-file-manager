@@ -287,6 +287,7 @@ pub(in crate::operations::execute::sftp) struct DirectoryPeer {
     links: Arc<Mutex<Vec<SftpString>>>,
     directory: Arc<Mutex<Option<u32>>>,
     late_mkdir: Option<mkdir::LateMkdir>,
+    keep_both: Option<keep_both::Lookup>,
 }
 
 impl Handler for DirectoryPeer {
@@ -301,6 +302,9 @@ impl Handler for DirectoryPeer {
         _: u32,
         _: HashMap<String, String>,
     ) -> std::result::Result<Version, Self::Error> {
+        if let Some(lookup) = &self.keep_both {
+            lookup.initialized();
+        }
         let mut version = Version::new();
         version.extensions.insert(
             "symlink-order@rjk.greenend.org.uk".into(),
@@ -333,11 +337,9 @@ impl Handler for DirectoryPeer {
         if std::mem::replace(&mut self.read, true) {
             return Err(StatusCode::Eof.into());
         }
-        let mut file = File::dummy(LEAF);
-        file.attrs = link_attrs();
         Ok(Name {
             id,
-            files: vec![file],
+            files: self.list_links(),
         })
     }
 
@@ -356,6 +358,9 @@ impl Handler for DirectoryPeer {
         id: u32,
         path: SftpString,
     ) -> std::result::Result<Attrs, Self::Error> {
+        if let Some(attrs) = self.observe_keep_both(path.as_bytes()) {
+            return Ok(Attrs { id, attrs });
+        }
         let attrs = match path.as_bytes() {
             b"/" | ROOT => directory_attrs(),
             mkdir::DESTINATION if let Some(late) = &self.late_mkdir => late.attributes().await?,
@@ -396,7 +401,7 @@ impl Handler for DirectoryPeer {
         source: SftpString,
         destination: SftpString,
     ) -> std::result::Result<Status, Self::Error> {
-        assert!(matches!(destination.as_bytes(), LINK | MOVED | COPIED));
+        self.assert_rename_target(&destination);
         self.remove_link(&source)?;
         self.add_link(destination);
         Ok(ok(id))
@@ -464,13 +469,13 @@ impl DirectoryPeer {
 
     fn require_link(&self, path: &SftpString) -> std::result::Result<(), StatusReply> {
         assert!(
-            matches!(path.as_bytes(), LINK | MOVED | COPIED) || private_link_path(path.as_bytes())
+            self.keep_both.is_some()
+                || matches!(path.as_bytes(), LINK | MOVED | COPIED)
+                || private_link_path(path.as_bytes())
         );
-        if self.links.lock().unwrap().contains(path) {
-            Ok(())
-        } else {
-            Err(StatusCode::NoSuchFile.into())
-        }
+        self.link_exists(path)
+            .then_some(())
+            .ok_or_else(|| StatusCode::NoSuchFile.into())
     }
 
     fn add_link(&self, link: SftpString) {
@@ -521,4 +526,5 @@ fn directory_attrs() -> FileAttributes {
 mod relay;
 
 mod alias_evidence;
+mod keep_both;
 mod mkdir;

@@ -105,12 +105,10 @@ pub(super) trait TransferTransport: Sized {
     async fn vacant_copy_name(
         &self,
         parent: &[u8],
-        filename: &[u8],
+        candidates: impl Iterator<Item = Vec<u8>>,
         _cancelled: Option<oneshot::Receiver<()>>,
     ) -> io::Result<Option<Vec<u8>>> {
-        for number in 1..=10_000 {
-            let mut name = filename.to_vec();
-            name.extend_from_slice(format!(" (copy {number})").as_bytes());
+        for name in candidates {
             let mut path = parent.to_vec();
             if path != b"/" {
                 path.push(b'/');
@@ -281,10 +279,10 @@ impl TransferTransport for Session {
     async fn vacant_copy_name(
         &self,
         parent: &[u8],
-        filename: &[u8],
+        candidates: impl Iterator<Item = Vec<u8>>,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> io::Result<Option<Vec<u8>>> {
-        self.vacant_sftp_copy_name(parent, filename, cancelled)
+        self.vacant_sftp_copy_name(parent, candidates, cancelled)
             .await
     }
 

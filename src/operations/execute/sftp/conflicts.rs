@@ -373,51 +373,41 @@ impl<T: TransferTransport> Worker<'_, T> {
             Ok(entries) => entries
                 .filter_map(|(entry, _)| entry.remote_name().map(<[u8]>::to_vec))
                 .collect(),
-            Err(error) if listing_unavailable(&error) => {
-                return self
-                    .keep_both_remote_unlisted(&parent, path.filename())
-                    .await;
-            }
+            Err(error) if listing_unavailable(&error) => HashSet::new(),
             Err(error) => return Err(self.remote_error(error)),
         };
-        self.keep_both_remote_listed(&parent, path.filename(), &names)
-            .await
+        self.probe_keep_both(&parent, path.filename(), &names).await
     }
 
-    async fn keep_both_remote_listed(
+    async fn probe_keep_both(
         &mut self,
         parent: &SftpPath,
         filename: &[u8],
-        names: &HashSet<Vec<u8>>,
+        occupied: &HashSet<Vec<u8>>,
     ) -> Result<OperationPath> {
-        for number in 1..=10_000 {
-            self.check_cancel()?;
-            let mut name = filename.to_vec();
-            name.extend_from_slice(format!(" (copy {number})").as_bytes());
-            if names.contains(&name) {
-                continue;
-            }
-            let candidate = OperationPath::Sftp(parent.child(&name)?);
-            if self.inspect(&candidate).await?.is_none() {
-                return Ok(candidate);
-            }
+        self.check_cancel()?;
+        let mut candidates = (1..=10_000)
+            .map(|number| {
+                let mut name = filename.to_vec();
+                name.extend_from_slice(format!(" (copy {number})").as_bytes());
+                name
+            })
+            .filter(|name| !occupied.contains(name))
+            .peekable();
+        if candidates.peek().is_none() {
+            return Err(invalid("Keep-both namespace exhausted").into());
         }
-        Err(invalid("Keep-both namespace exhausted").into())
-    }
-
-    async fn keep_both_remote_unlisted(
-        &mut self,
-        parent: &SftpPath,
-        filename: &[u8],
-    ) -> Result<OperationPath> {
         let name = cancellable(self.cancel, |cancelled| {
-            self.endpoints
-                .for_path(parent)
-                .vacant_copy_name(parent.as_bytes(), filename, cancelled)
+            self.endpoints.for_path(parent).vacant_copy_name(
+                parent.as_bytes(),
+                candidates,
+                cancelled,
+            )
         })
         .await
-        .map_err(|error| self.remote_error(error))?
-        .ok_or_else(|| invalid("Keep-both namespace exhausted"))?;
+        .map_err(|error| self.remote_error(error))?;
+        self.check_cancel()?;
+        let name = name.ok_or_else(|| invalid("Keep-both namespace exhausted"))?;
         Ok(OperationPath::Sftp(parent.child(&name)?))
     }
 }

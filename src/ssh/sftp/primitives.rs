@@ -198,13 +198,11 @@ impl Session {
     pub(crate) async fn vacant_sftp_copy_name(
         &self,
         parent: &[u8],
-        filename: &[u8],
+        candidates: impl Iterator<Item = Vec<u8>>,
         mut cancelled: Option<oneshot::Receiver<()>>,
     ) -> io::Result<Option<Vec<u8>>> {
         self.with_sftp(Work::Browse, &mut cancelled, async |sftp| {
-            for number in 1..=10_000 {
-                let mut name = filename.to_vec();
-                name.extend_from_slice(format!(" (copy {number})").as_bytes());
+            for name in candidates {
                 let mut path = parent.to_vec();
                 if path != b"/" {
                     path.push(b'/');

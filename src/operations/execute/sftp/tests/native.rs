@@ -279,6 +279,66 @@ async fn assert_recursive_remote_collision(ssh: &Session, root: &SftpPath, insen
                 .all(|entry| entry.outcome == Outcome::Completed)
         );
     }
+    assert_native_keep_both(ssh, &source, &target, insensitive).await;
+}
+
+async fn assert_native_keep_both(
+    ssh: &Session,
+    source: &SftpPath,
+    target: &SftpPath,
+    insensitive: bool,
+) {
+    let operand = source.child(b"n03-item").unwrap();
+    let aliases = [b"N03-ITEM (copy 1)".as_slice(), b"N03-ITEM (copy 2)"];
+    let sentinels = [
+        (target.child(b"n03-item").unwrap(), b"original".as_slice()),
+        (target.child(aliases[0]).unwrap(), b"alias one"),
+        (target.child(aliases[1]).unwrap(), b"alias two"),
+        (operand.clone(), b"payload"),
+    ];
+    for (path, bytes) in &sentinels {
+        ssh.stage_sftp(path.as_bytes(), bytes, None).await.unwrap();
+    }
+    let first = target.child(b"n03-item (copy 1)").unwrap();
+    assert_native_alias_lookup(ssh, &first, insensitive).await;
+    let chosen = if insensitive {
+        target.child(b"n03-item (copy 3)").unwrap()
+    } else {
+        first
+    };
+    let mut plan = collision_plan(source.clone(), target.clone());
+    plan.operation = Operation::Copy;
+    let attrs = ssh.lstat_sftp(operand.as_bytes()).await.unwrap();
+    plan.operands.push(Item::remote(&operand, attrs).entry);
+    let record = run_collision(ssh, &plan, false).await;
+    assert_eq!(outcomes(&record), [Outcome::Completed], "{record:?}");
+    assert_eq!(
+        record.entries[0].destination.as_ref(),
+        Some(&OperationPath::Sftp(chosen.clone()))
+    );
+    let expected = sentinels
+        .into_iter()
+        .chain([(chosen, b"payload".as_slice())]);
+    for (path, bytes) in expected {
+        assert_eq!(
+            ssh.read_sftp_range(path.as_bytes(), 0, bytes.len(), None)
+                .await
+                .unwrap(),
+            bytes
+        );
+    }
+    println!(
+        "N03 native Keep-both preserved source and occupied names; lookup insensitive={insensitive}"
+    );
+}
+
+async fn assert_native_alias_lookup(ssh: &Session, alias: &SftpPath, insensitive: bool) {
+    let observed = ssh.lstat_sftp(alias.as_bytes()).await;
+    if insensitive {
+        assert_eq!(observed.unwrap().size, Some(b"alias one".len() as u64));
+    } else {
+        assert_eq!(observed.unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
 }
 
 async fn assert_native_ancestor_overlap(ssh: &Session, root: &SftpPath, name: &[u8], alias: &[u8]) {
