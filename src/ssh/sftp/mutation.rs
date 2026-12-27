@@ -10,6 +10,13 @@ mod rename;
 mod trash;
 pub(crate) use trash::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
 
+#[derive(Debug)]
+pub(crate) enum MkdirFailure {
+    /// MKDIR returned a generic failure STATUS, with no unresolved mutation.
+    Rejected(io::Error),
+    Mutation(SftpMutation),
+}
+
 impl Session {
     /// Create a new directory at an exact path under verified parents.
     pub(crate) async fn mkdir_sftp_operation(
@@ -18,16 +25,45 @@ impl Session {
         permissions: Option<u32>,
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> Result<(), SftpMutation> {
-        self.validate_mutation_path(path)?;
+        self.mkdir_sftp(path, permissions, cancelled)
+            .await
+            .map_err(|failure| match failure {
+                MkdirFailure::Rejected(error) => SftpMutation::Failed(error),
+                MkdirFailure::Mutation(error) => error,
+            })
+    }
+
+    pub(crate) async fn mkdir_sftp_transfer(
+        &self,
+        path: &[u8],
+        permissions: u32,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> Result<(), MkdirFailure> {
+        self.mkdir_sftp(path, Some(permissions), cancelled).await
+    }
+
+    async fn mkdir_sftp(
+        &self,
+        path: &[u8],
+        permissions: Option<u32>,
+        cancelled: Option<oneshot::Receiver<()>>,
+    ) -> Result<(), MkdirFailure> {
+        self.validate_mutation_path(path)
+            .map_err(MkdirFailure::Mutation)?;
         let attrs = FileAttributes {
             permissions,
             ..FileAttributes::default()
         };
+        let mut rejected = false;
         self.sftp_mutation((cancelled, None), async |sftp, _, _, pending| {
-            create_directory(sftp, path, attrs, pending).await
+            create_directory(sftp, path, attrs, pending, &mut rejected).await
         })
         .await
         .0
+        .map_err(|failure| match failure {
+            SftpMutation::Failed(error) if rejected => MkdirFailure::Rejected(error),
+            error => MkdirFailure::Mutation(error),
+        })
     }
 
     /// Unlink a revalidated entry or remove an approved empty directory.
@@ -56,14 +92,20 @@ async fn create_directory(
     path: &[u8],
     attrs: FileAttributes,
     pending: &mut Pending<'_>,
+    rejected: &mut bool,
 ) -> Result<(), SftpMutation> {
     guards::Parents::capture(sftp, path).await?;
     let path = SftpString::from(path);
     guards::require_absent(sftp, &path).await?;
     pending
-        .request(SftpRequest::Mkdir, sftp.mkdir(path, attrs))
-        .await?;
-    Ok(())
+        .request(SftpRequest::Mkdir, async {
+            let reply = sftp.mkdir(path, attrs).await;
+            *rejected = matches!(&reply, Err(Error::Status(status))
+                if status.status_code == StatusCode::Failure);
+            reply
+        })
+        .await
+        .map(|_| ())
 }
 
 async fn remove_source(
@@ -253,8 +295,14 @@ mod tests {
             let sftp = mutation_session(stat, requests.clone()).await;
             let stopping = AtomicBool::new(false);
             let mut pending = pending_request(&stopping);
-            let result =
-                create_directory(&sftp, SOURCE, FileAttributes::default(), &mut pending).await;
+            let result = create_directory(
+                &sftp,
+                SOURCE,
+                FileAttributes::default(),
+                &mut pending,
+                &mut false,
+            )
+            .await;
             match expected_error {
                 None => result.unwrap(),
                 Some(kind) => assert!(matches!(result, Err(SftpMutation::Failed(error))

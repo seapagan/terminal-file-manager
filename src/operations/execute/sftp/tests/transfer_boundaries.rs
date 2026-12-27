@@ -165,3 +165,44 @@ async fn late_directory_contender_returns_to_conflict_review_at_root_and_nested_
         assert_eq!(fs::read(tree.join("nested/file")).unwrap(), b"payload");
     }
 }
+
+#[tokio::test]
+async fn late_native_mkdir_collision_can_be_reviewed_without_replacing_the_contender() {
+    let local = tempfile::tempdir().unwrap();
+    let destination = local.path().join("tree");
+    let remote = remote_tree();
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    remote
+        .stat_barrier
+        .replace(Some((b"/source/tree", barrier.clone())));
+    let plan = download(&remote, local.path(), &[b"tree"]);
+    let cancel = AtomicBool::new(false);
+    let mut reviews = 0;
+    let job = run(&plan, &remote, &cancel, |event| {
+        let Event::Conflict { paths, .. } = event else {
+            panic!("expected a late native collision");
+        };
+        assert_eq!(paths.unwrap()[1], OperationPath::Local(destination.clone()));
+        reviews += 1;
+        Decision::Skip
+    });
+    let contend = async {
+        barrier.wait().await;
+        barrier.wait().await;
+        // This source revalidation follows the worker's native vacancy check.
+        barrier.wait().await;
+        fs::write(&destination, b"native sentinel").unwrap();
+        barrier.wait().await;
+    };
+    let (record, ()) =
+        tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(job, contend) })
+            .await
+            .expect("native creation reached the source validation barrier");
+
+    assert_eq!(outcomes(&record), [Outcome::Skipped]);
+    assert_eq!(reviews, 1);
+    assert!(!record.entries[0].created_directory);
+    assert_eq!(fs::read(destination).unwrap(), b"native sentinel");
+    assert!(remote.contains(b"/source/tree/nested/file"));
+    assert!(remote.removals.borrow().is_empty());
+}

@@ -201,7 +201,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         destination: &OperationPath,
         previous: Option<&Item>,
         result: &mut EntryResult,
-    ) -> Result<Item> {
+    ) -> std::result::Result<Item, AttemptFailure> {
         match previous {
             Some(target) => Ok(target.clone()),
             None => self.create_directory(destination, result).await,

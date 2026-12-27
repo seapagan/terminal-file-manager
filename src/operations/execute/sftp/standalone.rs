@@ -26,6 +26,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         self.create_remote_directory(&path, None, result)
             .await
             .map(|_| ())
+            .map_err(Failure::from)
     }
 
     pub(super) async fn validate_destructive_preview(

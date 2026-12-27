@@ -129,7 +129,7 @@ pub(super) trait TransferTransport: Sized {
         path: &[u8],
         mode: Option<u32>,
         cancelled: Option<oneshot::Receiver<()>>,
-    ) -> std::result::Result<(), SftpMutation>;
+    ) -> std::result::Result<(), MkdirFailure>;
     async fn remove(
         &self,
         path: &[u8],
@@ -293,8 +293,15 @@ impl TransferTransport for Session {
         path: &[u8],
         mode: Option<u32>,
         cancelled: Option<oneshot::Receiver<()>>,
-    ) -> std::result::Result<(), SftpMutation> {
-        self.mkdir_sftp_operation(path, mode, cancelled).await
+    ) -> std::result::Result<(), MkdirFailure> {
+        // The worker supplies private permissions for transfer directories only.
+        match mode {
+            Some(mode) => self.mkdir_sftp_transfer(path, mode, cancelled).await,
+            None => self
+                .mkdir_sftp_operation(path, None, cancelled)
+                .await
+                .map_err(MkdirFailure::Mutation),
+        }
     }
 
     async fn remove(

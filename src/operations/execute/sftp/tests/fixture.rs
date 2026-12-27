@@ -149,14 +149,16 @@ impl TransferTransport for Remote {
         path: &[u8],
         mode: Option<u32>,
         _: Option<oneshot::Receiver<()>>,
-    ) -> std::result::Result<(), SftpMutation> {
+    ) -> std::result::Result<(), MkdirFailure> {
         if self.contend_at_mkdir.get() == Some(path) {
             self.contend_at_mkdir.set(None);
             self.put(path, attributes(0o100644, 8));
             self.payloads
                 .borrow_mut()
                 .insert(path.to_vec(), b"sentinel".to_vec());
-            return Err(SftpMutation::Failed(io::ErrorKind::AlreadyExists.into()));
+            return Err(MkdirFailure::Mutation(SftpMutation::Failed(
+                io::ErrorKind::AlreadyExists.into(),
+            )));
         }
         assert!(!self.contains(path));
         if self.replace_created_dir.replace(false) {
@@ -165,10 +167,10 @@ impl TransferTransport for Remote {
             self.put(path, attributes(0o40000 | mode.unwrap_or(0o755), 0));
         }
         if self.lose_mkdir_reply.replace(false) {
-            return Err(SftpMutation::OutcomeUnknown {
+            return Err(MkdirFailure::Mutation(SftpMutation::OutcomeUnknown {
                 operation: SftpRequest::Mkdir,
                 error: io::ErrorKind::ConnectionReset.into(),
-            });
+            }));
         }
         Ok(())
     }

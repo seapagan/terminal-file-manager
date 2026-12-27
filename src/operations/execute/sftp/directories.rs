@@ -11,7 +11,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         previous: Option<&Item>,
         depth: usize,
         result: &mut EntryResult,
-    ) -> Result<DirectoryStart> {
+    ) -> std::result::Result<DirectoryStart, AttemptFailure> {
         let local = native_parents(&source.path, path)?;
         let target = self.create_or_merge_directory(path, previous, result).await;
         let target = match target {
@@ -37,11 +37,17 @@ impl<T: TransferTransport> Worker<'_, T> {
         &mut self,
         path: &OperationPath,
         result: &mut EntryResult,
-    ) -> Result<Item> {
+    ) -> std::result::Result<Item, AttemptFailure> {
         self.check_cancel()?;
         let mut target = match path {
             OperationPath::Local(local) => {
-                fs::create_dir(local)?;
+                fs::create_dir(local).map_err(|error| {
+                    if error.kind() == io::ErrorKind::AlreadyExists {
+                        AttemptFailure::Mkdir(safety::changed(&error.to_string()))
+                    } else {
+                        Failure::from(error).into()
+                    }
+                })?;
                 result.destination_committed = true;
                 result.created_directory = true;
                 self.inspect_directory(path).await?
@@ -67,9 +73,11 @@ impl<T: TransferTransport> Worker<'_, T> {
         path: &OperationPath,
         mode: Option<u32>,
         result: &mut EntryResult,
-    ) -> Result<Item> {
+    ) -> std::result::Result<Item, AttemptFailure> {
         let OperationPath::Sftp(remote) = path else {
-            return Err(invalid("Remote directory creation needs an SFTP path").into());
+            return Err(
+                Failure::from(invalid("Remote directory creation needs an SFTP path")).into(),
+            );
         };
         let phase = SftpRecoveryPhase::DirectoryCreation;
         cancellable(self.cancel, |cancelled| {
@@ -78,26 +86,29 @@ impl<T: TransferTransport> Worker<'_, T> {
                 .mkdir(remote.as_bytes(), mode, cancelled)
         })
         .await
-        .map_err(|error| self.mutation_failure(error, phase, None, result))?;
+        .map_err(|failure| self.mkdir_failure(failure, result))?;
         result.destination_committed = true;
         result.created_directory = true;
-        self.inspect_directory(path).await.inspect_err(|_| {
-            result.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
-                stage: None,
-                phase,
-                last_acknowledged: Some(phase),
-                writer: SftpWriterState::Absent,
-                acknowledged_bytes: 0,
-                receipt: SftpReceipt {
-                    write_window: None,
-                    last_acknowledged: Some(SftpRequest::Mkdir),
-                    issues: vec![(
-                        SftpRequest::InspectDirectory,
-                        crate::ssh::SftpRequestIssue::ObservationFailed,
-                    )],
-                },
-            })));
-        })
+        self.inspect_directory(path)
+            .await
+            .inspect_err(|_| {
+                result.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+                    stage: None,
+                    phase,
+                    last_acknowledged: Some(phase),
+                    writer: SftpWriterState::Absent,
+                    acknowledged_bytes: 0,
+                    receipt: SftpReceipt {
+                        write_window: None,
+                        last_acknowledged: Some(SftpRequest::Mkdir),
+                        issues: vec![(
+                            SftpRequest::InspectDirectory,
+                            crate::ssh::SftpRequestIssue::ObservationFailed,
+                        )],
+                    },
+                })));
+            })
+            .map_err(AttemptFailure::from)
     }
 
     async fn inspect_directory(&mut self, path: &OperationPath) -> Result<Item> {

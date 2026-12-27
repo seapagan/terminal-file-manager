@@ -9,12 +9,12 @@ pub use primitives::SftpMetadata;
 pub(crate) use staging::PayloadProgress;
 #[cfg(test)]
 pub(crate) use staging::copy_peer;
+pub(crate) use staging::{MkdirFailure, SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
 pub use staging::{
     SftpCommit, SftpMutation, SftpPublication, SftpPublicationFailure, SftpReceipt, SftpRequest,
     SftpRequestIssue, SftpStage, SftpStageFailure, SftpStageOptions, SftpVerification,
     SftpWriteRange, SftpWriterState,
 };
-pub(crate) use staging::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
 pub(crate) use staging::{private_sibling, private_sibling_name};
 #[cfg(test)]
 mod tests;

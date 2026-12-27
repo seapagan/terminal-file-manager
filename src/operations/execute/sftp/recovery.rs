@@ -1,6 +1,29 @@
 use super::*;
 
 impl<T: TransferTransport> Worker<'_, T> {
+    pub(super) fn mkdir_failure(
+        &mut self,
+        failure: MkdirFailure,
+        result: &mut EntryResult,
+    ) -> AttemptFailure {
+        match failure {
+            MkdirFailure::Rejected(error) => AttemptFailure::Mkdir(self.remote_error(error)),
+            MkdirFailure::Mutation(error) => {
+                let failure = self.mutation_failure(
+                    error,
+                    SftpRecoveryPhase::DirectoryCreation,
+                    None,
+                    result,
+                );
+                if failure.outcome == Outcome::Changed {
+                    AttemptFailure::Mkdir(failure)
+                } else {
+                    failure.into()
+                }
+            }
+        }
+    }
+
     pub(super) fn mutation_failure(
         &mut self,
         error: SftpMutation,

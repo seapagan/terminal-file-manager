@@ -286,6 +286,7 @@ pub(in crate::operations::execute::sftp) struct DirectoryPeer {
     read: bool,
     links: Arc<Mutex<Vec<SftpString>>>,
     directory: Arc<Mutex<Option<u32>>>,
+    late_mkdir: Option<mkdir::LateMkdir>,
 }
 
 impl Handler for DirectoryPeer {
@@ -357,7 +358,8 @@ impl Handler for DirectoryPeer {
     ) -> std::result::Result<Attrs, Self::Error> {
         let attrs = match path.as_bytes() {
             b"/" | ROOT => directory_attrs(),
-            EMPTY => {
+            mkdir::DESTINATION if let Some(late) = &self.late_mkdir => late.attributes().await?,
+            EMPTY | mkdir::SECOND => {
                 let mode = self
                     .directory
                     .lock()
@@ -426,12 +428,9 @@ impl Handler for DirectoryPeer {
         &mut self,
         id: u32,
         path: SftpString,
-        _: FileAttributes,
+        attrs: FileAttributes,
     ) -> std::result::Result<Status, Self::Error> {
-        assert_eq!(path.as_bytes(), EMPTY);
-        let mode = directory_attrs().permissions.unwrap();
-        assert!(self.directory.lock().unwrap().replace(mode).is_none());
-        Ok(ok(id))
+        self.create_directory(id, path.as_bytes(), attrs).await
     }
 
     async fn setstat(
@@ -440,9 +439,7 @@ impl Handler for DirectoryPeer {
         path: SftpString,
         attrs: FileAttributes,
     ) -> std::result::Result<Status, Self::Error> {
-        assert_eq!(path.as_bytes(), EMPTY);
-        assert_eq!(attrs.permissions, Some(0o700));
-        assert!(self.directory.lock().unwrap().replace(0o40700).is_some());
+        self.change_directory_mode(path.as_bytes(), attrs.permissions);
         Ok(ok(id))
     }
 
@@ -524,3 +521,4 @@ fn directory_attrs() -> FileAttributes {
 mod relay;
 
 mod alias_evidence;
+mod mkdir;

@@ -1,6 +1,25 @@
 use super::*;
 use crate::operations::execute::{apply_conflict, modified_order};
 
+pub(super) enum AttemptFailure {
+    Mkdir(Failure),
+    Other(Failure),
+}
+
+impl From<Failure> for AttemptFailure {
+    fn from(error: Failure) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<AttemptFailure> for Failure {
+    fn from(error: AttemptFailure) -> Self {
+        match error {
+            AttemptFailure::Mkdir(error) | AttemptFailure::Other(error) => error,
+        }
+    }
+}
+
 pub(super) struct ResolvedDestination {
     pub(super) target: OperationPath,
     pub(super) previous: Option<Item>,
@@ -110,25 +129,54 @@ impl<T: TransferTransport> Worker<'_, T> {
         };
         let target = &resolved.target;
         let occupied = resolved.previous.is_some();
-        let attempt = self
+        let failure = match self
             .transfer_resolved(source, &resolved, depth, result)
-            .await;
-        if !can_review_conflict(occupied, result, &attempt) || self.inspect(target).await?.is_none()
+            .await
         {
-            return attempt;
+            Ok(directory) => return Ok(directory),
+            Err(failure) => failure,
+        };
+        if !can_review_conflict(occupied, result, &failure) {
+            return Err(failure.into());
         }
+        let contender = self.recheck_collision(target, failure).await?;
 
         // A contender took the approved new name. Return to the usual conflict
         // flow once, with fresh evidence and no unsettled stage.
         result.bytes = 0;
         result.checksum_verified = false;
         result.detail.clear();
-        let Some(resolved) = self.resolve(source, target, depth).await? else {
+        let Some(resolved) = self
+            .resolve_observed(source, target, Some(contender), depth)
+            .await?
+        else {
             result.outcome = Outcome::Skipped;
             return Ok(None);
         };
         self.transfer_resolved(source, &resolved, depth, result)
             .await
+            .map_err(Failure::from)
+    }
+
+    async fn recheck_collision(
+        &mut self,
+        target: &OperationPath,
+        failure: AttemptFailure,
+    ) -> Result<Item> {
+        match self.inspect(target).await {
+            Ok(Some(contender)) => Ok(contender),
+            Ok(None) => Err(failure.into()),
+            Err(observation) => match failure {
+                AttemptFailure::Mkdir(mut rejection) => {
+                    // inspect already applies the typed remote stop policy.
+                    if observation.outcome == Outcome::Cancelled {
+                        rejection.outcome = Outcome::Cancelled;
+                    }
+                    Err(rejection)
+                }
+                AttemptFailure::Other(_) => Err(observation),
+            },
+        }
     }
 
     async fn resolve(
@@ -138,6 +186,16 @@ impl<T: TransferTransport> Worker<'_, T> {
         depth: usize,
     ) -> Result<Option<ResolvedDestination>> {
         let previous = self.inspect(target).await?;
+        self.resolve_observed(source, target, previous, depth).await
+    }
+
+    async fn resolve_observed(
+        &mut self,
+        source: &Item,
+        target: &OperationPath,
+        previous: Option<Item>,
+        depth: usize,
+    ) -> Result<Option<ResolvedDestination>> {
         if let Some(directory) = self.plan.retained_directory(&source.path, target) {
             return retained_directory(target, previous, directory);
         }
@@ -423,13 +481,14 @@ fn protected_conflict(
     }
 }
 
-fn can_review_conflict<T>(occupied: bool, result: &EntryResult, attempt: &Result<T>) -> bool {
+fn can_review_conflict(occupied: bool, result: &EntryResult, failure: &AttemptFailure) -> bool {
     !occupied
         && !result.created_directory
         && result.recovery.is_none()
-        && attempt
-            .as_ref()
-            .is_err_and(|error| error.outcome == Outcome::Changed)
+        && match failure {
+            AttemptFailure::Mkdir(_) => true,
+            AttemptFailure::Other(error) => error.outcome == Outcome::Changed,
+        }
 }
 
 #[cfg(test)]

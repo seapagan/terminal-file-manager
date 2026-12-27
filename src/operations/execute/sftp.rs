@@ -12,7 +12,7 @@ use crate::{
         queue,
         safety::{self, Failure, Parents, Result},
     },
-    ssh::{Session, SftpMutation, SftpReceipt, SftpRequest, SftpWriterState},
+    ssh::{MkdirFailure, Session, SftpMutation, SftpReceipt, SftpRequest, SftpWriterState},
     workers::Connection,
 };
 use russh_sftp::protocol::{FileAttributes, FileType, SftpString};
@@ -39,6 +39,7 @@ mod same_endpoint;
 mod standalone;
 mod transport;
 mod trash;
+use conflicts::AttemptFailure;
 use transport::{Endpoints, TransferTransport};
 
 #[cfg(test)]
@@ -360,7 +361,7 @@ impl<T: TransferTransport> Worker<'_, T> {
         resolved: &conflicts::ResolvedDestination,
         depth: usize,
         result: &mut EntryResult,
-    ) -> Result<Option<DirectoryStart>> {
+    ) -> std::result::Result<Option<DirectoryStart>, AttemptFailure> {
         let conflicts::ResolvedDestination {
             target,
             previous,
@@ -375,7 +376,8 @@ impl<T: TransferTransport> Worker<'_, T> {
         {
             return Err(safety::changed(
                 "The destination may be an earlier publication by this job",
-            ));
+            )
+            .into());
         }
         if self.native_rename(source, previous)? {
             self.rename_remote(source, target, previous, false, result)

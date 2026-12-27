@@ -12,7 +12,7 @@ mod native_characterization;
 mod publication;
 #[cfg(test)]
 mod stamp_tests;
-pub(crate) use mutation::{SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
+pub(crate) use mutation::{MkdirFailure, SftpTrashFailure, SftpTrashPhase, SftpTrashRequest};
 pub use publication::{SftpPublication, SftpPublicationFailure};
 mod receipt;
 mod relay;
