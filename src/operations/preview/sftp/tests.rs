@@ -31,6 +31,7 @@ struct PreviewRequests {
     initializations: usize,
     stats: usize,
     directories: usize,
+    removals: usize,
 }
 
 impl Wire {
@@ -151,6 +152,19 @@ impl Handler for Wire {
             language_tag: String::new(),
         })
     }
+
+    async fn remove(&mut self, _: u32, _: SftpString) -> std::result::Result<Status, Self::Error> {
+        self.requests.lock().unwrap().removals += 1;
+        Err(StatusCode::PermissionDenied.into())
+    }
+
+    async fn rmdir(
+        &mut self,
+        id: u32,
+        path: SftpString,
+    ) -> std::result::Result<Status, Self::Error> {
+        self.remove(id, path).await
+    }
 }
 
 fn wire() -> Wire {
@@ -229,7 +243,8 @@ async fn scoped_inventory_stops_at_changed_root_without_enumerating_descendants(
             PreviewRequests {
                 initializations: 1,
                 stats,
-                directories
+                directories,
+                removals: 0,
             }
         );
     }
@@ -429,5 +444,5 @@ async fn preview_depth_limit_refuses_a_nonempty_directory_at_the_boundary() {
 }
 
 mod boundaries;
-
+mod depth;
 mod trash;
