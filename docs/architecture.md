@@ -591,6 +591,9 @@ residual risk. A successful delete callback with no recycled item is a critical
 incident, never Trash success. Native recoverability tests use owned fixtures and
 supported Shell moves; Linux cross-builds do not establish this native proof.
 
+The maintainer accepted the M4 transfer architecture and its remediation at
+`c80066189aeeb1ba32b9c2b54a7f8951226ec820`. [M4 acceptance and remaining gates](acceptance.md#architectural-remediation-accepted)
+
 The shared operation queue runs local, local ↔ SSH, same-endpoint SSH and
 explicit SSH relay transfers. Its active limit comes from configuration and defaults to two.
 SSH channel admission remains independent. Streamed file payloads pass

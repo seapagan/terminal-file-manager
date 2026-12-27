@@ -9,11 +9,27 @@ artifact covered 98.14% of changed M4 lines and 100% of the correction.
 The full Docker matrix passed 100 scenarios, and the writable native matrix
 passed 64 scenarios across Linux, macOS and Windows.
 
-### Architectural acceptance pending
+### Architectural remediation accepted
 
 The maintainer accepted the remediation baseline on 15 December 2026.
-Architectural remediation, independent correctness reviews and final
-architectural acceptance remain pending.
+The maintainer formally accepted A5 and the complete Astra architectural
+remediation at `c80066189aeeb1ba32b9c2b54a7f8951226ec820`. All ten re-review
+findings are resolved or have accepted dispositions. All 38 applicable
+hosted checks passed, with two intentional skips. Combined native coverage
+reached 96.67% of lines and 94.43% of functions. The queued destructive-preview
+depth regression passed in debug builds on Linux, macOS and Windows.
+Both writable native SSH matrices passed, including the APFS and NTFS
+Keep-both checks. [Native SSH](https://github.com/seapagan/terminal-file-manager/actions/runs/52156050735) ·
+[Disposable-account native SSH](https://github.com/seapagan/terminal-file-manager/actions/runs/52156053064) ·
+[Combined coverage](https://github.com/seapagan/terminal-file-manager/actions/runs/52156029179/artifacts/17995209762)
+
+### Remaining M4 acceptance gates
+
+Independent cold correctness reviews proceed in order through Codex,
+DeepSeek/OMP, Claude Code and a final Astra review, with fixes and verification
+between rounds. Final M4 acceptance remains a separate maintainer decision
+based on the automated evidence and practical verification of functionality,
+interoperability, usability and performance across supported platforms.
 
 [PR #22](https://github.com/seapagan/terminal-file-manager/pull/22) remains
 open as a draft. [Hosted checks](https://github.com/seapagan/terminal-file-manager/pull/22/checks)
@@ -1655,7 +1671,7 @@ do not establish execution on those older systems. No public release exists yet.
 | M1 (merged) | Local panes, raw identity, natural sorting, selection/filters, key protocol and terminal lifecycle; Unix PTY and Windows ConPTY, resize and restored state |
 | M2 (accepted and merged) | Shared operation planner/conflicts, two-job queue, staging/commit/source-removal and restricted Trash; race/fault/cancel/uncertainty/source-preservation tests |
 | M3 (accepted and merged) | Embedded byte-preserving SFTP; trust/auth/config, opaque handles, short writes/acknowledged close, bounded pooling/teardown and native clients with real isolated server fixtures |
-| M4 (implementation pending) | Local/SSH transfer and explicit labelled client relay; validation, honest sent-request uncertainty, safe retry/removal; no genuine direct route |
+| M4 (architectural remediation accepted) | Local/SSH transfer and explicit labelled client relay; validation, honest sent-request uncertainty, safe retry/removal; no genuine direct route. [Final acceptance gates](#remaining-m4-acceptance-gates) |
 | M5 | Navigation/history/bookmarks, optional zoxide/fzf/clipboard/shell integration; missing capabilities, exact payloads, isolation, no implicit shell configuration changes |
 | M6 | Bounded incremental viewer, recursive filename search and directory comparison; huge files/lines, decoder/range boundaries, cancellation and incomplete/error results |
 | M7 | Full UX/native compatibility, settings/key conflicts, colour/monochrome policy and representative terminals/multiplexers |
