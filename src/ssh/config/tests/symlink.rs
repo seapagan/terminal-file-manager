@@ -23,6 +23,18 @@ fn sftp_symlink_order_follows_host_and_include_precedence() {
     assert_eq!(lab.symlink_order.as_deref(), Some("link-first"));
     assert_eq!(other.symlink_order, None);
 
+    for (alias, omitted) in [("lab", true), ("other", false)] {
+        let draft = config.duplicate(alias).unwrap();
+        assert_eq!(
+            draft
+                .warning
+                .as_deref()
+                .is_some_and(|notice| notice.contains("sftpsymlinkorder")),
+            omitted,
+            "{alias}"
+        );
+    }
+
     let mut changed = lab.clone();
     changed.symlink_order = Some("target-first".into());
     assert!(!lab.compatible(&changed));

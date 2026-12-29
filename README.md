@@ -124,6 +124,8 @@ If you know the server's order, set `SFTPSymlinkOrder link-first` or
 `SFTPSymlinkOrder target-first` in the selected `Host` stanza of your SSH
 config. If you share the file with system OpenSSH, put
 `IgnoreUnknown SFTPSymlinkOrder` before the first `SFTPSymlinkOrder` directive.
+Use the OpenSSH alias if you need this override. When you duplicate the alias,
+TFM lists the setting as omitted because saved hosts cannot store it.
 
 ## Work with files
 
