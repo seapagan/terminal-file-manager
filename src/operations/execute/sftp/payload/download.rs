@@ -24,7 +24,8 @@ pub(in crate::operations::execute::sftp) async fn download(
         )
         .await;
     }
-    let (mut stage, size, claim) = prepare_download(worker, expected, destination, previous)?;
+    let (mut stage, size, claim) =
+        prepare_download(worker, expected, destination, previous, result)?;
     let transfer = match claim {
         Ok(()) => download_stage_scoped(worker, source, expected, &mut stage, size, result).await,
         Err(error) => Err(error),
@@ -87,7 +88,8 @@ pub(in crate::operations::execute::sftp) async fn download_leaf(
         )
         .await;
     }
-    let (mut stage, size, claim) = prepare_download(worker, expected, destination, previous)?;
+    let (mut stage, size, claim) =
+        prepare_download(worker, expected, destination, previous, result)?;
     let transfer = match claim {
         Ok(()) => {
             download_stage(
@@ -105,12 +107,13 @@ fn prepare_download(
     expected: &FileAttributes,
     destination: &Path,
     previous: Option<&Entry>,
+    result: &mut EntryResult,
 ) -> safety::Result<(OwnedStage, u64, safety::Result<()>)> {
     fs::check_cancelled(worker.cancel())?;
     let size = regular_size(expected)?;
     safety::destination_matches(destination, previous)?;
     // Remote permissions describe source access. The destination sets published access.
-    let stage = OwnedStage::create_download(destination)?;
+    let stage = OwnedStage::create_download(destination, None, result)?;
     let claim = claim_download(worker, &stage);
     Ok((stage, size, claim))
 }
@@ -155,7 +158,7 @@ async fn download_link(
         0,
     );
     entry.link_target = Some(Path::new(OsStr::from_bytes(target.as_bytes())).to_owned());
-    let mut stage = OwnedStage::create(destination, Some(&entry))?;
+    let mut stage = OwnedStage::create_download(destination, Some(&entry), result)?;
     let committed = async {
         claim_download(worker, &stage)?;
         verify_link_stage(&mut stage, target.as_bytes())?;

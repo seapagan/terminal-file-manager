@@ -84,11 +84,12 @@ async fn inspect_entry(
     leases: &[Arc<Connection>],
     deadline: Instant,
 ) -> RecoveryInspection {
-    let stage = entry
-        .recovery
-        .as_ref()
-        .and_then(Recovery::sftp_stage)
-        .and_then(|evidence| evidence.stage.as_ref());
+    let stage = match entry.recovery.as_ref() {
+        Some(Recovery::AbandonedDownload { root, .. }) => Some(&OperationPath::Local(root.clone())),
+        recovery => recovery
+            .and_then(Recovery::sftp_stage)
+            .and_then(|evidence| evidence.stage.as_ref()),
+    };
     RecoveryInspection {
         stage: inspect_path(stage, leases, deadline).await,
         source: inspect_path(Some(&entry.source), leases, deadline)

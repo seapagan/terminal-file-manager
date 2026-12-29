@@ -13,6 +13,11 @@ use std::{
 mod rename;
 pub(super) use rename::rename_new;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static AFTER_STAGE_DIRECTORY: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 pub(super) struct OwnedStage {
     pub path: PathBuf,
     pub file: Option<File>,
@@ -97,7 +102,8 @@ impl OwnedStage {
     }
 
     pub fn create(destination: &Path, link: Option<&Entry>) -> Result<Self> {
-        Self::create_with_payload(destination, &mut tempfile::Builder::new(), |_, _, path| {
+        let mut builder = tempfile::Builder::new();
+        Self::create_with_payload(destination, &mut builder, &mut None, |_, _, path| {
             Ok(if let Some(source) = link {
                 create_link(source, path)?;
                 None
@@ -107,19 +113,44 @@ impl OwnedStage {
         })
     }
 
-    pub fn create_download(destination: &Path) -> Result<Self> {
+    pub fn create_download(
+        destination: &Path,
+        link: Option<&Entry>,
+        result: &mut super::EntryResult,
+    ) -> Result<Self> {
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
-        {
+        if link.is_none() {
             use std::os::unix::fs::PermissionsExt as _;
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
-        Self::create_with_payload(destination, &mut builder, create_download_payload)
+        let mut abandoned = None;
+        let mut sibling = None;
+        let stage = Self::create_with_payload(
+            destination,
+            &mut builder,
+            &mut abandoned,
+            |parents, root, path| {
+                if let Some(source) = link {
+                    parents.validate()?;
+                    safety::revalidate(root, false)?;
+                    create_link(source, path)?;
+                    Ok(None)
+                } else {
+                    create_download_payload(parents, root, path, &mut sibling)
+                }
+            },
+        );
+        if let Some(root) = abandoned {
+            result.recovery = Some(super::Recovery::AbandonedDownload { root, sibling });
+        }
+        stage
     }
 
     fn create_with_payload(
         destination: &Path,
         builder: &mut tempfile::Builder<'_, '_>,
+        abandoned: &mut Option<PathBuf>,
         create_payload: impl FnOnce(&Parents, &Entry, &Path) -> Result<Option<File>>,
     ) -> Result<Self> {
         let parents = Parents::capture(destination)?;
@@ -128,11 +159,18 @@ impl OwnedStage {
             .ok_or_else(|| invalid("Destination lacks parent"))?;
         let root = builder.prefix(".tfm-stage-").tempdir_in(parent)?.keep();
         let root = crate::fs::inspect(&root);
+        #[cfg(test)]
+        if let Some(after_create) = AFTER_STAGE_DIRECTORY.take() {
+            after_create(root.local_path());
+        }
         let path = root.local_path().join("payload");
-        let file = match create_payload(&parents, &root, &path) {
-            Ok(file) => file,
-            Err(error) => return Err(construction_failure(&root, &parents, error)),
-        };
+        let file = create_payload(&parents, &root, &path).map_err(|error| {
+            let error = construction_failure(&root, &parents, error);
+            if error.outcome == Outcome::OutcomeUnknown {
+                *abandoned = Some(root.local_path().clone());
+            }
+            error
+        })?;
         Ok(Self {
             entry: crate::fs::inspect(&path),
             parents,
@@ -199,7 +237,12 @@ fn open_stage_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn create_download_payload(parents: &Parents, root: &Entry, path: &Path) -> Result<Option<File>> {
+fn create_download_payload(
+    parents: &Parents,
+    root: &Entry,
+    path: &Path,
+    sibling: &mut Option<PathBuf>,
+) -> Result<Option<File>> {
     // The destination parent assigns access policy at creation. Move the empty
     // file into owned staging before writing any download bytes.
     let parent = root
@@ -224,15 +267,18 @@ fn create_download_payload(parents: &Parents, root: &Entry, path: &Path) -> Resu
             .and_then(|()| fs::remove_file(&name).map_err(Into::into));
         return Err(match cleanup {
             Ok(()) => error,
-            Err(cleanup) => safety::Failure {
-                outcome: Outcome::OutcomeUnknown,
-                detail: format!(
-                    "Could not stage download: {}. Empty staging file cleanup unverified at {}: {}",
-                    error.detail,
-                    name.display(),
-                    cleanup.detail,
-                ),
-            },
+            Err(cleanup) => {
+                *sibling = Some(name.to_path_buf());
+                safety::Failure {
+                    outcome: Outcome::OutcomeUnknown,
+                    detail: format!(
+                        "Could not stage download: {}. Empty staging file cleanup unverified at {}: {}",
+                        error.detail,
+                        name.display(),
+                        cleanup.detail,
+                    ),
+                }
+            }
         });
     }
     safety::opened_object(&crate::fs::inspect(path), &file)?;
@@ -329,7 +375,7 @@ mod tests {
         let parents = Parents::capture(&directory.path().join("final")).unwrap();
         let root = crate::fs::inspect(&stage);
 
-        let error = create_download_payload(&parents, &root, &path).unwrap_err();
+        let error = create_download_payload(&parents, &root, &path, &mut None).unwrap_err();
 
         assert_eq!(error.outcome, Outcome::Failed);
         assert_eq!(fs::read(path).unwrap(), b"unrelated");

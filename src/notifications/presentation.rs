@@ -51,8 +51,7 @@ fn unknown(job: &Job) -> &'static str {
                     || entry
                         .recovery
                         .as_ref()
-                        .and_then(crate::operations::Recovery::sftp)
-                        .is_some()
+                        .is_some_and(crate::operations::Recovery::allows_sftp_exit)
             })
     });
     if sftp_only {

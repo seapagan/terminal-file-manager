@@ -1,5 +1,5 @@
 //! Secret-free SFTP exit reports and read-only reconciliation evidence.
-use crate::operations::{EntryResult, Job, OperationPath, Outcome, SftpPath};
+use crate::operations::{EntryResult, Job, OperationPath, Outcome, Recovery, SftpPath};
 use crate::ssh::{SftpReceipt, SftpRequest, SftpWriterState};
 use std::{
     fs, io,
@@ -238,10 +238,10 @@ fn write_report(output: &mut impl io::Write, history: &[ReportJob]) -> io::Resul
             .entries
             .iter()
             .filter(|entry| {
-                entry
-                    .recovery
-                    .as_ref()
-                    .is_some_and(|recovery| recovery.sftp_evidence().next().is_some())
+                entry.recovery.as_ref().is_some_and(|recovery| {
+                    matches!(recovery, Recovery::AbandonedDownload { .. })
+                        || recovery.sftp_evidence().next().is_some()
+                })
             })
             .peekable();
         if entries.peek().is_none() {
@@ -262,15 +262,29 @@ pub(crate) fn visit_evidence<E>(
 ) -> Result<(), E> {
     visit_paths(entry, &mut visit)?;
     if let Some(recovery) = &entry.recovery {
-        if let Some(path) = recovery.staging_path() {
-            visit("Owned staging checkpoint", evidence_native_path(path))?;
-        }
+        visit_staging(recovery, &mut visit)?;
         for evidence in recovery.sftp_evidence() {
             evidence.visit(&mut visit)?;
         }
     }
     if let Some(inspection) = &entry.inspection {
         inspection.visit(&mut visit)?;
+    }
+    Ok(())
+}
+
+fn visit_staging<E>(
+    recovery: &Recovery,
+    visit: &mut impl FnMut(&'static str, String) -> Result<(), E>,
+) -> Result<(), E> {
+    if let Recovery::AbandonedDownload { root, sibling } = recovery {
+        visit("Abandoned download stage", evidence_native_path(root))?;
+        if let Some(path) = sibling {
+            visit("Empty staging file", evidence_native_path(path))?;
+        }
+        visit("Destination publication", "Not attempted".into())?;
+    } else if let Some(path) = recovery.staging_path() {
+        visit("Owned staging checkpoint", evidence_native_path(path))?;
     }
     Ok(())
 }
@@ -381,7 +395,7 @@ fn writer_state(writer: SftpWriterState) -> &'static str {
 pub(in crate::operations) fn sftp_recovery_pending(entry: &EntryResult) -> bool {
     entry.recovery.as_ref().is_some_and(|recovery| {
         recovery.sftp_stage().is_some()
-            || entry.outcome == Outcome::OutcomeUnknown && recovery.sftp().is_some()
+            || entry.outcome == Outcome::OutcomeUnknown && recovery.allows_sftp_exit()
     })
 }
 

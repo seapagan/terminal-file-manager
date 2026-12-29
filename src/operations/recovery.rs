@@ -19,6 +19,11 @@ pub use remote::{RecoveryInspection, SftpRecovery, SftpRecoveryPhase};
 #[derive(Clone, Debug)]
 pub enum Recovery {
     Native(Box<NativeRecovery>),
+    /// Setup stopped before publication. These names permit inspection, not cleanup.
+    AbandonedDownload {
+        root: PathBuf,
+        sibling: Option<PathBuf>,
+    },
     Sftp(Box<SftpRecovery>),
     /// A published move left a private stage and an unresolved source removal.
     Move {
@@ -29,7 +34,17 @@ pub enum Recovery {
 
 impl Recovery {
     pub fn staging_path(&self) -> Option<&Path> {
-        self.native()?.staging_path()
+        match self {
+            Self::AbandonedDownload { root, .. } => Some(root),
+            _ => self.native()?.staging_path(),
+        }
+    }
+
+    pub(crate) fn allows_sftp_exit(&self) -> bool {
+        matches!(
+            self.mutation(),
+            Self::Sftp(_) | Self::AbandonedDownload { .. }
+        )
     }
 
     pub(super) fn native(&self) -> Option<&NativeRecovery> {
@@ -42,7 +57,7 @@ impl Recovery {
     pub(super) fn native_mut(&mut self) -> Option<&mut NativeRecovery> {
         match self {
             Self::Native(evidence) => Some(evidence),
-            Self::Sftp(_) => None,
+            Self::Sftp(_) | Self::AbandonedDownload { .. } => None,
             Self::Move { removal, .. } => removal.native_mut(),
         }
     }

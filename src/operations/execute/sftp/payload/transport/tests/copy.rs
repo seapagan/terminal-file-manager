@@ -131,20 +131,13 @@ async fn upload_regular_file() {
     test_sftp::finish(session, peer).await;
 }
 
-async fn download_regular_file(fault: copy_peer::Fault, outcome: Outcome) {
+fn download_plan(session: &Session, parent: &Path) -> crate::operations::Plan {
     use crate::operations::{
-        Operation, Options, Plan, SftpRoute,
-        backend::SftpPlan,
-        execute::sftp::{Item, execute_with_transport},
+        Operation, Options, Plan, SftpRoute, backend::SftpPlan, execute::sftp::Item,
     };
 
-    let mut state = copy_peer::State::default();
-    state.fault = fault;
-    let (wire, _) = copy_peer::adapter_peer(state);
-    let (session, peer) = test_sftp::connect(wire).await;
-    let source = remote_path(&session, SOURCE);
-    let local = tempfile::tempdir().unwrap();
-    let mut plan = Plan::mkdir(local.path().into());
+    let source = remote_path(session, SOURCE);
+    let mut plan = Plan::mkdir(parent.into());
     plan.operation = Operation::Copy;
     plan.incoming_name = Some("downloaded".into());
     plan.sftp = Some(SftpPlan {
@@ -155,6 +148,18 @@ async fn download_regular_file(fault: copy_peer::Fault, outcome: Outcome) {
     });
     plan.operands
         .push(Item::remote(&source, copy_peer::source_attrs(CONTENT.len() as u64)).entry);
+    plan
+}
+
+async fn download_regular_file(fault: copy_peer::Fault, outcome: Outcome) {
+    use crate::operations::{Options, execute::sftp::execute_with_transport};
+
+    let mut state = copy_peer::State::default();
+    state.fault = fault;
+    let (wire, _) = copy_peer::adapter_peer(state);
+    let (session, peer) = test_sftp::connect(wire).await;
+    let local = tempfile::tempdir().unwrap();
+    let plan = download_plan(&session, local.path());
     let record = Box::pin(execute_with_transport(
         &plan,
         Options::default(),
@@ -210,4 +215,55 @@ async fn relay_adapter_uses_both_sessions_for_regular_file_verification() {
     assert_eq!(writer_evidence.lock().unwrap().bytes, CONTENT);
     test_sftp::finish(source, source_peer).await;
     test_sftp::finish(destination, destination_peer).await;
+}
+
+#[tokio::test]
+async fn abandoned_download_stage_survives_parent_replacement_and_inspection() {
+    use crate::operations::{
+        Operation, Options, execute::sftp::execute_with_transport, staging::AFTER_STAGE_DIRECTORY,
+    };
+    use std::fs;
+
+    let (wire, state) = copy_peer::adapter_peer(copy_peer::State::default());
+    let (session, peer) = test_sftp::connect(wire).await;
+    let local = tempfile::tempdir().unwrap();
+    let parent = local.path().join("target");
+    fs::create_dir(&parent).unwrap();
+    fs::write(parent.join("downloaded"), b"previous").unwrap();
+    let mut plan = download_plan(&session, &parent);
+    plan.operation = Operation::Move;
+    AFTER_STAGE_DIRECTORY.set(Some(|stage| {
+        let parent = stage.parent().unwrap();
+        fs::rename(parent, parent.with_file_name("moved")).unwrap();
+        fs::create_dir(parent).unwrap();
+        fs::write(parent.join("downloaded"), b"replacement").unwrap();
+        fs::create_dir(stage).unwrap();
+    }));
+    let cancel = AtomicBool::new(false);
+    let record = Box::pin(execute_with_transport(
+        &plan,
+        Options::default(),
+        &cancel,
+        &session,
+        |_| Decision::Replace,
+    ))
+    .await;
+    assert!(!state.lock().unwrap().source_removed);
+    test_sftp::finish(session, peer).await;
+    let entry = &record.entries[0];
+    assert_eq!(entry.outcome, Outcome::OutcomeUnknown, "{record:?}");
+    assert!(!entry.destination_committed && entry.bytes == 0);
+    assert!(record.retains_operands() && plan.retry(&record).is_err());
+    assert!(record.reconcilable(), "{}", entry.detail);
+    let mut record = crate::operations::reconcile(&plan, record, &cancel);
+    crate::operations::recovery::inspect_sftp(&mut record, &[], &cancel).await;
+    let entry = &record.entries[0];
+    assert!(entry.inspection.as_ref().unwrap().stage.is_some());
+    assert!(record.unresolved() && record.retains_operands());
+    let stage = entry.recovery.as_ref().unwrap().staging_path().unwrap();
+    assert_eq!(stage.parent(), Some(parent.as_path()));
+    let moved = local.path().join("moved");
+    assert!(stage.is_dir() && moved.join(stage.file_name().unwrap()).is_dir());
+    assert_eq!(fs::read(parent.join("downloaded")).unwrap(), b"replacement");
+    assert_eq!(fs::read(moved.join("downloaded")).unwrap(), b"previous");
 }

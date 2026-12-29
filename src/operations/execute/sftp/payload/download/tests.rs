@@ -2,6 +2,8 @@ use super::*;
 use crate::operations::execute::sftp::payload::tests::*;
 use std::{cell::RefCell, sync::atomic::Ordering};
 
+mod recovery;
+
 struct Fixture {
     _root: tempfile::TempDir,
     path: std::path::PathBuf,
@@ -423,6 +425,7 @@ async fn download_post_commit_cleanup_failure_retains_publication_evidence() {
     assert!(evidence.source.is_none());
     assert_eq!(evidence.destination.as_ref(), Some(&fixture.path));
     assert!(evidence.committed.is_some());
+    assert!(!fixture.result.recovery.as_ref().unwrap().allows_sftp_exit());
     assert!(fixture.result.destination_committed);
     assert_eq!(fixture.result.source, OperationPath::Sftp(remote(REMOTE)));
     assert_eq!(std::fs::read(root.join("unexpected")).unwrap(), b"occupant");

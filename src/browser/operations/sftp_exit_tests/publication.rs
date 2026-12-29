@@ -98,3 +98,41 @@ fn failed_exit_report_requires_an_explicit_exit_without_it() {
     assert!(controller.quit);
     assert!(!root.path().join("recovery").exists());
 }
+
+#[test]
+fn abandoned_download_requires_confirmation_and_reports_only_recorded_paths() {
+    let (root, mut controller, _queue, plan) = fixture();
+    let mut record = unknown_record(&plan);
+    let entry = &mut record.entries[0];
+    let stage = root.path().join(".tfm-stage-test");
+    let sibling = root.path().join(".tfm-download-test");
+    let destination = root.path().join("downloaded");
+    entry.source = remote_path(b"/remote/source-\xff");
+    entry.destination = Some(destination.clone().into());
+    entry.bytes = 0;
+    entry.recovery = Some(crate::operations::Recovery::AbandonedDownload {
+        root: stage.clone(),
+        sibling: Some(sibling.clone()),
+    });
+    install(&mut controller, plan, record);
+    let job = &controller.app.operations.history[0];
+    assert!(job.can_reconcile() && !job.can_retry());
+    key(&mut controller, KeyCode::Char('q'));
+    assert!(matches!(
+        controller.app.operations.dialog,
+        Some(Dialog::SftpExit { save: false })
+    ));
+    key(&mut controller, KeyCode::Enter);
+    assert!(!controller.quit && !root.path().join("recovery").exists());
+    confirm_save(&mut controller, root.path());
+    assert_report_contents(
+        root.path(),
+        &[
+            "sftp://user@offline:22/remote/source-%FF",
+            destination.to_str().unwrap(),
+            stage.to_str().unwrap(),
+            sibling.to_str().unwrap(),
+            "Destination publication: Not attempted",
+        ],
+    );
+}

@@ -81,19 +81,22 @@ fn unknown_record(plan: &Plan) -> Record {
 }
 
 fn assert_report(root: &Path, expected: &[&str]) {
+    let mut parts = vec![
+        "sftp://user@offline:22/remote/final-%FF",
+        "/remote/.tfm-%FF",
+    ];
+    parts.extend_from_slice(expected);
+    assert_report_contents(root, &parts);
+}
+
+fn assert_report_contents(root: &Path, expected: &[&str]) {
     let files: Vec<_> = fs::read_dir(root.join("recovery"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
     assert_eq!(files.len(), 1);
     let report = fs::read_to_string(&files[0]).unwrap();
-    for part in [
-        "sftp://user@offline:22/remote/final-%FF",
-        "/remote/.tfm-%FF",
-    ]
-    .into_iter()
-    .chain(expected.iter().copied())
-    {
+    for &part in expected {
         assert!(report.contains(part), "{report}");
     }
     assert!(!report.contains("untrusted server diagnostic"));
