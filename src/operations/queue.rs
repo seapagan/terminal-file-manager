@@ -480,19 +480,27 @@ fn start(
             active.insert(id, Running { handle, progress });
             let _ = updates.send(Update::Started { id });
         }
-        Err(error) => {
-            if not_started.unresolved() {
-                coordinator.quarantine(id);
-            } else {
-                coordinator.release(id);
-            }
-            let mut record = not_started;
-            for entry in &mut record.entries {
-                entry.detail = format!("{}: {error}", entry.detail);
-            }
-            let _ = updates.send(Update::Finished { id, record });
-        }
+        Err(error) => start_failed(id, not_started, error, active, coordinator, updates),
     }
+}
+
+fn start_failed(
+    id: u64,
+    mut record: Record,
+    error: io::Error,
+    active: &mut BTreeMap<u64, Running>,
+    coordinator: &mut Coordinator,
+    updates: &mpsc::SyncSender<Update>,
+) {
+    for entry in &mut record.entries {
+        entry.detail = format!("{}: {error}", entry.detail);
+    }
+    receive(
+        Message::Update(Update::Finished { id, record }),
+        active,
+        coordinator,
+        updates,
+    );
 }
 
 #[cfg(test)]

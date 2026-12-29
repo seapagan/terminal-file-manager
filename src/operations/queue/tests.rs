@@ -146,6 +146,26 @@ impl Driver {
         );
     }
 
+    fn fail_start(&mut self) -> Record {
+        let mut job = self.submissions.try_recv().unwrap();
+        assert!(job.admit(&mut self.coordinator, true).unwrap());
+        start_failed(
+            job.id,
+            job.failed(Outcome::Failed, "Worker could not start"),
+            io::Error::other("fixture spawn failure"),
+            &mut self.active,
+            &mut self.coordinator,
+            &self.updates,
+        );
+        let Some(Update::Finished { id, record }) = self.queue.next(Duration::ZERO) else {
+            panic!("expected failed startup acknowledgement");
+        };
+        assert_eq!(id, job.id);
+        assert_eq!(self.coordinator.active(), 0);
+        assert!(record.entries[0].detail.contains("fixture spawn failure"));
+        record
+    }
+
     pub(crate) fn finish(&mut self, expected: u64) -> Record {
         let message = self.messages.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(
@@ -280,6 +300,63 @@ fn queue_owned_reconciliation_releases_quarantine_only_after_owned_cleanup() {
     assert_eq!(driver.finish(blocked).completed_directories(), 1);
     assert!(target.join("later").is_dir());
     assert!(driver.pending.is_empty());
+}
+
+#[test]
+fn failed_inspection_start_keeps_only_the_stage_and_permits_reinspection() {
+    let (_root, plan, mut record) = unavailable_sftp_fixture();
+    record.entries[0].outcome = Outcome::Failed;
+    let stage = record.retained_sftp_stages().next().unwrap().clone();
+    let mut contender = plan.clone();
+    contender.incoming_name = Some(".tfm-stage-test".into());
+    let mut driver = Driver::new();
+    let pool = crate::workers::Pool::new(Default::default()).unwrap();
+    assert!(driver.coordinator.acquire(7, &plan).unwrap());
+    assert!(
+        driver
+            .coordinator
+            .reserve_destination(7, crate::operations::OperationPath::Sftp(stage.clone()))
+            .unwrap()
+    );
+    driver.coordinator.retain_sftp_stages(7, &record);
+    driver
+        .queue
+        .reconcile_sftp(7, plan.clone(), record, &pool)
+        .unwrap();
+
+    let record = driver.fail_start();
+    assert_eq!(record.entries[0].outcome, Outcome::Failed);
+    assert_eq!(record.retained_sftp_stages().collect::<Vec<_>>(), [&stage]);
+    assert!(
+        !driver
+            .coordinator
+            .acquire_with_distinct_names(8, &contender)
+    );
+    assert!(driver.coordinator.acquire_with_distinct_names(9, &plan));
+    driver.queue.reconcile_sftp(7, plan, record, &pool).unwrap();
+    driver.pump();
+    let inspected = driver.finish(7);
+    assert!(
+        inspected.entries[0]
+            .inspection
+            .as_ref()
+            .unwrap()
+            .stage
+            .is_some()
+    );
+}
+
+#[test]
+fn failed_fresh_start_releases_claims_and_slot() {
+    let (_root, plan) = recovery_fixture();
+    let mut driver = Driver::new();
+    driver
+        .queue
+        .submit(plan.clone(), Options::default())
+        .unwrap();
+    let record = driver.fail_start();
+    assert_eq!(record.entries[0].outcome, Outcome::Failed);
+    assert!(driver.coordinator.acquire(2, &plan).unwrap());
 }
 
 #[test]
