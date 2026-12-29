@@ -8,6 +8,9 @@ const PUBLISHED: &[u8] = b"/parent/published";
 #[derive(Clone, Default)]
 struct Peer {
     size: Arc<AtomicU64>,
+    init: Arc<AtomicUsize>,
+    lookups: Arc<AtomicUsize>,
+    stall: Arc<Mutex<Option<test_sftp::Gate>>>,
     cancel_on_lookup: Arc<Mutex<Option<oneshot::Sender<()>>>>,
 }
 
@@ -23,6 +26,7 @@ impl Handler for Peer {
         _: u32,
         _: HashMap<String, String>,
     ) -> std::result::Result<Version, Self::Error> {
+        self.init.fetch_add(1, Ordering::Relaxed);
         Ok(Version::new())
     }
 
@@ -31,12 +35,20 @@ impl Handler for Peer {
         id: u32,
         path: SftpString,
     ) -> std::result::Result<Attrs, Self::Error> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        if path.as_bytes() == b"/parent/slow" {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let gate = self.stall.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
         let attrs = match path.as_bytes() {
             b"/" | b"/parent" => FileAttributes {
                 permissions: Some(0o40755),
                 ..Default::default()
             },
-            OCCUPANT => {
+            OCCUPANT | b"/parent/slow" => {
                 crate::ssh::test_sftp::copy_peer::source_attrs(self.size.load(Ordering::Relaxed))
             }
             PUBLISHED => crate::ssh::test_sftp::copy_peer::source_attrs(7),
@@ -173,5 +185,53 @@ async fn alias_attribute_windows_keep_reply_order_and_release_after_cancellation
         .unwrap()
         .unwrap();
     assert_eq!(current.size, Some(13));
+    test_sftp::finish(session, peer).await;
+}
+
+#[tokio::test]
+async fn full_claim_group_progresses_beyond_thirty_seconds_in_one_exchange() {
+    let wire = Peer::default();
+    let opens = Arc::new(AtomicUsize::new(0));
+    let (session, peer) = test_sftp::connect_counting_opens(wire.clone(), opens.clone()).await;
+    // Delay one reply per four-request window: 128 windows take at least 32 s.
+    let paths = [b"/parent/slow".as_slice(), OCCUPANT, PUBLISHED, OCCUPANT].repeat(128);
+    let started = std::time::Instant::now();
+    let results = tokio::time::timeout(
+        Duration::from_secs(60),
+        session.lstat_sftp_group(&paths, None),
+    )
+    .await
+    .unwrap();
+    println!(
+        "512-name group: {:?}, OPEN={}, INIT={}, LSTAT={}",
+        started.elapsed(),
+        opens.load(Ordering::Relaxed),
+        wire.init.load(Ordering::Relaxed),
+        wire.lookups.load(Ordering::Relaxed)
+    );
+    let results = results.unwrap();
+    assert_eq!(results.len(), 512);
+    assert!(results.iter().all(std::result::Result::is_ok));
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    assert_eq!(wire.init.load(Ordering::Relaxed), 1);
+    assert_eq!(wire.lookups.load(Ordering::Relaxed), 512);
+    test_sftp::finish(session, peer).await;
+}
+
+#[tokio::test]
+async fn stalled_claim_window_stops_the_group() {
+    let wire = Peer::default();
+    let (gate, entered, release) = test_sftp::gate();
+    *wire.stall.lock().unwrap() = Some(gate);
+    let (session, peer) = test_sftp::connect(wire.clone()).await;
+    let lookup = session.lstat_sftp_group(&[OCCUPANT; 512], None);
+    let (result, entered) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(35), lookup),
+        tokio::time::timeout(Duration::from_secs(5), entered)
+    );
+    entered.unwrap().unwrap();
+    let _ = release.send(());
+    assert_eq!(result.unwrap().unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(wire.lookups.load(Ordering::Relaxed) <= 4);
     test_sftp::finish(session, peer).await;
 }

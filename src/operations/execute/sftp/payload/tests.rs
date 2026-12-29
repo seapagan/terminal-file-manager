@@ -120,6 +120,8 @@ pub(in crate::operations::execute::sftp) struct Job<F> {
     pub checksum: bool,
     pub notify: F,
     pub errors: Vec<io::ErrorKind>,
+    pub batch: Option<upload::StageBatch>,
+    pub cancel_during_retry_check: bool,
 }
 
 impl<F: FnMut(Event) -> Decision> Job<F> {
@@ -129,6 +131,8 @@ impl<F: FnMut(Event) -> Decision> Job<F> {
             notify,
             cancel: Rc::default(),
             errors: Vec::new(),
+            batch: None,
+            cancel_during_retry_check: false,
         }
     }
 }
@@ -155,8 +159,14 @@ impl<F: FnMut(Event) -> Decision> JobContext for Job<F> {
         error.into()
     }
 
+    fn stages(&mut self, _: &SftpPath) -> Option<&mut upload::StageBatch> {
+        self.batch.as_mut()
+    }
+
     async fn check_retry_reservation(&mut self, _path: &OperationPath) -> safety::Result<()> {
-        // The payload fixture has no retained stages.
+        if self.cancel_during_retry_check {
+            self.cancel.store(true, Ordering::Relaxed);
+        }
         Ok(())
     }
 }

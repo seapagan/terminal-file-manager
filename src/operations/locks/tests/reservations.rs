@@ -10,7 +10,7 @@ fn quarantined_claims_wait_for_capacity_before_resuming() {
     assert!(coordinator.acquire(1, &first).unwrap());
     coordinator.quarantine(1);
     assert!(!coordinator.acquire(2, &first).unwrap());
-    assert!(coordinator.acquire(2, &second).unwrap());
+    assert!(coordinator.acquire_with_distinct_names(2, &second));
     assert!(!coordinator.resume(1).unwrap());
     assert_eq!(coordinator.active(), 1);
     coordinator.release(2);
@@ -45,7 +45,7 @@ fn private_sibling_claim_is_conflict_checked_and_retained_on_quarantine() {
         .unwrap();
     let mut coordinator = Coordinator::default();
     assert!(coordinator.acquire(1, &ordinary).unwrap());
-    assert!(coordinator.acquire(2, &contender).unwrap());
+    assert!(coordinator.acquire_with_distinct_names(2, &contender));
     assert!(!coordinator.reserve_destination(1, private.clone()).unwrap());
     coordinator.release(2);
     assert!(coordinator.reserve_destination(1, private).unwrap());
@@ -103,7 +103,7 @@ fn abandoned_sftp_stage_retains_only_its_exact_claim() {
     assert!(!record.retains_operands());
     coordinator.retain_sftp_stages(1, &record);
     assert!(!coordinator.acquire(2, &stage_job).unwrap());
-    assert!(coordinator.acquire(3, &ordinary).unwrap());
+    assert!(coordinator.acquire_with_distinct_names(3, &ordinary));
     assert!(ordinary.retry(&record).is_ok());
 }
 
@@ -120,15 +120,19 @@ fn active_claims_cannot_be_acquired_or_resumed_twice() {
     let resumed_active = coordinator.resume(1).unwrap_err();
     assert_eq!(resumed_active.to_string(), "Job is still active");
     coordinator.quarantine(1);
-    assert!(coordinator.acquire(2, &second).unwrap());
+    assert!(coordinator.acquire_with_distinct_names(2, &second));
     assert!(!coordinator.acquire(3, &first).unwrap());
     assert!(coordinator.resume(1).unwrap());
     assert_eq!(coordinator.active(), 2);
 }
 
 fn download(destination: &Path) -> Plan {
+    download_as(destination, "person@host")
+}
+
+fn download_as(destination: &Path, account: &str) -> Plan {
     let mut plan = Plan::mkdir(destination.to_owned());
-    sftp_target(&mut plan, "person@host", 4, b"/source");
+    sftp_target(&mut plan, account, 4, b"/source");
     let route = plan.sftp.as_mut().unwrap();
     route.source = route.destination.take();
     route.route = super::super::super::SftpRoute::Download;
@@ -144,6 +148,19 @@ fn download(destination: &Path) -> Plan {
         0,
     ));
     plan
+}
+
+#[test]
+fn different_views_of_one_service_still_share_reads() {
+    let left = tempfile::tempdir().unwrap();
+    let right = tempfile::tempdir().unwrap();
+    let mut coordinator = Coordinator::default();
+    assert!(coordinator.acquire(1, &download(left.path())).unwrap());
+    assert!(
+        coordinator
+            .acquire(2, &download_as(right.path(), "second@host"))
+            .unwrap()
+    );
 }
 
 #[test]
@@ -202,10 +219,79 @@ fn renamed_download_keeps_the_source_claim_before_and_after_destination_reservat
 
 fn assert_source_read_policy(coordinator: &mut Coordinator, reader: &Plan, operation: Operation) {
     assert_eq!(
-        coordinator.acquire(3, reader).unwrap(),
+        coordinator.acquire_with_distinct_names(3, reader),
         operation == Operation::Copy
     );
     coordinator.release(3);
+}
+
+#[test]
+fn stale_reservation_failure_cannot_bypass_a_replacement_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = upload(dir.path(), "owner");
+    let worker = upload(dir.path(), "worker");
+    let contender = upload(dir.path(), "claimed");
+    let path = contender
+        .operation_target(&contender.operands[0])
+        .unwrap()
+        .unwrap();
+    let mut coordinator = Coordinator::default();
+    assert!(coordinator.acquire(1, &owner).unwrap());
+    assert!(coordinator.acquire_with_distinct_names(2, &worker));
+    let Admission::Inspect(check) = coordinator
+        .reserve(2, path.clone(), &[], &Evidence::default())
+        .unwrap()
+    else {
+        panic!("expected a competing owner")
+    };
+    let mut stale = check.evidence;
+    stale.observation = Err(io::ErrorKind::PermissionDenied.into());
+    coordinator.release(1);
+    assert!(coordinator.acquire_with_distinct_names(3, &contender));
+    assert!(matches!(
+        coordinator.reserve(2, path, &[], &stale).unwrap(),
+        Admission::Waiting
+    ));
+}
+
+#[test]
+fn claim_evidence_cannot_authorize_a_later_alias_reservation() {
+    let root = tempfile::tempdir().unwrap();
+    let held = upload(root.path(), "held");
+    let next = upload(root.path(), "report");
+    let alias = upload(root.path(), "REPORT");
+    let path = alias.operation_target(&alias.operands[0]).unwrap().unwrap();
+    let mut coordinator = Coordinator::default();
+    assert!(coordinator.acquire(1, &held).unwrap());
+    let Admission::Inspect(original) = coordinator
+        .acquire_pending(2, &next, &mut None, &Evidence::default())
+        .unwrap()
+    else {
+        panic!("the initial pair needs evidence");
+    };
+    let evidence = original.evidence;
+    assert!(coordinator.reserve_destination(1, path).unwrap());
+    let Admission::Inspect(added) = coordinator
+        .acquire_pending(2, &next, &mut None, &evidence)
+        .unwrap()
+    else {
+        panic!("a later reservation requires its own evidence");
+    };
+    let mut evidence = added.evidence;
+    let held = &added.scopes[0].held;
+    assert_eq!(held.len(), 2);
+    evidence.observation = Ok(Some(
+        held.iter()
+            .find(|(_, path)| path.filename() == b"REPORT")
+            .unwrap()
+            .clone(),
+    ));
+    assert!(matches!(
+        coordinator
+            .acquire_pending(2, &next, &mut None, &evidence)
+            .unwrap(),
+        Admission::Waiting
+    ));
 }
 
 #[cfg(unix)]
@@ -222,4 +308,56 @@ fn failed_download_target_claim_leaves_no_remote_read_claim() {
     std::fs::remove_file(&dest).unwrap();
     std::fs::create_dir(&dest).unwrap();
     assert!(coordinator.acquire(1, &plan).unwrap());
+}
+
+#[test]
+fn recursive_stages_do_not_expand_a_write_but_survive_as_exact_recovery_claims() {
+    use crate::operations::OperationPath;
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    let mut owner = Plan::paths(Operation::Copy, vec![tree], Some(dir.path().into())).unwrap();
+    sftp_target(&mut owner, "person@host", 4, b"/target");
+    let other = upload(dir.path(), "other");
+    let mut coordinator = Coordinator::default();
+    assert!(coordinator.acquire(1, &owner).unwrap());
+    let Admission::Inspect(check) = coordinator
+        .acquire_pending(2, &other, &mut None, &Evidence::default())
+        .unwrap()
+    else {
+        panic!("expected competing names")
+    };
+    let mut stage = upload(dir.path(), "stage");
+    sftp_target(&mut stage, "person@host", 4, b"/target/tree");
+    let path = super::retry_stages::target(&stage);
+    assert!(
+        coordinator
+            .reserve_destination(1, OperationPath::Sftp(path.clone()))
+            .unwrap()
+    );
+    assert!(check.evidence.current(&coordinator));
+    assert!(matches!(
+        coordinator
+            .acquire_pending(2, &other, &mut None, &check.evidence)
+            .unwrap(),
+        Admission::Granted
+    ));
+    let parent = path.parent().unwrap();
+    for i in 0..1024 {
+        let sibling = parent.child(format!("stage-{i}").as_bytes()).unwrap();
+        let ok = coordinator.reserve_destination(1, OperationPath::Sftp(sibling));
+        assert!(ok.unwrap());
+    }
+    assert_eq!(coordinator.claims[&1].remote.len(), 1);
+    coordinator.release(2);
+    use crate::operations::{Outcome, SftpRecoveryPhase};
+    let record = super::retry_stages::attempt(
+        &owner,
+        &path,
+        SftpRecoveryPhase::Publication,
+        Outcome::Failed,
+    );
+    coordinator.retain_sftp_stages(1, &record);
+    assert!(!coordinator.acquire(3, &stage).unwrap());
+    assert!(coordinator.acquire_with_distinct_names(4, &other));
 }

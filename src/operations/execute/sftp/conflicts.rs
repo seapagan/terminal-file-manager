@@ -350,13 +350,15 @@ impl<T: TransferTransport> Worker<'_, T> {
         destination: OperationPath,
         reason: &str,
     ) -> Result<OperationPath> {
-        if !matches!(
-            (self.notify)(Event::ReserveDestination(destination.clone())),
-            Decision::Replace
-        ) {
-            return Err(safety::changed(reason));
+        let decision = (self.notify)(Event::ReserveDestination(destination.clone()));
+        self.check_cancel()?;
+        match decision {
+            Decision::Replace => Ok(destination),
+            Decision::ReservationFailed(kind, detail) => {
+                Err(self.remote_error(io::Error::new(kind, detail)))
+            }
+            _ => Err(safety::changed(reason)),
         }
-        Ok(destination)
     }
 
     async fn keep_both_remote(&mut self, path: &SftpPath) -> Result<OperationPath> {

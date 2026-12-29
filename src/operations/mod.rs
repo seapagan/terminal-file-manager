@@ -19,6 +19,8 @@ mod queue;
 pub use preview::Preview;
 #[cfg(test)]
 pub(crate) use queue::tests::Driver as QueueTestDriver;
+#[cfg(test)]
+pub(crate) use queue::tests::native_claim_equivalence;
 pub use queue::{Queue, Update};
 mod plan;
 mod results;

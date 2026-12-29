@@ -136,12 +136,12 @@ fn standalone_claims_block_only_overlapping_operands_and_named_destinations() {
     coordinator.quarantine(1);
     assert!(!coordinator.acquire(2, &destination).unwrap());
     assert!(!coordinator.acquire(3, &same_source).unwrap());
-    assert!(coordinator.acquire(4, &untargeted).unwrap());
+    assert!(coordinator.acquire_with_distinct_names(4, &untargeted));
     coordinator.release(1);
-    assert!(coordinator.acquire(3, &same_source).unwrap());
+    assert!(coordinator.acquire_with_distinct_names(3, &same_source));
     coordinator.release(3);
     same_source.operation = Operation::Permissions(0o600);
-    assert!(coordinator.acquire(3, &same_source).unwrap());
+    assert!(coordinator.acquire_with_distinct_names(3, &same_source));
     coordinator.release(4);
     let mut invalid = destination;
     invalid.incoming_name = Some("../escape".into());

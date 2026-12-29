@@ -176,21 +176,35 @@ impl Session {
         paths: &[&[u8]],
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> io::Result<Vec<io::Result<FileAttributes>>> {
+        use io::ErrorKind::{BrokenPipe, TimedOut};
+
         self.with_sftp_browse(cancelled, async |sftp| {
-            timeout(CONNECT_TIMEOUT, async {
-                let mut results = Vec::with_capacity(paths.len());
-                for window in paths.chunks(payload::WINDOW) {
-                    let [a, b, c, d] = std::array::from_fn(|index| async move {
-                        let path = window.get(index)?;
-                        Some(attributes(sftp, SftpString::from(*path), false).await)
-                    });
-                    let (a, b, c, d) = tokio::join!(a, b, c, d);
-                    results.extend([a, b, c, d].into_iter().flatten());
+            let mut results = Vec::with_capacity(paths.len());
+            // Keep the original aggregate deadline for small alias checks. Long
+            // claim groups renew it only after a full request window completes.
+            let large = paths.len() > 2 * payload::WINDOW;
+            let mut deadline = Instant::now() + CONNECT_TIMEOUT;
+            for window in paths.chunks(payload::WINDOW) {
+                let [a, b, c, d] = std::array::from_fn(|index| async move {
+                    let path = window.get(index)?;
+                    Some(attributes(sftp, SftpString::from(*path), false).await)
+                });
+                let (a, b, c, d) = timeout_at(deadline, async { tokio::join!(a, b, c, d) })
+                    .await
+                    .map_err(|_| timed_out("SFTP alias attribute comparison timed out"))?;
+                for result in [a, b, c, d].into_iter().flatten() {
+                    match result {
+                        Err(error) if large && matches!(error.kind(), TimedOut | BrokenPipe) => {
+                            return Err(error);
+                        }
+                        other => results.push(other),
+                    }
                 }
-                results
-            })
-            .await
-            .map_err(|_| timed_out("SFTP alias attribute comparison timed out"))
+                if large {
+                    deadline = Instant::now() + CONNECT_TIMEOUT;
+                }
+            }
+            Ok(results)
         })
         .await
     }

@@ -48,6 +48,76 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn preclaimed_stage_honours_cancellation_during_retry_check() {
+    let mut job = Job::new(false, |_| panic!("stage already claimed"));
+    job.batch = Some(StageBatch {
+        reserved: vec![remote(STAGE)],
+        ..Default::default()
+    });
+    job.cancel_during_retry_check = true;
+    let error = reserve_stage(&mut job, &Wire::default(), &remote(REMOTE))
+        .await
+        .unwrap_err();
+    assert_eq!(error.outcome, Outcome::Cancelled);
+}
+
+#[tokio::test]
+async fn cancellation_takes_precedence_over_a_failed_stage_batch() {
+    let mut job = Job::new(false, |event| {
+        assert!(matches!(event, Event::ReserveStages { count: 2, .. }));
+        Decision::ReservationFailed(
+            io::ErrorKind::PermissionDenied,
+            "stage lookup denied".into(),
+        )
+    });
+    job.batch = Some(StageBatch {
+        remaining: 2,
+        ..Default::default()
+    });
+    let wire = Wire::default();
+    let destination = remote(REMOTE);
+    let error = reserve_stage(&mut job, &wire, &destination)
+        .await
+        .unwrap_err();
+    assert_eq!(error.detail, "stage lookup denied");
+    assert_eq!(job.errors, [io::ErrorKind::PermissionDenied]);
+    job.cancel.store(true, Ordering::Relaxed);
+    let error = reserve_stage(&mut job, &wire, &destination)
+        .await
+        .unwrap_err();
+    assert_eq!(error.outcome, Outcome::Cancelled);
+}
+
+#[tokio::test]
+async fn failed_single_reservation_does_not_reject_an_independent_stage() {
+    let mut job = Job::new(false, |event| match event {
+        Event::ReserveDestination(OperationPath::Sftp(path)) if path == remote(STAGE) => {
+            Decision::Replace
+        }
+        Event::ReserveDestination(_) => Decision::ReservationFailed(
+            io::ErrorKind::PermissionDenied,
+            "single lookup denied".into(),
+        ),
+        _ => panic!("expected an individual reservation"),
+    });
+    job.batch = Some(StageBatch {
+        remaining: 1,
+        ..Default::default()
+    });
+    let error = claim_stage(
+        &mut job,
+        &remote(b"/dir/other"),
+        remote(b"/dir/.other-stage"),
+    )
+    .unwrap_err();
+    assert_eq!(error.outcome, Outcome::Failed);
+    let next = reserve_stage(&mut job, &Wire::default(), &remote(REMOTE))
+        .await
+        .unwrap();
+    assert_eq!(next, remote(STAGE));
+}
+
+#[tokio::test]
 async fn upload_streams_verifies_and_publishes_bounded_chunks() {
     let mut fixture = Fixture::new();
     let stage = fixture.stage();

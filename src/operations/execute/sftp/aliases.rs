@@ -297,10 +297,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                     Err(error) if attributes::unavailable(&error) => return Ok(None),
                     Err(error) => return Err(self.remote_error(error)),
                 };
-                entries
-                    .map(|(entry, _)| listed_name(path, entry))
-                    .collect::<Result<_>>()
-                    .map(Some)
+                listed_sftp_names(path, entries.map(|(entry, _)| entry)).map(Some)
             }
         }
     }
@@ -324,6 +321,13 @@ fn listed_name(parent: &SftpPath, entry: Entry) -> Result<Vec<u8>> {
         parent.listed_child(&entry)?;
     }
     Ok(entry.name.as_bytes().to_vec())
+}
+
+pub(in crate::operations) fn listed_sftp_names(
+    parent: &SftpPath,
+    entries: impl Iterator<Item = Entry>,
+) -> Result<HashSet<Vec<u8>>> {
+    entries.map(|entry| listed_name(parent, entry)).collect()
 }
 
 impl Evidence {

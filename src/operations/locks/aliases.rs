@@ -115,10 +115,10 @@ pub(super) fn blocked_native_tree(coordinator: &Coordinator, plan: &Plan) -> boo
             coordinator
                 .claims
                 .values()
-                .flat_map(|held| &held.claims)
+                .flat_map(|held| &held.native)
                 .any(|held| {
-                    matches!(held, Claim::Native(held) if (write || held.write)
-                    && (path.starts_with(&held.path) || held.path.starts_with(&path)))
+                    (write || held.write)
+                        && (path.starts_with(&held.path) || held.path.starts_with(&path))
                 })
         })
 }

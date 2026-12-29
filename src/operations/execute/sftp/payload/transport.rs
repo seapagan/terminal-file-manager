@@ -86,6 +86,7 @@ pub(in crate::operations::execute::sftp) trait JobContext {
     fn cancel(&self) -> &AtomicBool;
     fn stream_context(&mut self) -> (&AtomicBool, &mut dyn FnMut(Event) -> Decision);
     fn checksum(&self) -> bool;
+    fn stages(&mut self, destination: &SftpPath) -> Option<&mut upload::StageBatch>;
     fn notify(&mut self) -> &mut dyn FnMut(Event) -> Decision;
     fn remote_error(&mut self, error: io::Error) -> Failure;
     async fn check_retry_reservation(&mut self, path: &OperationPath) -> safety::Result<()>;
@@ -98,6 +99,14 @@ impl<T: super::super::transport::TransferTransport> JobContext for Worker<'_, T>
 
     fn stream_context(&mut self) -> (&AtomicBool, &mut dyn FnMut(Event) -> Decision) {
         (self.cancel, self.notify)
+    }
+
+    fn stages(&mut self, destination: &SftpPath) -> Option<&mut upload::StageBatch> {
+        let root = self.plan.sftp.as_ref()?.destination.as_ref()?;
+        if destination.parent().as_ref() != Some(root) {
+            return None;
+        }
+        Some(&mut self.stages)
     }
 
     fn checksum(&self) -> bool {

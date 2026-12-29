@@ -34,20 +34,21 @@ fn assert_stopped_stage_refusal(inspecting: bool) {
     );
     if inspecting {
         coordinator.retain_sftp_stages(7, &record);
-        assert_eq!(coordinator.claims[&7].claims.len(), 1);
+        assert_eq!(coordinator.claims[&7].remote.len(), 1);
         assert!(coordinator.resume(7).unwrap());
     }
     let mut blocked_by = None;
-    assert!(
-        !coordinator
-            .acquire_pending(8, &retry, &mut blocked_by)
-            .unwrap()
-    );
+    assert!(matches!(
+        coordinator
+            .acquire_pending(8, &retry, &mut blocked_by, &Evidence::default())
+            .unwrap(),
+        Admission::Waiting
+    ));
 
     coordinator.retain_sftp_stages(7, &record);
-    assert_eq!(coordinator.claims[&7].claims.len(), 1);
+    assert_eq!(coordinator.claims[&7].remote.len(), 1);
     let error = coordinator
-        .acquire_pending(8, &retry, &mut blocked_by)
+        .acquire_pending(8, &retry, &mut blocked_by, &Evidence::default())
         .unwrap_err()
         .to_string();
     assert!(error.contains(&stage.to_string()), "{error}");
@@ -137,14 +138,19 @@ fn upload(root: &Path, name: &str) -> Plan {
     plan
 }
 
-fn target(plan: &Plan) -> SftpPath {
+pub(super) fn target(plan: &Plan) -> SftpPath {
     let Some(OperationPath::Sftp(path)) = plan.operation_target(&plan.operands[0]).unwrap() else {
         panic!("expected remote target");
     };
     path
 }
 
-fn attempt(plan: &Plan, stage: &SftpPath, phase: SftpRecoveryPhase, outcome: Outcome) -> Record {
+pub(super) fn attempt(
+    plan: &Plan,
+    stage: &SftpPath,
+    phase: SftpRecoveryPhase,
+    outcome: Outcome,
+) -> Record {
     let mut entry = EntryResult::new(
         plan.operation_source(&plan.operands[0]).unwrap(),
         crate::fs::EntryKind::File,

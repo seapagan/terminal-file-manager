@@ -69,9 +69,50 @@ fn sftp_overlap_across_accounts_retains_only_acquired_claims() {
     coordinator.release(4);
     sftp_target(&mut independent, "two@host", 1, b"/data/item/child");
     coordinator.release(3);
-    assert!(coordinator.acquire(3, &independent).unwrap());
+    assert!(!coordinator.acquire(3, &independent).unwrap());
+    assert!(!coordinator.acquire_with_distinct_names(3, &independent));
     coordinator.release(1);
-    assert!(coordinator.acquire(2, &waiting).unwrap());
+    assert!(coordinator.acquire(3, &independent).unwrap());
+    assert!(coordinator.acquire_with_distinct_names(2, &waiting));
+}
+
+impl Coordinator {
+    pub(in crate::operations) fn reserve_destination(
+        &mut self,
+        job: u64,
+        path: super::super::OperationPath,
+    ) -> io::Result<bool> {
+        self.reserve(job, path, &[], &Evidence::default())
+            .map(|admission| matches!(admission, Admission::Granted))
+    }
+
+    pub(in crate::operations) fn acquire_with_distinct_names(
+        &mut self,
+        job: u64,
+        plan: &Plan,
+    ) -> bool {
+        let mut blocker = None;
+        with_distinct_names(|evidence| self.acquire_pending(job, plan, &mut blocker, evidence))
+    }
+
+    pub(in crate::operations) fn reserve_with_distinct_names(
+        &mut self,
+        job: u64,
+        path: super::super::OperationPath,
+    ) -> bool {
+        with_distinct_names(|evidence| self.reserve(job, path.clone(), &[], evidence))
+    }
+}
+
+fn with_distinct_names(mut admit: impl FnMut(&Evidence) -> io::Result<Admission>) -> bool {
+    match admit(&Evidence::default()).unwrap() {
+        Admission::Granted => true,
+        Admission::Waiting => false,
+        Admission::Inspect(pairs) => {
+            let evidence = pairs.evidence;
+            matches!(admit(&evidence).unwrap(), Admission::Granted)
+        }
+    }
 }
 
 mod reservations;

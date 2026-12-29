@@ -215,24 +215,108 @@ pub(super) fn record_stage_failure(
     error
 }
 
+// Only the top-level destination needs sibling reservations outside a
+// directory write claim. A batch owns actual names, not a namespace cache.
+#[derive(Default)]
+pub(in crate::operations::execute::sftp) struct StageBatch {
+    pub(in crate::operations::execute::sftp) remaining: usize,
+    reserved: Vec<SftpPath>,
+    failure: Option<BatchFailure>,
+}
+
+enum BatchFailure {
+    Refused,
+    Reservation(io::ErrorKind, String),
+}
+
+impl StageBatch {
+    fn reservation_failed(&mut self, kind: io::ErrorKind, detail: &str) {
+        // Only a batch request can fail on behalf of later operands.
+        if self.remaining > 1 && kind != io::ErrorKind::Interrupted {
+            self.failure = Some(BatchFailure::Reservation(kind, detail.to_owned()));
+        }
+    }
+
+    fn take(&mut self) -> safety::Result<Option<SftpPath>> {
+        match &self.failure {
+            Some(BatchFailure::Refused) => {
+                Err(safety::changed("Private SFTP staging batch refused"))
+            }
+            Some(BatchFailure::Reservation(kind, detail)) => {
+                Err(io::Error::new(*kind, detail.clone()).into())
+            }
+            None => Ok(self.reserved.pop()),
+        }
+    }
+}
+
 pub(super) async fn reserve_stage(
     worker: &mut impl JobContext,
     transport: &impl Transport,
     destination: &SftpPath,
 ) -> safety::Result<SftpPath> {
     fs::check_cancelled(worker.cancel())?;
-    let raw = transport
-        .stage_path(destination)
-        .map_err(mutation_failure)?;
+    let reserved = worker
+        .stages(destination)
+        .map(StageBatch::take)
+        .transpose()?
+        .flatten();
+    let (raw, needs_claim) = match reserved {
+        Some(path) => (path.as_bytes().to_vec(), false),
+        None => (
+            transport
+                .stage_path(destination)
+                .map_err(mutation_failure)?,
+            true,
+        ),
+    };
     let path = destination.raw_sibling(&raw)?;
-    let candidate = OperationPath::Sftp(path.clone());
-    worker.check_retry_reservation(&candidate).await?;
-    let decision = worker.notify()(Event::ReserveDestination(candidate));
+    worker
+        .check_retry_reservation(&OperationPath::Sftp(path.clone()))
+        .await?;
     fs::check_cancelled(worker.cancel())?;
-    if !matches!(decision, Decision::Replace) {
-        return Err(safety::changed("Private SFTP staging claim refused"));
+    if needs_claim {
+        claim_stage(worker, destination, path.clone())?;
     }
     Ok(path)
+}
+
+fn claim_stage(
+    worker: &mut impl JobContext,
+    destination: &SftpPath,
+    path: SftpPath,
+) -> safety::Result<()> {
+    let event = match worker.stages(destination) {
+        Some(batch) if batch.remaining > 1 => Event::ReserveStages {
+            first: path,
+            count: batch.remaining,
+        },
+        _ => Event::ReserveDestination(OperationPath::Sftp(path)),
+    };
+    let decision = worker.notify()(event);
+    fs::check_cancelled(worker.cancel())?;
+    match decision {
+        Decision::Replace => (),
+        Decision::ReservedStages(stages) => {
+            worker
+                .stages(destination)
+                .expect("requested stage batch")
+                .reserved = stages
+        }
+        Decision::ReservationFailed(kind, detail) => {
+            if let Some(batch) = worker.stages(destination) {
+                batch.reservation_failed(kind, &detail);
+            }
+            return Err(worker.remote_error(io::Error::new(kind, detail)));
+        }
+        _ => {
+            if let Some(batch) = worker.stages(destination) {
+                batch.failure = Some(BatchFailure::Refused);
+            }
+            return Err(safety::changed("Private SFTP staging claim refused"));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn upload_options(

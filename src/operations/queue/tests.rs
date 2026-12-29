@@ -66,6 +66,7 @@ fn reconciliation_without_evidence_keeps_the_original_quarantined_claims() {
         preview: false,
         runtime: None,
         blocker: None,
+        qualification: Qualification::default(),
         reconciliation: Some(unsuccessful(
             &plan,
             Outcome::OutcomeUnknown,
@@ -397,3 +398,5 @@ fn remote_path(path: &[u8]) -> super::super::SftpPath {
 }
 
 mod admission;
+mod remote_claims;
+pub(crate) use remote_claims::native_claim_equivalence;

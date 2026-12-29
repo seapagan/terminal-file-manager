@@ -29,7 +29,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-mod aliases;
+pub(in crate::operations) mod aliases;
 mod conflicts;
 mod directories;
 mod evidence;
@@ -145,6 +145,7 @@ async fn execute_with_pair<T: TransferTransport>(
         plan,
         mounts,
         policies: Vec::new(),
+        stages: Default::default(),
         committed_destinations: plan.committed_destinations.iter().cloned().collect(),
         record: Record::default(),
         halted: false,
@@ -163,6 +164,7 @@ struct Worker<'a, T = Session> {
     notify: &'a mut dyn FnMut(Event) -> Decision,
     plan: &'a Plan,
     mounts: Mounts,
+    stages: payload::upload::StageBatch,
     policies: Vec<((EntryKind, EntryKind), Decision)>,
     committed_destinations: aliases::Publications,
     record: Record,
@@ -222,7 +224,8 @@ impl<T: TransferTransport> Worker<'_, T> {
             self.create_entry().await;
             return;
         }
-        for operand in &self.plan.operands {
+        for (index, operand) in self.plan.operands.iter().enumerate() {
+            self.stages.remaining = self.plan.operands.len() - index;
             let Ok(path) = self.plan.operation_source(operand) else {
                 continue;
             };
@@ -478,7 +481,7 @@ impl<T: TransferTransport> Worker<'_, T> {
     }
 }
 
-fn connection_failed(error: &io::Error) -> bool {
+pub(in crate::operations) fn connection_failed(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::BrokenPipe
@@ -497,7 +500,7 @@ fn native_parents(source: &OperationPath, destination: &OperationPath) -> Result
         .transpose()
 }
 
-async fn cancellable<T, F: Future<Output = T>>(
+pub(in crate::operations) async fn cancellable<T, F: Future<Output = T>>(
     cancel: &AtomicBool,
     start: impl FnOnce(Option<oneshot::Receiver<()>>) -> F,
 ) -> T {

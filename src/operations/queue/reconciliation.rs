@@ -62,6 +62,7 @@ impl Queue {
                 reconciliation: Some(record),
                 runtime,
                 blocker: None,
+                qualification: Qualification::default(),
             })
             .map_err(|_| io::Error::other("Operation queue unavailable"))?;
         self.tokens.insert(id, cancel);

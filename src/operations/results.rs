@@ -38,6 +38,8 @@ pub enum Decision {
     Newer,
     Cancel,
     All(Box<Decision>),
+    ReservationFailed(std::io::ErrorKind, String),
+    ReservedStages(Vec<super::SftpPath>),
 }
 
 /// Worker events contain native identities; rendering must sanitize display text.
@@ -55,6 +57,10 @@ pub enum Event {
         estimate: Option<TransferEstimate>,
     },
     ReserveDestination(OperationPath),
+    ReserveStages {
+        first: super::SftpPath,
+        count: usize,
+    },
     Conflict {
         source: Box<Entry>,
         destination: Box<Entry>,

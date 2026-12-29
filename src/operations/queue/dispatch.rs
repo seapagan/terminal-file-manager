@@ -90,7 +90,18 @@ fn execute_job(
 ) -> Record {
     let notify = |event| match event {
         Event::OwnedStage { root, payload } => claim(job.id, root, payload, events, &job.cancel),
-        Event::ReserveDestination(path) => reserve_destination(job.id, path, events),
+        Event::ReserveDestination(path) => {
+            reserve_destination(job.id, path, 1, events, |inspection| {
+                job.qualify_reservation(inspection)
+            })
+        }
+        Event::ReserveStages { first, count } => reserve_destination(
+            job.id,
+            operations::OperationPath::Sftp(first),
+            count,
+            events,
+            |inspection| job.qualify_reservation(inspection),
+        ),
         Event::Conflict { .. } | Event::DestinationName { .. } => {
             conflict(job.id, event, events, &job.cancel)
         }
@@ -140,18 +151,71 @@ fn conflict(
 fn reserve_destination(
     id: u64,
     path: operations::OperationPath,
+    count: usize,
     events: &mpsc::SyncSender<Message>,
+    mut qualify: impl FnMut(operations::locks::remote::Inspection) -> io::Result<Evidence>,
 ) -> Decision {
-    let (accepted, response) = mpsc::sync_channel(1);
-    if events
-        .send(Message::ReserveDestination { id, path, accepted })
-        .is_ok()
-        && matches!(response.recv(), Ok(true))
-    {
-        Decision::Replace
-    } else {
-        Decision::Cancel
+    let mut evidence = Evidence::default();
+    let mut siblings: Arc<[operations::SftpPath]> = Arc::default();
+    loop {
+        let result = request_reservation(id, &path, &siblings, evidence, events)
+            .unwrap_or(Ok(Admission::Waiting));
+        let next = match result {
+            Ok(Admission::Granted) if siblings.is_empty() => return Decision::Replace,
+            Ok(Admission::Granted) => return Decision::ReservedStages(siblings.to_vec()),
+            Ok(Admission::Inspect(_)) if count > 1 && siblings.is_empty() => {
+                // Only competing jobs need a batch. Claim actual random siblings
+                // together; never reuse observations to approve a future name.
+                stage_siblings(&path, count).map(|stages| {
+                    siblings = stages;
+                    Evidence::default()
+                })
+            }
+            Ok(Admission::Inspect(inspection)) => qualify(inspection),
+            Ok(Admission::Waiting) => return Decision::Cancel,
+            Err(error) => Err(error),
+        };
+        evidence = match next {
+            Ok(evidence) => evidence,
+            Err(error) => return Decision::ReservationFailed(error.kind(), error.to_string()),
+        };
     }
+}
+
+fn request_reservation(
+    id: u64,
+    path: &operations::OperationPath,
+    siblings: &Arc<[operations::SftpPath]>,
+    evidence: Evidence,
+    events: &mpsc::SyncSender<Message>,
+) -> Option<io::Result<Admission>> {
+    let (accepted, response) = mpsc::sync_channel(1);
+    events
+        .send(Message::ReserveDestination {
+            id,
+            path: path.clone(),
+            siblings: siblings.clone(),
+            evidence,
+            accepted,
+        })
+        .ok()?;
+    response.recv().ok()
+}
+
+fn stage_siblings(
+    first: &operations::OperationPath,
+    count: usize,
+) -> io::Result<Arc<[operations::SftpPath]>> {
+    let operations::OperationPath::Sftp(first) = first else {
+        return Err(io::Error::other("Expected an SSH stage"));
+    };
+    (1..count)
+        .map(|_| {
+            let raw = crate::ssh::private_sibling(first.as_bytes())
+                .map_err(|_| io::Error::other("SFTP stage randomness unavailable"))?;
+            first.raw_sibling(&raw)
+        })
+        .collect()
 }
 
 fn claim(

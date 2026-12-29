@@ -122,9 +122,21 @@ fn trace<T>(
 async fn native_namespace_and_read_handle() {
     let root = PathBuf::from(env::var_os("TFM_SSH_INTEROP_ROOT").expect("use the native launcher"));
     let marker = env::var("TFM_SSH_INTEROP_WRITABLE_MARKER").expect("use the writable fixture");
-    let ssh = connect(&root).await;
-    characterize(&ssh, &root, &marker).await;
-    ssh.disconnect().await.unwrap();
+    let ssh = std::sync::Arc::new(connect(&root).await);
+    let staging = staging_path(&ssh, &marker).await;
+    characterize(&ssh, &root, &marker, &staging).await;
+    Box::pin(crate::operations::native_claim_equivalence(
+        ssh.clone(),
+        &staging,
+        cfg!(any(target_os = "macos", windows)),
+    ))
+    .await;
+    std::sync::Arc::try_unwrap(ssh)
+        .ok()
+        .unwrap()
+        .disconnect()
+        .await
+        .unwrap();
 }
 
 async fn connect(root: &std::path::Path) -> Session {
@@ -159,10 +171,9 @@ async fn staging_path(ssh: &Session, marker: &str) -> Vec<u8> {
     [home, b"/suite/staging"].concat()
 }
 
-async fn characterize(ssh: &Session, root: &std::path::Path, marker: &str) {
-    let staging = staging_path(ssh, marker).await;
+async fn characterize(ssh: &Session, root: &std::path::Path, marker: &str, staging: &[u8]) {
     let payload = b"source payload";
-    let source = [staging.as_slice(), b"/R1b-Case"].concat();
+    let source = [staging, b"/R1b-Case"].concat();
     ssh.stage_sftp(&source, payload, None).await.unwrap();
     let local_root = root.join("remote/suite/staging");
     let case_insensitive = local_root.join("r1b-case").is_file();
@@ -172,7 +183,7 @@ async fn characterize(ssh: &Session, root: &std::path::Path, marker: &str) {
         cfg!(any(target_os = "macos", windows)),
         "unexpected volume case semantics"
     );
-    let leaf_alias = [staging.as_slice(), b"/r1b-case"].concat();
+    let leaf_alias = [staging, b"/r1b-case"].concat();
     let remote = staging.strip_suffix(b"/suite/staging").unwrap();
     let ancestor_alias = [remote, b"/suite/Staging/R1b-Case"].concat();
     namespace(ssh, &source, &leaf_alias, &ancestor_alias).await;
@@ -198,7 +209,7 @@ async fn characterize(ssh: &Session, root: &std::path::Path, marker: &str) {
     );
     Box::pin(crate::operations::native_recursive_collision(
         ssh,
-        &staging,
+        staging,
         &root.join("local"),
         case_insensitive,
     ))

@@ -106,9 +106,7 @@ fn assert_trash_conflicts(plan: &Plan, paths: &[(&SftpPath, bool)]) {
     for (path, conflicts) in paths {
         assert!(coordinator.acquire(2, &unrelated).unwrap());
         assert_eq!(
-            coordinator
-                .reserve_destination(2, OperationPath::Sftp((*path).clone()))
-                .unwrap(),
+            coordinator.reserve_with_distinct_names(2, OperationPath::Sftp((*path).clone())),
             !conflicts,
             "unexpected write conflict for {path:?}"
         );

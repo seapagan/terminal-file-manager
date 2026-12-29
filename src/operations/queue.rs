@@ -1,9 +1,12 @@
+mod claims;
 mod dispatch;
 mod reconciliation;
 mod records;
 pub(super) use records::unsuccessful;
 
+use super::locks::remote::{Admission, Evidence};
 use super::{Coordinator, Decision, EntryResult, Event, Options, Outcome, Plan, Record};
+use claims::Qualification;
 use dispatch::run;
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -57,6 +60,7 @@ struct Submission {
     reconciliation: Option<Record>,
     runtime: Option<tokio::runtime::Handle>,
     blocker: Option<super::locks::Blocker>,
+    qualification: Qualification,
 }
 
 impl Submission {
@@ -90,7 +94,9 @@ enum Message {
     ReserveDestination {
         id: u64,
         path: super::OperationPath,
-        accepted: mpsc::SyncSender<bool>,
+        siblings: Arc<[super::SftpPath]>,
+        evidence: Evidence,
+        accepted: mpsc::SyncSender<io::Result<Admission>>,
     },
     Claim {
         id: u64,
@@ -253,6 +259,7 @@ impl Queue {
                 reconciliation: None,
                 runtime,
                 blocker: None,
+                qualification: Qualification::default(),
             })
             .map_err(|_| io::Error::other("Operation queue unavailable"))?;
         self.tokens.insert(id, cancel);
@@ -361,8 +368,14 @@ fn receive(
             acknowledge(&update, active, coordinator);
             let _ = updates.send(update);
         }
-        Message::ReserveDestination { id, path, accepted } => {
-            let _ = accepted.send(coordinator.reserve_destination(id, path).unwrap_or(false));
+        Message::ReserveDestination {
+            id,
+            path,
+            evidence,
+            siblings,
+            accepted,
+        } => {
+            let _ = accepted.send(coordinator.reserve(id, path, &siblings, &evidence));
         }
         Message::Claim {
             id,
@@ -404,10 +417,12 @@ fn pump(
     updates: &mpsc::SyncSender<Update>,
     stopping: bool,
 ) {
+    let mut inspecting = pending.iter().filter(|job| job.qualifying()).count();
     for _ in 0..pending.len() {
         let Some(mut job) = pending.pop_front() else {
             break;
         };
+        inspecting -= usize::from(job.qualifying());
         if stopping {
             job.cancel.store(true, Ordering::Relaxed);
         }
@@ -418,16 +433,15 @@ fn pump(
             ));
             continue;
         }
-        let acquired = if job.reconciliation.is_some() {
-            coordinator.resume(job.id)
-        } else {
-            coordinator.acquire_pending(job.id, &job.plan, &mut job.blocker)
-        };
-        match acquired {
+        match job.admit(coordinator, inspecting < coordinator.qualification_limit()) {
             Ok(true) => start(job, active, coordinator, events, updates),
-            Ok(false) => pending.push_back(job),
+            Ok(false) => {
+                inspecting += usize::from(job.qualifying());
+                pending.push_back(job);
+            }
             Err(error) => {
-                let _ = updates.send(job.fail(Outcome::Failed, &error.to_string()));
+                let failure = super::safety::Failure::from(error);
+                let _ = updates.send(job.fail(failure.outcome, &failure.detail));
             }
         }
     }

@@ -27,10 +27,13 @@ enum Claim {
 mod aliases;
 #[cfg(test)]
 pub(super) use aliases::DIRECTORY_SCANS;
+pub(super) mod remote;
 mod trash;
+use remote::{Admission, Evidence};
 
 struct Held {
-    claims: Vec<Claim>,
+    native: Vec<NativeClaim>,
+    remote: remote::Inventory,
     active: bool,
     revision: usize,
     known_stages: Option<HashSet<super::SftpPath>>,
@@ -66,7 +69,8 @@ impl Coordinator {
     /// # Errors
     /// Reports ambiguous/unavailable namespace or identity; never grants a weak lock.
     pub fn acquire(&mut self, job: u64, plan: &Plan) -> io::Result<bool> {
-        self.acquire_pending(job, plan, &mut None)
+        self.acquire_pending(job, plan, &mut None, &Evidence::default())
+            .map(|admission| matches!(admission, Admission::Granted))
     }
 
     pub(super) fn acquire_pending(
@@ -74,7 +78,8 @@ impl Coordinator {
         job: u64,
         plan: &Plan,
         blocker: &mut Option<Blocker>,
-    ) -> io::Result<bool> {
+        evidence: &Evidence,
+    ) -> io::Result<Admission> {
         if self.claims.contains_key(&job) {
             return Err(invalid("Job already holds claims"));
         }
@@ -86,52 +91,41 @@ impl Coordinator {
             })
             || aliases::blocked_native_tree(self, plan)
         {
-            return Ok(false);
+            return Ok(Admission::Waiting);
         }
         // A blocker keeps only the conflicting claim's owner, never a candidate inventory.
-        let claims = footprint(plan)?;
-        if let Some(waiting) = self.blocked_claim(plan, &claims)? {
+        let held = Held::for_plan(plan)?;
+        if let Some(waiting) = self.native_blocker(job, &held.native) {
             *blocker = Some(waiting);
-            return Ok(false);
+            return Ok(Admission::Waiting);
         }
-        self.claims.insert(
-            job,
-            Held {
-                claims,
-                active: true,
-                revision: 0,
-                known_stages: None,
-            },
-        );
-        Ok(true)
+        match self.check_remote(job, &held.remote, Some(plan), blocker, evidence)? {
+            Admission::Granted => {}
+            pending => return Ok(pending),
+        }
+        self.claims.insert(job, held);
+        Ok(Admission::Granted)
     }
 
-    fn blocked_claim(&self, plan: &Plan, claims: &[Claim]) -> io::Result<Option<Blocker>> {
-        for (&job, held) in &self.claims {
-            for current in &held.claims {
-                if !claims.iter().any(|next| held.blocks(plan, current, next)) {
-                    continue;
-                }
-                if plan.retrying
-                    && !held.active
-                    && let Claim::Sftp { path, .. } = current
-                {
-                    let protection = if held.known_stages.is_some() {
-                        "retained SSH stage"
-                    } else {
-                        "quarantined SSH path"
-                    };
-                    return Err(io::Error::other(format!(
-                        "Retry overlaps {protection} {path} from job {job}; inspect the original job before proceeding"
-                    )));
-                }
-                return Ok(Some(Blocker {
-                    job,
-                    revision: held.revision,
-                }));
-            }
-        }
-        Ok(None)
+    fn native_blocker(&self, job: u64, claims: &[NativeClaim]) -> Option<Blocker> {
+        let writing = claims.iter().any(|claim| claim.write);
+        self.claims
+            .iter()
+            .filter(|(id, _)| **id != job)
+            .find_map(|(&id, held)| {
+                held.native
+                    .iter()
+                    .filter(|current| writing || current.write)
+                    .any(|current| claims.iter().any(|next| native_conflicts(current, next)))
+                    .then_some(Blocker {
+                        job: id,
+                        revision: held.revision,
+                    })
+            })
+    }
+
+    pub(super) fn qualification_limit(&self) -> usize {
+        self.limit.get()
     }
 
     /// Release only after acknowledged completion/cancellation or reconciliation.
@@ -156,12 +150,12 @@ impl Coordinator {
     pub(super) fn retain_sftp_stages(&mut self, job: u64, record: &super::Record) {
         let stages: HashSet<_> = record.retained_sftp_stages().collect();
         if let Some(held) = self.claims.get_mut(&job) {
-            held.claims
-                .retain(|claim| matches!(claim, Claim::Sftp { path, .. } if stages.contains(path)));
+            held.native.clear();
+            held.remote.retain(&stages);
             held.active = false;
             held.known_stages = Some(record.retryable_sftp_stages().cloned().collect());
             held.revision += 1;
-            if held.claims.is_empty() {
+            if held.remote.len() == 0 {
                 self.release(job);
             }
         }
@@ -179,15 +173,8 @@ impl Coordinator {
             return Err(invalid("Job is still active"));
         }
         held.active = true;
+        held.revision += 1;
         Ok(true)
-    }
-
-    pub(super) fn reserve_destination(
-        &mut self,
-        job: u64,
-        path: super::OperationPath,
-    ) -> io::Result<bool> {
-        self.extend(job, [transfer_destination_claim(path)?])
     }
 
     /// Claim newly allocated private objects before payload writes, including native aliases.
@@ -202,57 +189,48 @@ impl Coordinator {
     ) -> io::Result<bool> {
         super::safety::revalidate(root, false).map_err(|error| io::Error::other(error.detail))?;
         super::safety::revalidate(payload, true).map_err(|error| io::Error::other(error.detail))?;
-        let additions = [
-            Claim::Native(stage_claim(root)?),
-            Claim::Native(stage_claim(payload)?),
-        ];
-        self.extend(job, additions)
+        self.extend(job, [stage_claim(root)?, stage_claim(payload)?])
     }
 
-    fn extend<const N: usize>(&mut self, job: u64, additions: [Claim; N]) -> io::Result<bool> {
-        if self
-            .claims
-            .iter()
-            .filter(|(id, _)| **id != job)
-            .flat_map(|(_, held)| &held.claims)
-            .any(|held| additions.iter().any(|next| conflicts(held, next)))
-        {
+    fn extend<const N: usize>(
+        &mut self,
+        job: u64,
+        additions: [NativeClaim; N],
+    ) -> io::Result<bool> {
+        if self.native_blocker(job, &additions).is_some() {
             return Ok(false);
         }
         let held = self
             .claims
             .get_mut(&job)
-            .ok_or_else(|| invalid("Stage has no owning job"))?;
-        held.claims.extend(additions);
+            .filter(|held| held.active)
+            .ok_or_else(|| invalid("Stage has no active owning job"))?;
+        held.native.extend(additions);
         Ok(true)
     }
 }
 
 impl Held {
-    fn blocks(&self, plan: &Plan, current: &Claim, next: &Claim) -> bool {
-        if !conflicts(current, next) {
-            return false;
+    fn for_plan(plan: &Plan) -> io::Result<Self> {
+        let mut native = Vec::new();
+        let mut remote = remote::Inventory::default();
+        for claim in footprint(plan)? {
+            match claim {
+                Claim::Native(claim) => native.push(claim),
+                Claim::Sftp {
+                    path,
+                    write,
+                    retry_directory,
+                } => remote.insert(path, write, retry_directory),
+            }
         }
-        let (
-            Claim::Sftp { path: stage, .. },
-            Claim::Sftp {
-                path,
-                retry_directory: true,
-                ..
-            },
-        ) = (current, next)
-        else {
-            return true;
-        };
-        // The stopped job keeps its exact stage claim. Only retry traversal of
-        // its recorded directory can overlap it, never a new reservation.
-        self.active
-            || !path.strict_ancestor_of(stage)
-            || !plan.retry_stages.contains(stage)
-            || !self
-                .known_stages
-                .as_ref()
-                .is_some_and(|stages| stages.contains(stage))
+        Ok(Self {
+            native,
+            remote,
+            active: true,
+            revision: 0,
+            known_stages: None,
+        })
     }
 }
 
@@ -493,25 +471,6 @@ pub(super) fn namespace(path: &Path) -> io::Result<PathBuf> {
         .file_name()
         .ok_or_else(|| invalid("Missing entry name"))?;
     Ok(std::fs::canonicalize(parent)?.join(name))
-}
-
-fn conflicts(a: &Claim, b: &Claim) -> bool {
-    match (a, b) {
-        (Claim::Native(a), Claim::Native(b)) => native_conflicts(a, b),
-        (
-            Claim::Sftp {
-                path: a,
-                write: a_write,
-                ..
-            },
-            Claim::Sftp {
-                path: b,
-                write: b_write,
-                ..
-            },
-        ) => (*a_write || *b_write) && a.overlaps(b),
-        _ => false,
-    }
 }
 
 fn native_conflicts(a: &NativeClaim, b: &NativeClaim) -> bool {
