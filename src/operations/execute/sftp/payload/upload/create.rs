@@ -32,7 +32,7 @@ async fn stage_empty_file(
     let evidence = verified_upload(worker, path, result);
     if !stage.approves(None) {
         let error = safety::changed("SFTP destination already exists");
-        return Err(abort_upload(stage, evidence, result, error).await);
+        return Err(abort_upload(worker, stage, evidence, result, error).await);
     }
     publish_upload(
         worker,

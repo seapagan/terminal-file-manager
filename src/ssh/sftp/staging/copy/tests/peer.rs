@@ -70,7 +70,7 @@ pub(crate) struct State {
     pub(super) stage: Option<SftpString>,
     pub(super) removed_stage: Option<SftpString>,
     pub(crate) published: bool,
-    pub(crate) retain_published_stage: bool,
+    pub(crate) stage_remove_error: Option<StatusCode>,
     pub(crate) lose_source_remove_reply: bool,
     pub(crate) source_removed: bool,
     pub(crate) bytes: Vec<u8>,
@@ -116,7 +116,7 @@ impl Default for State {
             stage: None,
             removed_stage: None,
             published: false,
-            retain_published_stage: false,
+            stage_remove_error: None,
             lose_source_remove_reply: false,
             source_removed: false,
             bytes: Vec::new(),
@@ -205,7 +205,7 @@ impl wire::Handler for Wire {
         if let Some(revision) = state.revision {
             version.extensions.insert(COPY_DATA.into(), revision.into());
         }
-        if state.retain_published_stage {
+        if state.stage_remove_error.is_some() {
             version
                 .extensions
                 .insert(extensions::HARDLINK.into(), "1".into());
@@ -258,9 +258,13 @@ impl wire::Handler for Wire {
             assert!(!std::mem::replace(&mut state.source_removed, true));
             return Err(StatusCode::ConnectionLost.into());
         }
-        if state.retain_published_stage && state.published {
+        if state.published
+            && let Some(error) = state.stage_remove_error
+        {
             assert_eq!(state.stage.as_ref(), Some(&path));
-            return Err(StatusCode::ConnectionLost.into());
+            // Refuse a later exclusive OPEN without disturbing the retained stage.
+            state.fault = Fault::StageOpenDenied;
+            return Err(error.into());
         }
         assert_eq!(state.stage.take().as_ref(), Some(&path));
         assert!(state.removed_stage.replace(path).is_none());
@@ -453,7 +457,7 @@ impl wire::Handler for Wire {
                 let link =
                     de::from_bytes::<extensions::HardlinkExtension>(&mut data.into()).unwrap();
                 let mut state = self.0.lock().unwrap();
-                assert!(state.retain_published_stage);
+                assert!(state.stage_remove_error.is_some());
                 assert_eq!(state.stage.as_ref(), Some(&link.oldpath));
                 assert_eq!(link.newpath.as_bytes(), EMPTY_FILE);
                 assert!(!std::mem::replace(&mut state.published, true));

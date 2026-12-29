@@ -264,6 +264,28 @@ async fn upload_late_collision_discards_stage_and_reports_changed() {
 }
 
 #[tokio::test]
+async fn cleanup_timeout_reaches_worker_without_replacing_publication_rejection() {
+    let mut fixture = Fixture::new();
+    let mut stage = fixture.stage();
+    stage.publication = Err((
+        SftpMutation::Failed(io::Error::other("rename refused")),
+        true,
+    ));
+    stage.cleanup = Err(SftpMutation::Failed(io::ErrorKind::TimedOut.into()));
+    fixture.wire.upload = Some(Ok(stage));
+    let mut job = Job::new(false, |_| Decision::Replace);
+    let error = fixture.run(&mut job, None).await.unwrap_err();
+    assert_eq!(error.outcome, Outcome::Failed);
+    assert!(error.detail.contains("rename refused"));
+    assert!(error.detail.contains("stage cleanup"));
+    assert_eq!(job.errors, [io::ErrorKind::Other, io::ErrorKind::TimedOut]);
+    assert_eq!(
+        evidence(&fixture.result).phase,
+        SftpRecoveryPhase::StageCleanup
+    );
+}
+
+#[tokio::test]
 async fn upload_keeps_abandoned_stage_after_acknowledged_publication() {
     let mut fixture = Fixture::new();
     let mut stage = fixture.stage();

@@ -306,6 +306,7 @@ async fn changed_source_parent_blocks_publication_and_cleanup_loses_acknowledgem
         .unwrap_err();
 
     assert_eq!(error.outcome, Outcome::Changed);
+    assert_eq!(job.errors, [io::ErrorKind::ConnectionReset]);
     assert_eq!(wire.parent_checks, 1);
     assert_eq!(*operations.borrow(), ["discard"]);
     let evidence = evidence(&result);

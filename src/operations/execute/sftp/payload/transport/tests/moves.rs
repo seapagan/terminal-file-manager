@@ -10,38 +10,51 @@ use crate::{
         test_sftp::copy_peer::{self, CONTENT, EMPTY_FILE, SOURCE},
     },
 };
+use russh_sftp::protocol::StatusCode;
 
 #[tokio::test]
 async fn native_source_move_retains_stage_when_removal_acknowledgement_is_lost() {
-    verify_native_move(true).await;
+    verify_native_move(true, StatusCode::ConnectionLost).await;
 }
 
 #[tokio::test]
 async fn native_source_move_completes_when_only_stage_cleanup_is_unconfirmed() {
-    verify_native_move(false).await;
+    verify_native_move(false, StatusCode::ConnectionLost).await;
 }
 
-async fn verify_native_move(lose_reply: bool) {
+#[tokio::test]
+async fn denied_stage_cleanup_allows_the_next_move_to_start() {
+    verify_native_move(false, StatusCode::PermissionDenied).await;
+}
+
+async fn verify_native_move(lose_reply: bool, cleanup: StatusCode) {
     let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("source");
+    let path = root.path().join("empty-file");
+    let later = root.path().join("destination");
+    std::fs::write(&later, b"second").unwrap();
     std::fs::write(&path, CONTENT).unwrap();
     let (destination, peer) =
-        test_sftp::connect_at(retained_stage_peer(), "fixture@destination").await;
+        test_sftp::connect_at(retained_stage_peer(cleanup), "fixture@destination").await;
     let mut plan = Plan::paths(
         Operation::Move,
-        vec![path.clone()],
+        vec![path.clone(), later.clone()],
         Some(root.path().into()),
     )
     .unwrap();
     plan.destination = None;
-    plan.incoming_name = Some("empty-file".into());
     plan.sftp = Some(destination_route(&destination, SftpRoute::Upload, None));
     LOSE_NATIVE_REMOVE_REPLY.set(lose_reply.then(|| path.clone()));
 
-    let (record, stage) = run_move(&plan, &destination, None).await;
+    let reservations = if cleanup == StatusCode::ConnectionLost {
+        1
+    } else {
+        2
+    };
+    let (record, stage) = run_move(&plan, &destination, None, reservations).await;
     assert!(LOSE_NATIVE_REMOVE_REPLY.take().is_none(), "{record:?}");
     assert!(!path.exists(), "{record:?}");
-    assert_published_with_stage(&record, &stage, &destination).await;
+    assert_published_with_stage(&record, &stage, &destination, cleanup).await;
+    assert_second_move(&record, &later, cleanup);
     let resolved = if lose_reply {
         assert_unknown_removal(&record);
         let entry = &record.entries[0];
@@ -62,14 +75,33 @@ async fn verify_native_move(lose_reply: bool) {
     test_sftp::finish(destination, peer).await;
 }
 
+fn assert_second_move(record: &Record, later: &Path, cleanup: StatusCode) {
+    assert_eq!(std::fs::read(later).unwrap(), b"second");
+    let second = &record.entries[1];
+    assert_eq!(second.outcome, Outcome::Failed, "{second:?}");
+    assert!(!second.destination_committed && second.recovery.is_none());
+    if cleanup == StatusCode::ConnectionLost {
+        assert!(
+            second.detail.contains("Remaining entries paused"),
+            "{second:?}"
+        );
+        assert!(second.destination.is_none());
+    } else {
+        assert_eq!(second.detail, "SFTP stage open failed: Permission denied");
+    }
+}
+
 #[tokio::test]
 async fn relay_move_retains_stage_when_remote_source_removal_reply_is_lost() {
     let mut state = copy_peer::State::default();
     state.lose_source_remove_reply = true;
     let (wire, source_state) = copy_peer::adapter_peer(state);
     let (source, source_peer) = test_sftp::connect(wire).await;
-    let (destination, peer) =
-        test_sftp::connect_at(retained_stage_peer(), "fixture@destination").await;
+    let (destination, peer) = test_sftp::connect_at(
+        retained_stage_peer(StatusCode::ConnectionLost),
+        "fixture@destination",
+    )
+    .await;
     let path = remote_path(&source, SOURCE);
     let mut plan = Plan::mkdir(std::path::PathBuf::new());
     plan.operation = Operation::Move;
@@ -83,9 +115,9 @@ async fn relay_move_retains_stage_when_remote_source_removal_reply_is_lost() {
     plan.operands
         .push(Item::remote(&path, copy_peer::source_attrs(CONTENT.len() as u64)).entry);
 
-    let (mut record, stage) = run_move(&plan, &source, Some(&destination)).await;
+    let (mut record, stage) = run_move(&plan, &source, Some(&destination), 1).await;
     assert!(source_state.lock().unwrap().source_removed, "{record:?}");
-    assert_published_with_stage(&record, &stage, &destination).await;
+    assert_published_with_stage(&record, &stage, &destination, StatusCode::ConnectionLost).await;
     crate::operations::recovery::inspect_sftp(&mut record, &[], &AtomicBool::new(false)).await;
     assert_unknown_removal(&record);
     let entry = &record.entries[0];
@@ -105,9 +137,11 @@ async fn relay_move_retains_stage_when_remote_source_removal_reply_is_lost() {
     test_sftp::finish(destination, peer).await;
 }
 
-fn retained_stage_peer() -> impl russh_sftp::server::Handler + Clone + Send + 'static {
+fn retained_stage_peer(
+    error: StatusCode,
+) -> impl russh_sftp::server::Handler + Clone + Send + 'static {
     let mut state = copy_peer::State::default();
-    state.retain_published_stage = true;
+    state.stage_remove_error = Some(error);
     copy_peer::adapter_peer(state).0
 }
 
@@ -124,8 +158,9 @@ async fn run_move(
     plan: &Plan,
     source: &Session,
     destination: Option<&Session>,
+    expected_reservations: usize,
 ) -> (Record, SftpPath) {
-    let mut stage = None;
+    let mut stages = Vec::new();
     let record = Box::pin(execute_with_pair(
         plan,
         Options::default(),
@@ -134,10 +169,11 @@ async fn run_move(
         destination,
         |event| {
             match event {
-                Event::ReserveDestination(OperationPath::Sftp(path))
+                Event::ReserveStages { first: path, .. }
+                | Event::ReserveDestination(OperationPath::Sftp(path))
                     if path.as_bytes().starts_with(b"/parent/.tfm-stage-") =>
                 {
-                    assert!(stage.replace(path).is_none());
+                    stages.push(path);
                 }
                 Event::Conflict { .. } => panic!("fixture destination is initially absent"),
                 _ => {}
@@ -146,11 +182,16 @@ async fn run_move(
         },
     ))
     .await;
-    let stage = stage.unwrap_or_else(|| panic!("move did not reserve a private stage: {record:?}"));
-    (record, stage)
+    assert_eq!(stages.len(), expected_reservations, "{record:?}");
+    (record, stages.remove(0))
 }
 
-async fn assert_published_with_stage(record: &Record, stage: &SftpPath, destination: &Session) {
+async fn assert_published_with_stage(
+    record: &Record,
+    stage: &SftpPath,
+    destination: &Session,
+    error: StatusCode,
+) {
     let entry = &record.entries[0];
     assert!(entry.destination_committed, "{record:?}");
     for name in [EMPTY_FILE, stage.as_bytes()] {
@@ -171,10 +212,15 @@ async fn assert_published_with_stage(record: &Record, stage: &SftpPath, destinat
         Some(SftpRecoveryPhase::Publication)
     );
     assert_eq!(cleanup.writer, SftpWriterState::Closed);
-    assert_eq!(
-        cleanup.receipt.issues,
-        [(SftpRequest::StageRemove, SftpRequestIssue::Unresolved)]
-    );
+    if error == StatusCode::ConnectionLost {
+        assert_eq!(
+            cleanup.receipt.issues,
+            [(SftpRequest::StageRemove, SftpRequestIssue::Unresolved)]
+        );
+    } else {
+        assert!(cleanup.receipt.issues.is_empty());
+    }
+    assert!(entry.detail.contains(&error.to_string()), "{entry:?}");
     assert!(entry.detail.contains("stage cleanup"));
 }
 

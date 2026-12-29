@@ -71,7 +71,7 @@ async fn verify_publication(
     result: &mut EntryResult,
 ) -> safety::Result<FileAttributes> {
     if let Some(stage) = remaining
-        && let Err(error) = discard_upload(stage, evidence.clone(), result).await
+        && let Err(error) = discard_upload(worker, stage, evidence.clone(), result).await
     {
         result.note(&error.detail);
     }
@@ -110,7 +110,7 @@ async fn publication_failure(
         && matches!(&cause, SftpMutation::Failed(error) if error.kind() == io::ErrorKind::Other);
     let mut error = classify_remote_mutation(worker, cause);
     if let Some(stage) = stage.filter(|_| !admission_refused) {
-        if let Err(cleanup) = discard_upload(stage, evidence, result).await {
+        if let Err(cleanup) = discard_upload(worker, stage, evidence, result).await {
             error.detail.push(' ');
             error.detail.push_str(&cleanup.detail);
             return Err(error);
@@ -159,12 +159,13 @@ pub(super) fn retain_stage(error: &mut Failure, result: &mut EntryResult, eviden
 }
 
 pub(super) async fn abort_upload(
+    worker: &mut impl JobContext,
     stage: impl UploadStage,
     evidence: SftpRecovery,
     result: &mut EntryResult,
     mut cause: Failure,
 ) -> Failure {
-    if let Err(cleanup) = discard_upload(stage, evidence, result).await {
+    if let Err(cleanup) = discard_upload(worker, stage, evidence, result).await {
         cause.detail.push(' ');
         cause.detail.push_str(&cleanup.detail);
     }
@@ -172,22 +173,26 @@ pub(super) async fn abort_upload(
 }
 
 async fn discard_upload(
+    worker: &mut impl JobContext,
     stage: impl UploadStage,
     mut evidence: SftpRecovery,
     result: &mut EntryResult,
 ) -> safety::Result<()> {
     stage.discard().await.map_err(|error| {
-        if let SftpMutation::OutcomeUnknown { operation, .. } = &error {
-            evidence
-                .receipt
-                .issues
-                .push((*operation, crate::ssh::SftpRequestIssue::Unresolved));
-        }
+        // A connection failure pauses later operands, not verification of this publication.
+        let detail = match error {
+            SftpMutation::Failed(error) => worker.remote_error(error).detail,
+            SftpMutation::OutcomeUnknown { operation, error } => {
+                evidence
+                    .receipt
+                    .issues
+                    .push((operation, crate::ssh::SftpRequestIssue::Unresolved));
+                let cause = worker.remote_error(error);
+                format!("{operation} acknowledgement unresolved. {}", cause.detail)
+            }
+        };
         evidence.phase = SftpRecoveryPhase::StageCleanup;
-        let mut error = unknown(format!(
-            "SFTP private stage cleanup unverified. {}",
-            mutation_failure(error).detail
-        ));
+        let mut error = unknown(format!("SFTP private stage cleanup unverified. {detail}"));
         retain_stage(&mut error, result, evidence);
         error
     })
