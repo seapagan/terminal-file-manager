@@ -1,9 +1,10 @@
 use super::*;
+use russh_sftp::protocol::SftpString;
 
 pub(in crate::operations::execute::sftp) async fn download(
     worker: &mut Worker<'_>,
     source: &SftpPath,
-    expected: &FileAttributes,
+    (expected, link_target): (&FileAttributes, Option<&SftpString>),
     destination: &Path,
     previous: Option<&Entry>,
     result: &mut EntryResult,
@@ -17,7 +18,7 @@ pub(in crate::operations::execute::sftp) async fn download(
             worker,
             &mut session,
             source,
-            expected,
+            (expected, link_target),
             destination,
             previous,
             result,
@@ -69,7 +70,7 @@ pub(in crate::operations::execute::sftp) async fn download_leaf(
     worker: &mut impl JobContext,
     transport: &mut impl Transport,
     source: &SftpPath,
-    expected: &FileAttributes,
+    (expected, link_target): (&FileAttributes, Option<&SftpString>),
     destination: &Path,
     previous: Option<&Entry>,
     result: &mut EntryResult,
@@ -77,11 +78,13 @@ pub(in crate::operations::execute::sftp) async fn download_leaf(
     if expected.file_type() == FileType::Symlink {
         fs::check_cancelled(worker.cancel())?;
         require_link_checksum_supported(worker)?;
+        let target =
+            link_target.ok_or_else(|| safety::changed("Missing captured SFTP symlink target"))?;
         return download_link(
             worker,
             transport,
             source,
-            expected,
+            (expected, target),
             destination,
             previous,
             result,
@@ -136,21 +139,17 @@ async fn download_link(
     worker: &mut impl JobContext,
     transport: &mut impl Transport,
     source: &SftpPath,
-    expected: &FileAttributes,
+    captured: (&FileAttributes, &SftpString),
     destination: &Path,
     previous: Option<&Entry>,
     result: &mut EntryResult,
 ) -> safety::Result<Entry> {
-    use russh_sftp::protocol::SftpString;
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
+    let (expected, target) = captured;
     safety::destination_matches(destination, previous)?;
     check_remote_source(worker, transport, source, expected).await?;
-    let target = cancellable(worker.cancel(), |cancelled| {
-        transport.read_link(source, cancelled)
-    })
-    .await
-    .map_err(|error| worker.remote_error(error))?;
+    check_link_target(worker, transport, source, target).await?;
     let mut entry = Entry::from_sftp_metadata(
         SftpString::from(source.as_bytes()),
         SftpString::from(source.filename()),
@@ -164,20 +163,31 @@ async fn download_link(
         verify_link_stage(&mut stage, target.as_bytes())?;
         progress(worker, result, Stage::Verified);
         check_remote_leaf(worker, transport, source, expected).await?;
-        let current = cancellable(worker.cancel(), |cancelled| {
-            transport.read_link(source, cancelled)
-        })
-        .await
-        .map_err(|error| worker.remote_error(error))?;
-        if current != target {
-            return Err(safety::changed(
-                "SFTP symlink target changed before publication",
-            ));
-        }
+        check_link_target(worker, transport, source, target).await?;
         commit_download(worker, &mut stage, destination, previous, result)
     }
     .await;
     finish_download(stage, committed, destination, previous, result)
+}
+
+#[cfg(unix)]
+async fn check_link_target(
+    worker: &mut impl JobContext,
+    transport: &mut impl Transport,
+    source: &SftpPath,
+    expected: &SftpString,
+) -> safety::Result<()> {
+    let current = cancellable(worker.cancel(), |cancelled| {
+        transport.read_link(source, cancelled)
+    })
+    .await
+    .map_err(|error| worker.remote_error(error))?;
+    if &current != expected {
+        return Err(safety::changed(
+            "SFTP symlink target changed before publication",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -196,7 +206,7 @@ async fn download_link(
     _: &mut impl JobContext,
     _: &mut impl Transport,
     _: &SftpPath,
-    _: &FileAttributes,
+    _: (&FileAttributes, &SftpString),
     _: &Path,
     _: Option<&Entry>,
     _: &mut EntryResult,

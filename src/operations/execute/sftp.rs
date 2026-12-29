@@ -423,7 +423,10 @@ impl<T: TransferTransport> Worker<'_, T> {
                 let entry = T::download(
                     self,
                     path,
-                    source.attributes.as_ref().expect("remote source"),
+                    (
+                        source.attributes.as_ref().expect("remote source"),
+                        source.link_target.as_ref(),
+                    ),
                     target,
                     previous.map(|item| &item.entry),
                     result,

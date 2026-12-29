@@ -118,3 +118,23 @@ fn single_pane_local_copy_with_another_name_keeps_the_original_directory() {
     );
     assert!(controller.app.transfer.request.is_none());
 }
+
+#[test]
+fn transfer_incoming_name_uses_the_selected_destination_rules() {
+    let root = tempfile::tempdir().unwrap();
+    let mut controller = transfer_controller(root.path());
+    transfer_key(&mut controller, KeyCode::F(5));
+    transfer_key(&mut controller, KeyCode::F(3));
+    transfer_key(&mut controller, KeyCode::Tab);
+    transfer_event(&mut controller, Event::Paste("name/".into()));
+    transfer_key(&mut controller, KeyCode::Enter);
+    assert!(controller.app.transfer.request.is_none());
+    assert!(controller.app.transfer.form.is_some());
+
+    let name = r"new\name";
+    replace_destination(&mut controller, name);
+    transfer_key(&mut controller, KeyCode::Enter);
+    let request = controller.app.transfer.request.take().unwrap();
+    assert_eq!(request.route, SftpRoute::Upload);
+    assert_eq!(request.plan.incoming_name.unwrap(), name);
+}

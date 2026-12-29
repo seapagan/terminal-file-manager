@@ -8,6 +8,7 @@ struct Fixture {
     _root: tempfile::TempDir,
     path: std::path::PathBuf,
     expected: FileAttributes,
+    target: Option<SftpString>,
     wire: Wire,
     result: EntryResult,
 }
@@ -21,6 +22,7 @@ impl Fixture {
             result: result(&path, false, kind),
             path,
             expected,
+            target: (kind == EntryKind::Link).then(|| b"target".as_slice().into()),
             wire: Wire::default(),
         }
     }
@@ -41,7 +43,7 @@ impl Fixture {
             job,
             &mut self.wire,
             &remote(REMOTE),
-            &self.expected,
+            (&self.expected, self.target.as_ref()),
             &self.path,
             previous,
             &mut self.result,
@@ -50,10 +52,8 @@ impl Fixture {
     }
 
     fn assert_directory(&self, entries: usize) {
-        assert_eq!(
-            std::fs::read_dir(self._root.path()).unwrap().count(),
-            entries
-        );
+        let contents = std::fs::read_dir(self._root.path()).unwrap();
+        assert_eq!(contents.count(), entries);
     }
 
     #[cfg(unix)]
@@ -449,6 +449,7 @@ async fn download_broken_raw_link_is_published_only_if_target_still_matches() {
         let mut fixture = Fixture::new(EntryKind::Link, link_attrs());
         fixture.wire.stats = [Ok(fixture.expected.clone()), Ok(fixture.expected.clone())].into();
         let current = if changed { &b"changed"[..] } else { raw };
+        fixture.target = Some(raw.into());
         fixture.wire.links = [Ok(raw.into()), Ok(current.into())].into();
         let mut stages = Vec::new();
         let mut job = Job::new(false, |event| {

@@ -134,6 +134,57 @@ async fn relay_refuses_cancelled_and_unqualified_requests_before_creating_a_stag
 }
 
 #[tokio::test]
+async fn cancelling_relay_during_source_init_releases_both_slots_without_a_writer() {
+    let (gate, entered, release) = test_sftp::gate();
+    let (reader, _) = adapter_peer(State {
+        hold_init: Some(gate),
+        ..Default::default()
+    });
+    let (writer, observed) = adapter_peer(State::default());
+    // The SSH peer can acknowledge EOF while its SFTP handler is stalled.
+    let (source, source_peer) =
+        test_sftp::connect_controlled(reader, Default::default(), Default::default()).await;
+    let (destination, destination_peer) = test_sftp::connect(writer).await;
+    let expected = source_attrs(CONTENT.len() as u64);
+    let stage = private_sibling(FINAL).unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let (result, ()) = tokio::join!(
+        timeout(
+            DISCONNECT_TIMEOUT,
+            destination.stage_sftp_relay(
+                (&source, SOURCE, &expected),
+                (FINAL, &stage),
+                options(false),
+                (Some(stopped), None),
+            )
+        ),
+        async {
+            timeout(DISCONNECT_TIMEOUT, entered).await.unwrap().unwrap();
+            stop.send(()).unwrap();
+        }
+    );
+    let Err(failure) = result.expect("cancellation must not wait for source INIT") else {
+        panic!("cancelled relay created a stage");
+    };
+    assert!(
+        matches!(failure.error, SftpMutation::Failed(error) if error.kind() == io::ErrorKind::Interrupted)
+    );
+    assert_eq!(failure.writer, SftpWriterState::Absent);
+    assert_eq!(failure.acknowledged_bytes, 0);
+    assert_eq!(observed.lock().unwrap().opens, 0);
+    for session in [&source, &destination] {
+        drop(
+            timeout(DISCONNECT_TIMEOUT, session.capacity.acquire(Work::Browse))
+                .await
+                .unwrap(),
+        );
+    }
+    let _ = release.send(());
+    test_sftp::finish(source, source_peer).await;
+    test_sftp::finish(destination, destination_peer).await;
+}
+
+#[tokio::test]
 async fn cancelling_either_relay_leg_stops_writes_and_drains_the_owned_stage() {
     for boundary in [Boundary::Read, Boundary::Write] {
         let (stop, stopped) = oneshot::channel();

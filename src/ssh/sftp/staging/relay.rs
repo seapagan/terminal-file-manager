@@ -2,7 +2,10 @@ use super::{
     copy::{CopySource, stage_failure},
     *,
 };
-use crate::ssh::{channels::transport_closed, sftp::OpenedSession};
+use crate::ssh::{
+    channels::transport_closed,
+    sftp::{OpenedSession, cancellation},
+};
 
 impl Session {
     pub(crate) async fn stage_sftp_relay(
@@ -71,20 +74,46 @@ type StageResult = (FileAttributes, SftpVerification, guards::Destination);
 impl RelayStage<'_> {
     async fn run(
         &self,
-        (reader, source_channel): (&Session, OpenedSession),
-        (writer, destination_channel): (&Session, OpenedSession),
+        source: (&Session, OpenedSession),
+        destination: (&Session, OpenedSession),
+        (mut cancelled, report): (Option<oneshot::Receiver<()>>, ProgressObserver<'_>),
+    ) -> (Result<StageResult, SftpMutation>, WriterProgress) {
+        let (stop_setup, setup) = oneshot::channel();
+        let (stop_copy, copy) = oneshot::channel();
+        let copying = AtomicBool::new(false);
+        let relay = self.exchange(source, destination, setup, &copying, (Some(copy), report));
+        tokio::pin!(relay);
+        tokio::select! {
+            biased;
+            () = cancellation(&mut cancelled) => {
+                // Once copying starts only the writer may drain pending mutations.
+                let stop = if copying.load(Ordering::Relaxed) { stop_copy } else { stop_setup };
+                let _ = stop.send(());
+                relay.await
+            }
+            result = &mut relay => result,
+        }
+    }
+
+    async fn exchange(
+        &self,
+        source: (&Session, OpenedSession),
+        destination: (&Session, OpenedSession),
+        setup: oneshot::Receiver<()>,
+        copying: &AtomicBool,
         control: (Option<oneshot::Receiver<()>>, ProgressObserver<'_>),
     ) -> (Result<StageResult, SftpMutation>, WriterProgress) {
-        let mut destination_channel = Some(destination_channel);
+        let (reader, source_channel) = source;
+        let (writer, channel) = destination;
+        let mut pending_writer = Some(channel);
         let mut receipt = None;
 
-        // Only the destination's mutation owner can cancel and drain its callback.
         let transport = reader
             .exchange_sftp(
                 source_channel,
                 Work::Bulk,
-                false,
-                (&mut None, None),
+                true,
+                (&mut Some(setup), None),
                 async |stream| {
                     let mut sftp = RawSftpSession::new(stream);
                     let version = sftp
@@ -92,9 +121,8 @@ impl RelayStage<'_> {
                         .await
                         .map_err(|error| sftp_error("SFTP relay source initialization", error))?;
                     let limits = mutation_limits(&mut sftp, &version).await?;
-                    let opened = destination_channel
-                        .take()
-                        .expect("relay destination channel");
+                    let opened = pending_writer.take().expect("relay destination channel");
+                    copying.store(true, Ordering::Relaxed);
                     receipt = Some(
                         self.copy(
                             (&sftp, limits),
@@ -110,7 +138,7 @@ impl RelayStage<'_> {
                 },
             )
             .await;
-        if let Some(opened) = destination_channel {
+        if let Some(opened) = pending_writer {
             let _ = writer.finish_sftp(opened, None, Ok(())).await;
         }
         // Once the writer has a receipt, source subsystem teardown cannot

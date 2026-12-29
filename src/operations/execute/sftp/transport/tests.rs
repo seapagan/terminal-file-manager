@@ -284,6 +284,7 @@ async fn session_adapter_uploads_a_native_dangling_link() {
 #[derive(Clone, Default)]
 pub(in crate::operations::execute::sftp) struct DirectoryPeer {
     read: bool,
+    target: Arc<Mutex<Option<&'static [u8]>>>,
     links: Arc<Mutex<Vec<SftpString>>>,
     directory: Arc<Mutex<Option<u32>>>,
     late_mkdir: Option<mkdir::LateMkdir>,
@@ -391,7 +392,7 @@ impl Handler for DirectoryPeer {
         self.require_link(&path)?;
         Ok(Name {
             id,
-            files: vec![File::dummy(TARGET)],
+            files: vec![File::dummy(self.target.lock().unwrap().unwrap_or(TARGET))],
         })
     }
 
@@ -526,5 +527,7 @@ fn directory_attrs() -> FileAttributes {
 mod relay;
 
 mod alias_evidence;
+#[cfg(unix)]
+mod download;
 mod keep_both;
 mod mkdir;

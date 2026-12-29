@@ -93,6 +93,7 @@ pub(crate) struct State {
     pub(super) cancel_after: Option<(Boundary, oneshot::Sender<()>)>,
     pub(super) stat_fault: Option<(&'static [u8], usize)>,
     pub(super) stats: Vec<SftpString>,
+    pub(super) hold_init: Option<crate::ssh::test_sftp::Gate>,
     pub(super) hold_source_close: Option<oneshot::Receiver<()>>,
 }
 
@@ -137,6 +138,7 @@ impl Default for State {
             cancel_after: None,
             stat_fault: None,
             stats: Vec::new(),
+            hold_init: None,
             hold_source_close: None,
             metadata: FileAttributes {
                 permissions: Some(0o100600),
@@ -181,6 +183,10 @@ impl wire::Handler for Wire {
         _: u32,
         _: std::collections::HashMap<String, String>,
     ) -> Result<Version, Self::Error> {
+        let gate = self.0.lock().unwrap().hold_init.take();
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
         let mut version = Version::new();
         let state = self.0.lock().unwrap();
         if matches!(state.fault, Fault::InitDenied) {

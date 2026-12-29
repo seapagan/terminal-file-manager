@@ -144,10 +144,15 @@ impl SftpPath {
         self.namespace == other.namespace
     }
 
-    pub(super) fn child(&self, name: &[u8]) -> io::Result<Self> {
+    pub(crate) fn validate_name(name: &[u8]) -> io::Result<()> {
         if !valid_component(name) || name.contains(&b'/') {
             return Err(invalid("Invalid SFTP operation filename"));
         }
+        Ok(())
+    }
+
+    pub(super) fn child(&self, name: &[u8]) -> io::Result<Self> {
+        Self::validate_name(name)?;
         let mut path = self.clone();
         if path.raw != b"/" {
             path.raw.push(b'/');

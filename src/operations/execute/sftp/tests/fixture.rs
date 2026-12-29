@@ -400,7 +400,7 @@ impl TransferTransport for Remote {
     async fn download(
         worker: &mut Worker<'_, Self>,
         source: &SftpPath,
-        attrs: &FileAttributes,
+        (attrs, _): (&FileAttributes, Option<&SftpString>),
         destination: &Path,
         previous: Option<&Entry>,
         result: &mut EntryResult,

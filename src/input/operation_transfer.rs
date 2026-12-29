@@ -116,10 +116,7 @@ pub(super) fn submit(app: &mut App, dialog: &mut OperationDialog) -> io::Result<
         return Err(io::Error::other(message));
     }
     let destination = destination(app, dialog, form.target())?;
-    if !dialog.incoming.is_empty() {
-        super::operation_dialog::validate_name(&dialog.incoming)?;
-        plan.incoming_name = Some(dialog.incoming.clone().into());
-    }
+    plan.incoming_name = incoming_name(&destination, &dialog.incoming)?;
     if let OperationPath::Local(path) = &destination
         && !form.source.is_remote()
     {
@@ -135,6 +132,20 @@ pub(super) fn submit(app: &mut App, dialog: &mut OperationDialog) -> io::Result<
     }
     app.operations.scroll = 0;
     Ok(())
+}
+
+fn incoming_name(
+    destination: &OperationPath,
+    name: &str,
+) -> io::Result<Option<std::ffi::OsString>> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    match destination {
+        OperationPath::Local(_) => super::operation_dialog::validate_name(name)?,
+        OperationPath::Sftp(_) => SftpPath::validate_name(name.as_bytes())?,
+    }
+    Ok(Some(name.into()))
 }
 
 fn verify_scope(app: &App, dialog: &mut OperationDialog, form: &TransferForm) -> io::Result<Plan> {
