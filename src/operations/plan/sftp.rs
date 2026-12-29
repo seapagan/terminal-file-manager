@@ -114,6 +114,17 @@ impl Plan {
     ) -> Option<&'static str> {
         use crate::fs::EntryKind;
 
+        if options.checksum
+            && route != SftpRoute::Standalone
+            && self
+                .operands
+                .iter()
+                .any(|entry| entry.kind == EntryKind::Link)
+        {
+            return Some(
+                "SHA-256 is unavailable for symbolic links. Disable SHA-256 or change the selection.",
+            );
+        }
         match (route, self.operation) {
             (SftpRoute::SameEndpoint, Operation::Move) if options.checksum => Some(
                 "Server-side rename has no independent SHA-256. Disable SHA-256 or select client streaming.",
@@ -125,17 +136,6 @@ impl Plan {
                     }) =>
             {
                 Some("Server-side copy-data is unconfirmed. Select client streaming to continue.")
-            }
-            (SftpRoute::SameEndpoint | SftpRoute::SameEndpointStream | SftpRoute::Relay, _)
-                if options.checksum
-                    && self
-                        .operands
-                        .iter()
-                        .any(|entry| entry.kind == EntryKind::Link) =>
-            {
-                Some(
-                    "SHA-256 is unavailable for symbolic links. Disable SHA-256 or change the selection.",
-                )
             }
             _ => None,
         }

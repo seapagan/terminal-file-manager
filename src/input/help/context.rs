@@ -23,6 +23,7 @@ pub enum HelpTopic {
     View(ViewHelpTopic),
     Operation(Operation),
     Conflict,
+    DestinationName,
     Jobs,
     Metadata,
     Exit,
@@ -139,8 +140,11 @@ impl HelpTopic {
     fn workspace(app: &App) -> Option<Self> {
         if app.operations.show_history {
             Some(Self::Jobs)
-        } else if !app.operations.conflicts.is_empty() {
-            Some(Self::Conflict)
+        } else if let Some(pending) = app.operations.conflicts.front() {
+            Some(match pending.event {
+                crate::operations::Event::DestinationName { .. } => Self::DestinationName,
+                _ => Self::Conflict,
+            })
         } else if app.operations.waiting_exit.is_some() {
             Some(Self::Exit)
         } else {
@@ -162,6 +166,7 @@ impl HelpTopic {
             Self::Pattern => "Pattern Help",
             Self::Policy(action) => super::policy_text::title(action),
             Self::Conflict => "Conflict Help",
+            Self::DestinationName => "Destination name Help",
             Self::Jobs => "Jobs Help",
             Self::Metadata => "Metadata Help",
             _ => unreachable!("dialog title already resolved"),
@@ -277,7 +282,9 @@ fn editing(app: &App, topic: HelpTopic) -> bool {
         HelpTopic::Operation(operation) => {
             !matches!(operation, Operation::Delete | Operation::Trash)
         }
-        HelpTopic::Incident | HelpTopic::View(ViewHelpTopic::SaveProfile) => true,
+        HelpTopic::DestinationName
+        | HelpTopic::Incident
+        | HelpTopic::View(ViewHelpTopic::SaveProfile) => true,
         _ => false,
     }
 }

@@ -134,10 +134,13 @@ the other pane. For local and local ↔ SSH transfers, a single entry starts at
 once and multiple entries ask for confirmation. Shift+F5 and Shift+F6 skip
 that routine confirmation. In one-pane mode, edit the destination in the
 dialog. Press F3 to select the other backend and its connected host. F2 in a
-transfer dialog toggles SHA-256 verification. Matching directories merge.
-Conflict prompts default to **Skip**, including with a quick shortcut.
-If the destination cannot represent a filename, edit the suggested name,
-skip the entry or cancel the job.
+transfer dialog toggles SHA-256 verification. For SSH transfers, turn it off
+or remove symbolic links from the selection.
+
+Matching directories merge. Conflict prompts default to **Skip**, including
+with a quick shortcut. If the destination cannot represent a filename, edit
+or paste a name and press **Enter**. Press **F2** to skip the entry, **Esc**
+to cancel the job or **F9** to open Jobs without losing your edits.
 
 Copy and Move transfer the logical contents of NTFS-compressed files. The
 destination filesystem applies its own compression settings. Transfer progress

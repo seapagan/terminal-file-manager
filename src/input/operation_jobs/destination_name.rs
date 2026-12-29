@@ -61,12 +61,14 @@ fn key_decision(
     key: KeyEvent,
     win32_remote: bool,
 ) -> Option<Decision> {
-    match key.code {
-        KeyCode::Enter if destination_name_error(text, win32_remote).is_none() => {
+    match (key.kind, key.code) {
+        (KeyEventKind::Press, KeyCode::Enter)
+            if destination_name_error(text, win32_remote).is_none() =>
+        {
             Some(Decision::RenameDestination(text.clone()))
         }
-        KeyCode::F(2) => Some(Decision::Skip),
-        KeyCode::Esc => Some(Decision::Cancel),
+        (KeyEventKind::Press, KeyCode::F(2)) => Some(Decision::Skip),
+        (KeyEventKind::Press, KeyCode::Esc) => Some(Decision::Cancel),
         _ => {
             editor.key(text, key, 4096);
             None

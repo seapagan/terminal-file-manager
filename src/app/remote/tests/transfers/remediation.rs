@@ -48,14 +48,7 @@ fn source_navigation_during_review_requires_a_new_approval() {
 fn symlink_selection_refuses_requested_file_checksum_for_both_copy_routes() {
     let root = tempfile::tempdir().unwrap();
     let mut controller = same_endpoint_controller(root.path());
-    controller.app.panes[1].entries[0] = entry(
-        b"raw-\xff",
-        FileAttributes {
-            permissions: Some(0o120777),
-            ..Default::default()
-        },
-        0,
-    );
+    select_remote_links(&mut controller, false);
     transfer_key(&mut controller, KeyCode::F(5));
     transfer_key(&mut controller, KeyCode::F(2));
     for route in [SftpRoute::SameEndpoint, SftpRoute::SameEndpointStream] {
@@ -79,6 +72,106 @@ fn symlink_selection_refuses_requested_file_checksum_for_both_copy_routes() {
     assert_eq!(
         controller.app.transfer.request.take().unwrap().route,
         SftpRoute::SameEndpoint
+    );
+}
+
+#[test]
+fn upload_refuses_link_checksums_without_changing_local_approval() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let link = root.path().join("link");
+    symlink("local-file", &link).unwrap();
+    for mixed in [false, true] {
+        let mut c = transfer_controller(root.path());
+        c.app.panes[0].cursor = Some(link.clone());
+        if mixed {
+            c.app.panes[0].select_all();
+        }
+        transfer_key(&mut c, KeyCode::F(5));
+        transfer_key(&mut c, KeyCode::F(2));
+        assert!(ui::geometry(&c.app, Rect::new(0, 0, 167, 28)).operation_enabled(KeyCode::Enter));
+        transfer_key(&mut c, KeyCode::F(3));
+        assert_link_checksum_refused(&mut c, SftpRoute::Upload, mixed);
+    }
+}
+
+#[test]
+fn remote_link_checksums_are_refused_for_single_and_mixed_selections() {
+    let root = tempfile::tempdir().unwrap();
+    for mixed in [false, true] {
+        for route in [
+            SftpRoute::Download,
+            SftpRoute::Relay,
+            SftpRoute::SameEndpoint,
+            SftpRoute::SameEndpointStream,
+        ] {
+            let mut c = same_endpoint_controller(root.path());
+            if route == SftpRoute::Relay {
+                let (_, identity, _) = c.app.panes[1].sftp_operation_location().unwrap();
+                c.app.identify_sftp(
+                    0,
+                    crate::ssh::endpoint::Endpoint::parse("user@other").unwrap(),
+                    identity.clone(),
+                );
+            }
+            c.app.dual = route != SftpRoute::Download;
+            select_remote_links(&mut c, mixed);
+            transfer_key(&mut c, KeyCode::F(6));
+            match route {
+                SftpRoute::Download => transfer_key(&mut c, KeyCode::F(3)),
+                SftpRoute::SameEndpointStream => transfer_key(&mut c, KeyCode::F(4)),
+                _ => {}
+            }
+            transfer_key(&mut c, KeyCode::F(2));
+            assert_link_checksum_refused(&mut c, route, mixed);
+        }
+    }
+}
+
+fn select_remote_links(c: &mut Controller, mixed: bool) {
+    let pane = &mut c.app.panes[1];
+    let attrs = FileAttributes {
+        permissions: Some(0o120777),
+        ..Default::default()
+    };
+    if mixed {
+        pane.entries.push(entry(b"link", attrs, 1));
+        pane.refilter();
+        pane.select_all();
+    } else {
+        pane.entries[0] = entry(b"raw-\xff", attrs, 0);
+    }
+}
+
+fn assert_link_checksum_refused(c: &mut Controller, route: SftpRoute, mixed: bool) {
+    assert_eq!(c.app.transfer.form.as_ref().unwrap().route(), Some(route));
+    assert!(!ui::geometry(&c.app, Rect::new(0, 0, 167, 28)).operation_enabled(KeyCode::Enter));
+    transfer_key(c, KeyCode::Enter);
+    assert!(c.app.transfer.request.is_none(), "{route:?}");
+    assert!(
+        c.app
+            .status
+            .to_string()
+            .contains("SHA-256 is unavailable for symbolic links"),
+        "{route:?}: {}",
+        c.app.status
+    );
+    transfer_key(c, KeyCode::F(2));
+    transfer_key(c, KeyCode::Enter);
+    let request = c.app.transfer.request.take().unwrap();
+    assert_eq!(request.route, route);
+    assert!(!request.options.checksum);
+    assert_eq!(request.plan.operands.len(), if mixed { 2 } else { 1 });
+    assert!(
+        request
+            .plan
+            .operands
+            .iter()
+            .any(|entry| entry.kind == fs::EntryKind::Link)
     );
 }
 
