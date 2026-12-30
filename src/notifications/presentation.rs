@@ -83,9 +83,7 @@ fn success(job: &Job, name: String) -> String {
     let ending = match job.plan.operation {
         Operation::Trash => "sent to Trash",
         Operation::Delete => "permanently deleted",
-        Operation::Rename => {
-            return job.plan.destination.as_deref().map_or(name, display_name);
-        }
+        Operation::Rename => return renamed(job, name),
         Operation::Copy | Operation::Move => {
             let name = job
                 .plan
@@ -106,6 +104,21 @@ fn success(job: &Job, name: String) -> String {
         name
     };
     format!("{name} {ending}")
+}
+
+fn renamed(job: &Job, original: String) -> String {
+    if let Some(crate::operations::OperationPath::Sftp(path)) = job
+        .record
+        .as_ref()
+        .and_then(|record| record.entries.first())
+        .and_then(|entry| entry.destination.as_ref())
+    {
+        return remote_name(path.filename());
+    }
+    job.plan
+        .destination
+        .as_deref()
+        .map_or_else(|| incoming_name(job).unwrap_or(original), display_name)
 }
 
 fn action(operation: Operation) -> &'static str {
@@ -130,21 +143,32 @@ fn target(job: &Job) -> String {
             .plan
             .destination
             .as_deref()
-            .map_or_else(String::new, display_name);
+            .map_or_else(|| incoming_name(job).unwrap_or_default(), display_name);
     }
     let Some(entry) = job.plan.operands.first() else {
         return String::new();
     };
     if let Some(raw) = entry.remote_name() {
-        let name = str::from_utf8(raw).map_or_else(
-            |_| std::borrow::Cow::Owned(raw.escape_ascii().to_string()),
-            std::borrow::Cow::Borrowed,
-        );
-        return format!("“{name}”");
+        return remote_name(raw);
     }
     entry
         .native_path()
         .map_or_else(String::new, |path| display_name(path))
+}
+
+fn incoming_name(job: &Job) -> Option<String> {
+    job.plan
+        .incoming_name
+        .as_deref()
+        .map(|name| remote_name(name.as_encoded_bytes()))
+}
+
+fn remote_name(raw: &[u8]) -> String {
+    let name = str::from_utf8(raw).map_or_else(
+        |_| std::borrow::Cow::Owned(raw.escape_ascii().to_string()),
+        std::borrow::Cow::Borrowed,
+    );
+    format!("“{name}”")
 }
 
 fn display_name(path: &std::path::Path) -> String {

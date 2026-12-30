@@ -195,6 +195,17 @@ impl Plan {
         self.sftp.as_ref().map(|sftp| (sftp.route, sftp.options))
     }
 
+    pub(crate) fn sftp_transfer_roots(
+        &self,
+    ) -> (Option<&operations::SftpPath>, Option<&operations::SftpPath>) {
+        match &self.sftp {
+            Some(plan) if plan.route != SftpRoute::Standalone => {
+                (plan.source.as_ref(), plan.destination.as_ref())
+            }
+            _ => (None, None),
+        }
+    }
+
     /// Return exact source and destination paths for a captured operand.
     ///
     /// # Errors

@@ -220,22 +220,92 @@ fn remote_download_success_escapes_the_exact_source_name() {
     );
 }
 
-#[test]
-fn remote_failure_identifies_the_failed_operand_by_endpoint_and_protocol_path() {
-    use crate::{
-        operations::{EntryResult, Record, SftpPath},
-        ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint},
-    };
-    let (_root, mut job) = completed(Operation::Move, 2);
-    let source = SftpPath::new(
+fn remote_named_job(operation: Operation) -> Job {
+    use crate::ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint};
+    let (root, mut job) = completed(operation, 0);
+    let mut app = crate::app::App::new(root.path().into());
+    app.install_sftp(
+        0,
+        "/remote".into(),
+        std::iter::empty(),
         Endpoint::parse("user@fixture").unwrap(),
         FilesystemIdentity {
             host_key: russh::keys::ssh_key::Fingerprint::Sha256([7; 32]),
             authentication: Authentication::Password,
         },
-        b"/remote/item-\xff",
+    );
+    let pane = &mut app.panes[0];
+    pane.entries.push(crate::fs::Entry::from_sftp_metadata(
+        "/remote/old".into(),
+        "old".into(),
+        Default::default(),
+        0,
+    ));
+    pane.refilter();
+    pane.select_all();
+    job.plan = Plan::capture_sftp_mutation(pane, operation).unwrap();
+    job.plan.incoming_name = Some(r"new\literal".into());
+    job
+}
+
+fn disconnected(job: &Job) -> crate::operations::Record {
+    crate::operations::execute(&job.plan, job.options, &false.into(), |_| {
+        panic!("unexpected prompt")
+    })
+}
+
+#[test]
+fn remote_creation_names_the_approved_component_on_success_and_failure() {
+    for operation in [Operation::CreateFile, Operation::Mkdir] {
+        let mut job = remote_named_job(operation);
+        assert_eq!(Presentation::job(&job).message, r"“new\literal”");
+        job.finish(disconnected(&job), job.started);
+        assert_eq!(job.state, JobState::Failed);
+        assert!(
+            Presentation::job(&job)
+                .message
+                .starts_with(r"“new\literal”:")
+        );
+    }
+}
+
+#[test]
+fn remote_rename_prefers_the_recorded_final_leaf_over_the_incoming_name() {
+    use crate::operations::OperationPath;
+    let mut job = remote_named_job(Operation::Rename);
+    assert_eq!(Presentation::job(&job).message, r"“new\literal”");
+    let mut record = disconnected(&job);
+    job.finish(record.clone(), job.started);
+    assert!(Presentation::job(&job).message.contains("/remote/old"));
+    let entry = &mut record.entries[0];
+    entry.destination = Some(OperationPath::Sftp(remote_path(
+        b"/remote/new (copy 1)-\xff",
+    )));
+    entry.outcome = Outcome::Completed;
+    entry.detail.clear();
+    entry.destination_committed = true;
+    job.finish(record, job.started);
+    assert_eq!(Presentation::job(&job).message, r"“new (copy 1)-\xff”");
+}
+
+fn remote_path(raw: &[u8]) -> crate::operations::SftpPath {
+    use crate::ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint};
+    crate::operations::SftpPath::new(
+        Endpoint::parse("user@fixture").unwrap(),
+        FilesystemIdentity {
+            host_key: russh::keys::ssh_key::Fingerprint::Sha256([7; 32]),
+            authentication: Authentication::Password,
+        },
+        raw,
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn remote_failure_identifies_the_failed_operand_by_endpoint_and_protocol_path() {
+    use crate::operations::{EntryResult, Record};
+    let (_root, mut job) = completed(Operation::Move, 2);
+    let source = remote_path(b"/remote/item-\xff");
     job.state = JobState::Failed;
     job.record = Some(
         Record {

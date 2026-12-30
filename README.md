@@ -158,8 +158,10 @@ relay. Review both endpoints before starting. The file data passes through
 your client. SHA-256 verification reads both remote files back through the
 client.
 
-In **Jobs**, SFTP transfers show acknowledged file bytes and a transfer rate
-and time estimate when enough data has arrived. Verification and publication
+Open **Jobs** with **F9** to check the source and destination of a queued
+SFTP transfer. Press **e** for individual paths. During a transfer, Jobs shows
+acknowledged file bytes and, once enough data has arrived, the transfer rate
+and estimated time remaining. Verification and publication
 appear as separate stages. If the connection has one usable session slot, a
 directory listing waits for the active SFTP operation to release it. You can
 continue using the local pane or request cancellation while the listing waits.

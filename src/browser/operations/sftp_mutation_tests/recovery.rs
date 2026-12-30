@@ -146,7 +146,7 @@ fn assert_screen(c: &Controller, width: u16, expected: &[&str]) {
     }
 }
 
-pub(super) fn screen(c: &Controller, width: u16) -> String {
+pub(in crate::browser::operations) fn screen(c: &Controller, width: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
     let theme = crate::color::Theme::new(colored_text::ColorLevel::NoColor);
     terminal

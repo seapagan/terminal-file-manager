@@ -15,6 +15,7 @@ use std::sync::{
 };
 
 mod recovery;
+pub(super) use recovery::screen;
 mod trash;
 
 const FILE: &[u8] = b"/remote/item";

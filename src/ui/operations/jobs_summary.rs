@@ -65,7 +65,10 @@ pub(super) fn summary(app: &App, width: u16) -> Vec<Row> {
     rows.push(Row::styled(heading(job, &summary), state_role(job.state)));
     rows.extend(result_rows(job, &summary));
     let root = super::content::native_root(&job.plan.operands);
-    if let Some(root) = &root {
+    let (from, to) = job.plan.sftp_transfer_roots();
+    if let Some(source) = from {
+        rows.push(Row::styled(format!("From: {source}"), Role::Label).single_line());
+    } else if let Some(root) = &root {
         rows.push(path_row("From", root, width));
     }
     if let Some((route, _)) = job.plan.approved_sftp_route() {
@@ -76,7 +79,9 @@ pub(super) fn summary(app: &App, width: u16) -> Vec<Row> {
                 .flatten(),
         );
     }
-    if job.plan.operation != crate::operations::Operation::Trash
+    if let Some(destination) = to {
+        rows.push(Row::styled(format!("To: {destination}"), Role::Label).single_line());
+    } else if job.plan.operation != crate::operations::Operation::Trash
         && let Some(destination) = &job.plan.destination
     {
         rows.push(path_row("To", destination, width));

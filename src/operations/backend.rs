@@ -171,7 +171,7 @@ impl SftpPath {
         Some(path)
     }
 
-    pub(super) fn filename(&self) -> &[u8] {
+    pub(crate) fn filename(&self) -> &[u8] {
         self.raw
             .rsplit(|&byte| byte == b'/')
             .next()

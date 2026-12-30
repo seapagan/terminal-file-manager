@@ -119,7 +119,7 @@ fn incident(app: &App, typed: &str) -> Vec<Row> {
             Role::Warning,
         ));
     }
-    if app.operations.unknown() {
+    if app.operations.unknown_native() {
         rows.push(Row::styled(
             "Exit disabled: an ordinary unknown outcome needs reconciliation.",
             Role::Warning,
