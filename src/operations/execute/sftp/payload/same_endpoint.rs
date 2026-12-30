@@ -50,7 +50,9 @@ async fn copy_leaf(
         result,
     )
     .await?;
-    if let Err(error) = approve_copy(worker, transport, source, from, &stage, previous).await {
+    if let Err(error) =
+        approve_copy(worker, transport, source, from, &stage, previous, result).await
+    {
         return Err(abort_upload(worker, stage, evidence, result, error).await);
     }
     let mode = previous.map_or(SftpCommit::Publish, |_| SftpCommit::Replace);
@@ -125,6 +127,7 @@ async fn approve_copy(
     path: &SftpPath,
     stage: &impl UploadStage,
     previous: Option<&FileAttributes>,
+    result: &mut EntryResult,
 ) -> safety::Result<()> {
     if !stage.approves(previous) {
         return Err(safety::changed("SFTP destination changed since approval"));
@@ -133,7 +136,7 @@ async fn approve_copy(
     check_remote_parents(worker, transport, path).await?;
     let observed = cancellable(worker.cancel(), |cancelled| transport.stat(path, cancelled))
         .await
-        .map_err(|error| worker.remote_error(error))?;
+        .map_err(|error| source_observation_error(worker, result, error))?;
     if !same_named_entry(
         source.attributes.as_ref().expect("remote source"),
         &observed,
@@ -145,7 +148,7 @@ async fn approve_copy(
             transport.read_link(path, cancelled)
         })
         .await
-        .map_err(|error| worker.remote_error(error))?
+        .map_err(|error| source_observation_error(worker, result, error))?
             != expected
     {
         return Err(safety::changed(

@@ -110,6 +110,42 @@ impl DirectoryPeer {
 }
 
 #[tokio::test]
+async fn missing_source_after_verification_does_not_trigger_a_collision_lookup() {
+    let wire = DirectoryPeer::listing();
+    let opens = Arc::new(AtomicUsize::new(0));
+    let (session, peer) = test_sftp::connect_counting_opens(wire.clone(), opens.clone()).await;
+    let mut verified = None;
+    let record = execute_with_transport(
+        &plan(&session),
+        Options::default(),
+        &AtomicBool::new(false),
+        &session,
+        |event| {
+            if matches!(
+                event,
+                Event::Progress {
+                    stage: Stage::Verified,
+                    ..
+                }
+            ) {
+                verified = Some(opens.load(Ordering::Relaxed));
+                wire.remove_link(&LINK.into()).unwrap();
+            }
+            assert!(!matches!(event, Event::Conflict { .. }));
+            Decision::Replace
+        },
+    )
+    .await;
+    let entry = &record.entries[0];
+    assert_eq!(entry.outcome, Outcome::Changed, "{entry:?}");
+    assert!(!entry.destination_committed && entry.recovery.is_none());
+    assert!(wire.links.lock().unwrap().is_empty());
+    // Source parents, source LSTAT, guarded private stage discard.
+    assert_eq!(opens.load(Ordering::Relaxed) - verified.unwrap(), 3);
+    test_sftp::finish(session, peer).await;
+}
+
+#[tokio::test]
 async fn keep_both_scopes_32_lookup_aliases_and_protects_late_contenders() {
     for late in [false, true] {
         check_keep_both(late).await;

@@ -324,10 +324,7 @@ pub(super) fn upload_options(
     checksum: bool,
     result: &mut EntryResult,
 ) -> SftpStageOptions {
-    let times = source
-        .accessed
-        .and_then(sftp_time)
-        .zip(source.modified.and_then(sftp_time));
+    let times = upload_times(source);
     if times.is_none() {
         result.note("Source timestamps are unavailable or outside the SFTP v3 range.");
     }
@@ -341,16 +338,19 @@ pub(super) fn upload_options(
     }
 }
 
+fn upload_times(source: &Entry) -> Option<(u32, u32)> {
+    source
+        .accessed
+        .and_then(sftp_time)
+        .zip(source.modified.and_then(sftp_time))
+}
+
 pub(super) fn report_upload_atime(
     source: &Entry,
     committed: &FileAttributes,
     result: &mut EntryResult,
 ) {
-    if source
-        .accessed
-        .and_then(sftp_time)
-        .is_some_and(|time| committed.atime != Some(time))
-    {
+    if upload_times(source).is_some_and(|(atime, _)| committed.atime != Some(atime)) {
         result.note("The server did not retain the requested access timestamp.");
     }
 }

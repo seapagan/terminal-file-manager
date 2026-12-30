@@ -149,7 +149,7 @@ async fn download_link(
     let (expected, target) = captured;
     safety::destination_matches(destination, previous)?;
     check_remote_source(worker, transport, source, expected).await?;
-    check_link_target(worker, transport, source, target).await?;
+    check_link_target(worker, transport, source, target, result).await?;
     let mut entry = Entry::from_sftp_metadata(
         SftpString::from(source.as_bytes()),
         SftpString::from(source.filename()),
@@ -163,7 +163,7 @@ async fn download_link(
         verify_link_stage(&mut stage, target.as_bytes())?;
         progress(worker, result, Stage::Verified);
         check_remote_leaf(worker, transport, source, expected).await?;
-        check_link_target(worker, transport, source, target).await?;
+        check_link_target(worker, transport, source, target, result).await?;
         commit_download(worker, &mut stage, destination, previous, result)
     }
     .await;
@@ -176,12 +176,13 @@ async fn check_link_target(
     transport: &mut impl Transport,
     source: &SftpPath,
     expected: &SftpString,
+    result: &mut EntryResult,
 ) -> safety::Result<()> {
     let current = cancellable(worker.cancel(), |cancelled| {
         transport.read_link(source, cancelled)
     })
     .await
-    .map_err(|error| worker.remote_error(error))?;
+    .map_err(|error| source_observation_error(worker, result, error))?;
     if &current != expected {
         return Err(safety::changed(
             "SFTP symlink target changed before publication",

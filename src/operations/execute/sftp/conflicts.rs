@@ -475,6 +475,7 @@ fn protected_conflict(
 
 fn can_review_conflict(occupied: bool, result: &EntryResult, failure: &AttemptFailure) -> bool {
     !occupied
+        && result.outcome == Outcome::Completed
         && !result.created_directory
         && result.recovery.is_none()
         && match failure {

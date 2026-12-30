@@ -167,6 +167,10 @@ async fn deletion_records_exact_approved_order_and_leaves_symlink_target() {
 
     assert_eq!(outcomes(&record), [Outcome::Completed; 4]);
     assert_eq!(
+        (record.completed_files(), record.completed_directories()),
+        (2, 2)
+    );
+    assert_eq!(
         *remote.removals.borrow(),
         [
             symlink.as_slice(),
@@ -176,6 +180,27 @@ async fn deletion_records_exact_approved_order_and_leaves_symlink_target() {
         ]
     );
     assert!(remote.contains(b"/source/sentinel"));
+}
+
+#[tokio::test]
+async fn deletion_counts_an_empty_directory_but_not_its_retained_parent() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut remote = remote_tree();
+    remote
+        .entries
+        .borrow_mut()
+        .remove(b"/source/tree/nested/file".as_slice());
+    remote.cancel_at_remove = Some(Arc::clone(&cancel));
+    let plan = deletion_plan(&remote, &cancel).await;
+    let record = run(&plan, &remote, &cancel, no_conflict).await;
+
+    assert_eq!(outcomes(&record), [Outcome::Completed, Outcome::Cancelled]);
+    assert_eq!(
+        (record.completed_files(), record.completed_directories()),
+        (0, 1)
+    );
+    assert!(!remote.contains(b"/source/tree/nested"));
+    assert!(remote.contains(b"/source/tree"));
 }
 
 #[tokio::test]

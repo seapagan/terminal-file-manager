@@ -165,6 +165,20 @@ fn unsupported(message: &'static str) -> Failure {
     io::Error::new(io::ErrorKind::Unsupported, message).into()
 }
 
+fn source_observation_error(
+    worker: &mut impl JobContext,
+    result: &mut EntryResult,
+    error: io::Error,
+) -> Failure {
+    if error.kind() == io::ErrorKind::NotFound {
+        // A vanished source settles this entry; it is not a possible destination collision.
+        result.outcome = Outcome::Changed;
+        safety::changed("Approved SFTP source is no longer present")
+    } else {
+        worker.remote_error(error)
+    }
+}
+
 async fn check_remote_parents(
     worker: &mut impl JobContext,
     transport: &mut impl Transport,

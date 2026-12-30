@@ -33,6 +33,7 @@ pub(super) struct State {
     pub(super) remove_error: Option<StatusCode>,
     pub(super) deny_destination: bool,
     pub(super) deny_stage: bool,
+    pub(super) deny_created_stage: bool,
     pub(super) unreadable_link: bool,
 }
 
@@ -141,6 +142,7 @@ impl wire::Handler for Wire {
         assert!(state.stage.is_none());
         if matches!(state.create_error, None | Some(StatusCode::ConnectionLost)) {
             state.stage = Some(target);
+            state.deny_stage = state.deny_created_stage;
         }
         state
             .create_error

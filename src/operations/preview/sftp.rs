@@ -299,15 +299,21 @@ impl<T: SftpPreviewSource, F: FnMut(io::Error) -> safety::Failure> Scan<'_, T, F
         Ok(())
     }
 
+    fn observation_error(&mut self, error: io::Error) -> safety::Failure {
+        if error.kind() == io::ErrorKind::NotFound {
+            safety::changed("SFTP preview entry disappeared")
+        } else {
+            (self.classify)(error)
+        }
+    }
+
     async fn stat(&mut self, path: &SftpPath) -> Result<FileAttributes> {
         crate::fs::check_cancelled(self.cancel)?;
-        let attrs = self.session.lstat(path.as_bytes()).await.map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                safety::changed("SFTP preview entry disappeared")
-            } else {
-                (self.classify)(error)
-            }
-        })?;
+        let attrs = self
+            .session
+            .lstat(path.as_bytes())
+            .await
+            .map_err(|error| self.observation_error(error))?;
         crate::fs::check_cancelled(self.cancel)?;
         Ok(attrs)
     }
@@ -325,7 +331,7 @@ impl<T: SftpPreviewSource, F: FnMut(io::Error) -> safety::Failure> Scan<'_, T, F
                 self.session
                     .readlink(path.as_bytes())
                     .await
-                    .map_err(&mut self.classify)?,
+                    .map_err(|error| self.observation_error(error))?,
             ),
             FileType::Dir | FileType::File => None,
             FileType::Other => {
@@ -358,7 +364,7 @@ impl<T: SftpPreviewSource, F: FnMut(io::Error) -> safety::Failure> Scan<'_, T, F
                 listing.await
             }
         }
-        .map_err(&mut self.classify)?;
+        .map_err(|error| self.observation_error(error))?;
         crate::fs::check_cancelled(self.cancel)?;
         let children = child_paths(path, children)?;
         if !children.is_empty() && depth >= MAX_DEPTH {

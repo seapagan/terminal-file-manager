@@ -70,8 +70,14 @@ async fn stage_link(
     guards.validate_parent(sftp).await?;
     guards::require_absent(sftp, path).await?;
     create_link(sftp, order, path, target, pending).await?;
-    let attributes = stage_attributes(sftp, path).await?;
-    verify_target(sftp, path, &attributes, target).await?;
+    let attributes = pending.observed(
+        SftpRequest::StageInspection,
+        stage_attributes(sftp, path).await,
+    )?;
+    pending.observed(
+        SftpRequest::StageInspection,
+        verify_target(sftp, path, &attributes, target).await,
+    )?;
     guards.validate_parent(sftp).await?;
     Ok((attributes, guards))
 }

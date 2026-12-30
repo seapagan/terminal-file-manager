@@ -168,6 +168,55 @@ async fn creation_receipt_distinguishes_rejection_uncertainty_and_failed_verific
 }
 
 #[tokio::test]
+async fn post_create_link_inspection_failure_keeps_creation_and_exact_stage() {
+    use crate::operations::{OperationPath, SftpPath, SftpRecovery, SftpRecoveryPhase};
+    use crate::ssh::SftpRequestIssue;
+    for deny_created_stage in [true, false] {
+        let (session, state, peer) = ssh(
+            State {
+                deny_created_stage,
+                unreadable_link: !deny_created_stage,
+                ..Default::default()
+            },
+            true,
+        )
+        .await;
+        let Err(failure) = session.stage_sftp_link(FINAL, STAGE, TARGET, None).await else {
+            panic!("inspection unexpectedly succeeded");
+        };
+        let endpoint = session.direct_endpoint().unwrap();
+        let path =
+            |raw| SftpPath::new(endpoint.clone(), session.filesystem_identity(), raw).unwrap();
+        let recovery = SftpRecovery::from_stage_failure(&path(FINAL), &failure)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovery.phase, SftpRecoveryPhase::StageInspection);
+        assert_eq!(
+            recovery.last_acknowledged,
+            Some(SftpRecoveryPhase::StageCreation)
+        );
+        assert_eq!(recovery.writer, SftpWriterState::LinkCreated);
+        assert_eq!(recovery.stage, Some(OperationPath::Sftp(path(STAGE))));
+        assert_eq!(
+            recovery.receipt.last_acknowledged,
+            Some(SftpRequest::Symlink)
+        );
+        assert_eq!(
+            recovery.receipt.issues,
+            [(
+                SftpRequest::StageInspection,
+                SftpRequestIssue::ObservationFailed
+            )]
+        );
+        assert_eq!(
+            state.lock().unwrap().writes,
+            [Mutation::Symlink(TARGET.into(), STAGE.into())]
+        );
+        finish(session, peer).await;
+    }
+}
+
+#[tokio::test]
 async fn publication_refuses_occupied_or_inconclusive_destinations() {
     for (deny, kind) in [
         (false, io::ErrorKind::AlreadyExists),

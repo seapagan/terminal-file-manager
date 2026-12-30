@@ -396,3 +396,20 @@ impl UploadStage for StageHandle {
         self.cleanup
     }
 }
+
+#[test]
+fn unavailable_mtime_does_not_report_an_unrequested_access_time() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut source = fs::inspect(file.path());
+    source.accessed = Some(SystemTime::UNIX_EPOCH);
+    let outside_range = SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(u32::MAX) + 1);
+    for modified in [None, Some(outside_range)] {
+        source.modified = modified;
+        let mut entry = result(file.path(), true, source.kind);
+        let options = upload::upload_options(&source, false, &mut entry);
+        assert_eq!(options.times, None);
+        upload::report_upload_atime(&source, &regular(0), &mut entry);
+        assert!(entry.detail.contains("Source timestamps are unavailable"));
+        assert!(!entry.detail.contains("requested access timestamp"));
+    }
+}

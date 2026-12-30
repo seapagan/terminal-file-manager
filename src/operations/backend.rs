@@ -195,7 +195,11 @@ impl SftpPath {
     pub(super) fn raw_sibling(&self, raw: &[u8]) -> io::Result<Self> {
         let directory = |path: &[u8]| path.iter().rposition(|&byte| byte == b'/').unwrap_or(0);
         let end = directory(self.as_bytes());
-        if raw == self.as_bytes() || directory(raw) != end || raw[..end] != self.raw[..end] {
+        if raw.len() <= end + 1
+            || raw == self.as_bytes()
+            || directory(raw) != end
+            || raw[..end] != self.raw[..end]
+        {
             return Err(invalid(
                 "SFTP recovery stage is outside the approved destination directory",
             ));
@@ -465,6 +469,12 @@ mod tests {
         assert!(root.listed_child(outside.remote.as_ref().unwrap()).is_err());
         let stage = child.raw_sibling(b"/approved/.tfm-stage-\xff").unwrap();
         assert_eq!(stage.parent(), Some(root));
+        let top = path(b"/item").unwrap();
+        assert!(top.raw_sibling(b"/").is_err());
+        assert_eq!(
+            top.raw_sibling(b"/.stage").unwrap(),
+            path(b"/.stage").unwrap()
+        );
         for invalid in [
             child.as_bytes(),
             b"/outside/.tfm-stage-1",

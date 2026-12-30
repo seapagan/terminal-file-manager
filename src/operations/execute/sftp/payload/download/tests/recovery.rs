@@ -2,6 +2,33 @@ use super::*;
 
 #[cfg(unix)]
 #[tokio::test]
+async fn download_missing_link_at_either_readlink_prevents_publication() {
+    for staged in [false, true] {
+        let mut fixture = Fixture::new(EntryKind::Link, link_attrs());
+        if staged {
+            fixture.wire.stats.push_back(Ok(link_attrs()));
+            fixture
+                .wire
+                .links
+                .push_back(Ok(fixture.target.clone().unwrap()));
+        }
+        fixture.wire.stats.push_back(Ok(link_attrs()));
+        fixture
+            .wire
+            .links
+            .push_back(Err(io::ErrorKind::NotFound.into()));
+        let mut job = Job::new(false, |_| Decision::Replace);
+        let error = fixture.run(&mut job, None).await.unwrap_err();
+        assert_eq!(error.outcome, Outcome::Changed);
+        assert!(job.errors.is_empty());
+        assert!(fixture.wire.links.is_empty());
+        assert_eq!(fixture.wire.parent_checks, 1);
+        fixture.assert_directory(0);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn abandoned_download_link_never_writes_into_a_replaced_stage() {
     use crate::operations::staging::AFTER_STAGE_DIRECTORY;
     use std::fs;

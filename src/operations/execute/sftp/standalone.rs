@@ -170,12 +170,14 @@ impl<T: TransferTransport> Worker<'_, T> {
     ) -> Result<()> {
         self.check_cancel()?;
         self.check_parents(&result.source).await?;
+        let directory = entry.attributes.file_type() == FileType::Dir;
+        result.created_directory = directory;
         cancellable(self.cancel, |cancelled| {
             self.endpoints.source.remove(
                 entry.path.as_bytes(),
                 &entry.attributes,
                 entry.link_target.as_ref(),
-                entry.attributes.file_type() == FileType::Dir,
+                directory,
                 cancelled,
             )
         })

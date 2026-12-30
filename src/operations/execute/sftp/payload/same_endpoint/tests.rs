@@ -319,6 +319,22 @@ async fn changed_source_parent_blocks_publication_and_cleanup_loses_acknowledgem
 }
 
 #[tokio::test]
+async fn missing_source_after_staging_discards_without_publishing() {
+    let (source, mut result, stage, mut wire) = regular_copy();
+    let operations = stage.operations.clone();
+    wire.stats.push_back(Err(io::ErrorKind::NotFound.into()));
+    wire.upload = Some(Ok(stage));
+    let mut job = Job::new(false, |_| Decision::Replace);
+    let error = run_copy(&mut job, &mut wire, &source, &mut result)
+        .await
+        .unwrap_err();
+    assert_eq!(error.outcome, Outcome::Changed);
+    assert!(job.errors.is_empty());
+    assert_eq!(*operations.borrow(), ["discard"]);
+    assert!(result.recovery.is_none());
+}
+
+#[tokio::test]
 async fn unobservable_source_after_staging_stops_publication() {
     let (source, mut result, stage, mut wire) = regular_copy();
     let operations = stage.operations.clone();
@@ -339,6 +355,11 @@ async fn unobservable_source_after_staging_stops_publication() {
 #[tokio::test]
 async fn retargeted_or_unobservable_source_link_stops_publication_and_cleans_the_stage() {
     for (observation, outcome, remote_errors) in [
+        (
+            Err(io::ErrorKind::NotFound.into()),
+            Outcome::Changed,
+            [].as_slice(),
+        ),
         (
             Ok(b"./new".as_slice().into()),
             Outcome::Changed,
@@ -361,6 +382,7 @@ async fn retargeted_or_unobservable_source_link_stops_publication_and_cleans_the
         let operations = stage.operations.clone();
         let mut wire = Wire::default();
         wire.stats.push_back(Ok(attrs));
+        let retargeted = observation.is_ok();
         wire.links.push_back(observation);
         wire.upload = Some(Ok(stage));
         let mut job = Job::new(false, |_| Decision::Replace);
@@ -369,7 +391,7 @@ async fn retargeted_or_unobservable_source_link_stops_publication_and_cleans_the
             .await
             .unwrap_err();
         assert_eq!(error.outcome, outcome);
-        if outcome == Outcome::Changed {
+        if retargeted {
             assert!(error.detail.contains("source symlink target changed"));
         }
         assert_eq!(job.errors, remote_errors);

@@ -121,6 +121,23 @@ async fn preview_rejects_a_link_whose_metadata_changes_during_readlink() {
 }
 
 #[tokio::test]
+async fn preview_disappearance_after_stat_stops_at_readlink_or_listing() {
+    for raw in [LINK, TREE] {
+        let cancel = AtomicBool::new(false);
+        let session = Probe::new(&cancel, Scenario::Disappeared);
+        let mut scan = Scan {
+            classify: safety::Failure::from,
+            session: &session,
+            cancel: &cancel,
+        };
+        let error = scan.root(&path(raw), None).await.unwrap_err();
+        assert!(session.observed.get());
+        assert_eq!(error.outcome, Outcome::Changed);
+        assert!(error.detail.contains("entry disappeared"));
+    }
+}
+
+#[tokio::test]
 async fn preview_forwards_cancellation_to_an_inflight_directory_listing() {
     let cancel = AtomicBool::new(false);
     let session = Probe::new(&cancel, Scenario::CancelListing);
@@ -179,6 +196,7 @@ fn listing_does_not_include_protocol_dot_entries_in_approved_paths() {
 enum Scenario {
     Denied,
     ChangedLink,
+    Disappeared,
     CancelListing,
     ListDenied,
 }
@@ -217,7 +235,10 @@ impl<'a> SftpPreviewSource for Probe<'a> {
 
     async fn readlink(&self, path: &[u8]) -> io::Result<SftpString> {
         assert_eq!(path, LINK);
-        self.observed.set(true);
+        assert!(!self.observed.replace(true));
+        if matches!(self.scenario, Scenario::Disappeared) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         Ok(TARGET.into())
     }
 
@@ -227,6 +248,10 @@ impl<'a> SftpPreviewSource for Probe<'a> {
         cancelled: Option<oneshot::Receiver<()>>,
     ) -> io::Result<impl Iterator<Item = Entry> + use<'a>> {
         assert_eq!(path, TREE);
+        if matches!(self.scenario, Scenario::Disappeared) {
+            assert!(!self.observed.replace(true));
+            return Err(io::ErrorKind::NotFound.into());
+        }
         if matches!(self.scenario, Scenario::ListDenied) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
