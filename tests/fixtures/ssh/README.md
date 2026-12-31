@@ -48,10 +48,10 @@ macOS and Windows check the exact bytes of a Unicode filename. The Windows
 pane test uses the console API to verify restoration.
 
 Use `-Writable` with the key-only native launcher to add publication and
-replacement checks and a timed 16 MiB stream in the disposable staging
-directory. The stream records verified upload, download and concurrent
-listing times. The writable fixture also logs case lookup, case-only rename,
-read-handle attributes and guarded chmod. On Windows it records alternate
+replacement checks. The fixture stages a 16 MiB file, verifies its SHA-256
+checksum and publishes it. It then downloads the file and compares every
+byte with the original. The writable fixture also logs case lookup, case-only
+rename, read-handle attributes and guarded chmod. On Windows it records alternate
 pathname lookups. On macOS it checks the ACL of a published native download.
 The restricted listener stays read-only. The hosted
 `tier=full`, `target=native` dispatch enables these checks on the native matrix.

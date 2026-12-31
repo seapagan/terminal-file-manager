@@ -261,9 +261,13 @@ must use settings TFM can apply or safely treat as inactive. Executable
 management through `AddKeysToAgent` or `UseKeychain` are refused when enabled.
 `IPQoS` controls packet marking and does not affect TFM's connection policy.
 
-On Unix, TFM checks ownership and rejects world writability on the opened
-configuration file, including each Include target. It permits group write
-access under the OS access controls. Windows checks the opened file's ACL.
+On Unix, TFM checks the owner and permissions of each SSH configuration file
+it opens, including `Include` targets. It always rejects world-writable files
+and rejects group-writable files by default. Set
+`ssh.allow_group_writable_config = true` in TFM's `config.toml` to allow group
+writes to user configuration and its includes. TFM always rejects group writes
+to system configuration and its includes.
+On Windows, TFM checks the opened file's ACL.
 See the [security policy](../SECURITY.md#ssh-configuration-on-unix).
 
 Explicit transport algorithm lists retain the configured order within TFM's
