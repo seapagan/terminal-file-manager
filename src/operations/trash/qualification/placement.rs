@@ -78,10 +78,10 @@ impl Placement<'_> {
         source_mount: &Mount,
     ) -> io::Result<(StorePaths, Vec<u8>)> {
         let home = discovered_directory(source, &exec.home)?;
-        let data = if exec.data.starts_with(b"/") {
-            discovered_directory(source, &exec.data)?
-        } else {
+        let data = if exec.data.is_empty() {
             home.child(b".local")?.child(b"share")?
+        } else {
+            discovered_directory(source, &exec.data)?
         };
         let data_mount = matching_mount(data.as_bytes(), self.exec_mounts, self.mounts)?;
         if data_mount.id == source_mount.id {

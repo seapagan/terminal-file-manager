@@ -687,8 +687,10 @@ Another client can still change the remote pathname between the final check
 and a pathname mutation. SFTP v3 offers no atomic conditional SETSTAT.
 
 Remote Trash uses bounded, read-only Linux discovery and cross-checks the
-account and mount evidence over SFTP. Same-filesystem home Trash takes
-priority. A qualified per-volume store uses a volume-relative restore path.
+account and mount evidence over SFTP. TFM uses `$HOME/.local/share` when
+`XDG_DATA_HOME` is unset or empty on the server. A relative value makes
+Trash unavailable. Same-filesystem home Trash takes priority. A qualified
+per-volume store uses a volume-relative restore path.
 TFM claims the source, payload, metadata and any missing setup directories
 through the existing queue. Servers that restrict discovery or expose
 different exec and SFTP filesystem views can still use ordinary SFTP.

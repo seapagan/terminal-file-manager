@@ -21,11 +21,15 @@ async fn discovered_directories_preserve_raw_bytes_and_accept_redundant_componen
 }
 
 #[tokio::test]
-async fn discovered_directory_parent_components_and_overlong_paths_are_unsupported() {
+async fn invalid_discovered_data_directories_are_unsupported() {
     let (session, endpoint) = connect_fixture().await;
     let source = remote(&session, SOURCE);
     let mut env = environment();
     for (path, reason) in [
+        (
+            b"relative/data".to_vec(),
+            "requires an absolute home and data directory",
+        ),
         (b"/home/u/../u/".to_vec(), "cannot contain '..'"),
         (b"/d".repeat(2048), "exceeds the Linux path limit"),
     ] {
