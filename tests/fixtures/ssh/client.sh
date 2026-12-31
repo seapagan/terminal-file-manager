@@ -257,8 +257,8 @@ case "$1" in
     native-profile) native_profile "$2" ;;
     totp) totp ;;
     totp-qr) totp_qr ;;
-    run) run_contract "$2" ;;
-    run-trash) run_trash_contract ;;
+    run) run_contract "$2"; echo "Completed SSH fixture: $2" ;;
+    run-trash) run_trash_contract; echo 'Completed SSH fixture: debian-trash' ;;
     redact)
         TFM_FIXTURE_PASSWORD=$(cat "$seed/password") TFM_FIXTURE_PASSPHRASE=$(cat "$root/passphrase") \
             awk '

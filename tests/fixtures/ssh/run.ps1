@@ -21,13 +21,15 @@ if (-not $query -and $selection -ceq 'manual' -and $args.Count -eq ($nativeIndex
     }
     $native = (Resolve-Path -LiteralPath $args[$nativeIndex]).Path
 } elseif (-not $query -and $args.Count -gt $nativeIndex) {
-    [Console]::Error.WriteLine('Usage: run.ps1 [smoke|full|SERVER|manual [info|totp-qr|[--regenerate-totp] [TFM]]]')
+    [Console]::Error.WriteLine('Usage: run.ps1 [smoke|full|debian-trash|SERVER|manual [info|totp-qr|[--regenerate-totp] [TFM]]]')
     exit 2
 }
 if ($selection -cne 'manual') {
+    $trashOnly = $selection -ceq 'debian-trash'
     $rows = @(Import-Csv -LiteralPath (Join-Path $PSScriptRoot 'images.csv') | Where-Object {
         $selection -ceq 'full' -or $_.server -ceq $selection -or
-            ($selection -ceq 'smoke' -and $_.server -cin @('debian', 'asyncssh', 'sftpgo'))
+            ($trashOnly -and $_.server -ceq 'debian') -or
+            ($selection -ceq 'smoke' -and $_.server -cin @('debian', 'asyncssh', 'sftpgo-2.8'))
     })
     if ($rows.Count -eq 0) {
         [Console]::Error.WriteLine("Unknown SSH fixture: $selection (see images.csv)")
@@ -98,24 +100,31 @@ function Start-RunServer {
 
     $image = $Row.image
     $platform = if ($Row.platform) { @('--platform', $Row.platform) }
-    if ($Row.server -cne 'sftpgo') {
+    if ($Row.server -clike 'sftpgo*') {
+        $command = @('/fixture/sftpgo.sh')
+    } else {
         $iid = Join-Path $state 'server'
         Invoke-Docker build --load --pull --no-cache @platform --iidfile $iid --build-arg "BASE=$image" --build-arg "SERVER=$($Row.server)" $PSScriptRoot
         $image = (Get-Content -LiteralPath $iid -Raw).Trim()
         Remove-Item -LiteralPath $iid
+        if ($Row.server -ceq 'asyncssh') {
+            $command = @('-c', 'sh /fixture/layout.sh /home/tfm && exec python /usr/local/lib/tfm-ssh/asyncssh_server.py')
+        } else {
+            $command = @('/usr/local/lib/tfm-ssh/openssh.sh', $Row.server)
+        }
     }
-    $command = @(switch -CaseSensitive ($Row.server) {
-        'sftpgo' { '/fixture/sftpgo.sh' }
-        'asyncssh' { '-c'; 'sh /fixture/layout.sh /home/tfm && exec python /usr/local/lib/tfm-ssh/asyncssh_server.py' }
-        default { '/usr/local/lib/tfm-ssh/openssh.sh'; $Row.server }
-    })
-    Invoke-Docker run -d --init --name $server @platform --network $prefix --network-alias server --mount "type=volume,src=$prefix,dst=/fixture,readonly" --entrypoint /bin/sh $image @command | Out-Null
+    $mount = "type=volume,src=$prefix,dst=/fixture,readonly"
+    Invoke-Docker run -d --init --name $server @platform --network $prefix --network-alias server --mount $mount --entrypoint /bin/sh $image @command | Out-Null
+    if ($Row.server -ceq 'debian' -and -not $trashOnly) {
+        Invoke-Docker run -d --init --name $relay @platform --network $prefix --network-alias relay --mount $mount --entrypoint /bin/sh $image /usr/local/lib/tfm-ssh/openssh.sh relay | Out-Null
+    }
     Invoke-Docker inspect --format 'Container image {{.Image}}' $server
 }
 
 $prefix = 'tfm-ssh-interop-' + [Guid]::NewGuid().ToString('N')
 $client = "$prefix-client"
 $server = "$prefix-server"
+$relay = "$prefix-relay"
 $state = Join-Path ([IO.Path]::GetTempPath()) $prefix
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 # Ctrl+C can stop the pipeline before the catch block. Keep 130 until a result is known.
@@ -178,16 +187,23 @@ try {
 
     $failed = @()
     foreach ($row in $rows) {
-        Write-Output "=== $($row.server) ==="
+        $fixture = if ($trashOnly) { $selection } else { $row.server }
+        Write-Output "=== $fixture ==="
         Write-Output "Base image $($row.image)"
         $timer = [Diagnostics.Stopwatch]::StartNew()
         try {
             Start-RunServer $row
-            Invoke-Docker exec $client bash /opt/tfm-ssh/client.sh run $row.server
-            Write-Output "PASS $($row.server) ($([int]$timer.Elapsed.TotalSeconds)s)"
+            $contract = @(if ($trashOnly) { 'run-trash' } else { 'run'; $row.server })
+            # An interrupted docker exec can return zero before the counted scenarios finish.
+            Invoke-Docker exec $client bash /opt/tfm-ssh/client.sh @contract | Tee-Object -Variable output
+            if ($output -cnotcontains "Completed SSH fixture: $fixture") {
+                [Console]::Error.WriteLine("FAIL ${fixture}: Docker disconnected before the fixture completed.")
+                return
+            }
+            Write-Output "PASS $fixture ($([int]$timer.Elapsed.TotalSeconds)s)"
         } catch {
-            $failed += $row.server
-            [Console]::Error.WriteLine("FAIL $($row.server) ($([int]$timer.Elapsed.TotalSeconds)s): $_")
+            $failed += $fixture
+            [Console]::Error.WriteLine("FAIL $fixture ($([int]$timer.Elapsed.TotalSeconds)s): $_")
             Get-ServerLog --tail 40 | & $docker exec -i $client bash /opt/tfm-ssh/client.sh redact | ForEach-Object {
                 [Console]::Error.WriteLine($_)
             }
@@ -195,6 +211,7 @@ try {
         Get-ServerLog | Where-Object { $_ -cmatch '^(OpenSSH_|SFTPGo |INFO:__main__:AsyncSSH )' } |
             ForEach-Object { $_ -creplace '^INFO:__main__:', '' }
         Remove-RunContainer $server
+        if ($row.server -ceq 'debian') { Remove-RunContainer $relay }
     }
     if ($failed.Count) { [Console]::Error.WriteLine("Failed fixtures: $($failed -join ' ')") }
     $result = [int]($failed.Count -gt 0)
@@ -204,6 +221,7 @@ try {
 } finally {
     foreach ($cleanup in @(
         { Remove-RunContainer $server }
+        { Remove-RunContainer $relay }
         { Remove-RunContainer $client }
         { if (Invoke-Docker network ls -q --filter "name=^$prefix$") { Invoke-Docker network rm $prefix | Out-Null } }
         { if (Invoke-Docker volume ls -q --filter "name=^$prefix$") { Invoke-Docker volume rm $prefix | Out-Null } }
