@@ -60,6 +60,13 @@ async fn case_distinct_names_survive_even_when_their_stamps_match() {
 #[tokio::test]
 async fn native_move_renames_the_directory_in_one_request() {
     let remote = remote_tree();
+    let source = b"/source/tree/nested/file".as_slice();
+    let destination = b"/target/tree/nested/file".as_slice();
+    let bytes = b"move\0\xff!";
+    remote
+        .payloads
+        .borrow_mut()
+        .insert(source.into(), bytes.to_vec());
     remote.directory(b"/target");
     let plan = plan_for(
         &remote,
@@ -74,8 +81,11 @@ async fn native_move_renames_the_directory_in_one_request() {
         remote.renames.borrow().as_slice(),
         [(b"/source/tree".to_vec(), b"/target/tree".to_vec())]
     );
-    assert!(remote.contains(b"/target/tree/nested/file"));
+    assert!(remote.contains(destination));
     assert!(!remote.contains(b"/source/tree"));
+    let payloads = remote.payloads.borrow();
+    assert!(!payloads.contains_key(source));
+    assert_eq!(payloads[destination], bytes);
     assert!(remote.removals.borrow().is_empty());
     assert_eq!(record.bytes(), 0);
 }

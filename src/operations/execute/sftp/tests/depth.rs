@@ -1,8 +1,6 @@
 use super::*;
 
-#[tokio::test]
-async fn recursive_download_reaches_the_supported_depth_without_retaining_sources() {
-    let local = tempfile::tempdir().unwrap();
+fn deep_tree() -> (Remote, Vec<u8>, Vec<u8>) {
     let remote = Remote::default();
     remote.directory(b"/");
     remote.directory(b"/source");
@@ -25,6 +23,46 @@ async fn recursive_download_reaches_the_supported_depth_without_retaining_source
             .insert(name.clone(), bytes.to_vec());
     }
 
+    (remote, first, second)
+}
+
+#[tokio::test]
+async fn same_endpoint_copy_traverses_to_depth_128_and_preserves_sources() {
+    let (remote, first, second) = deep_tree();
+    remote.directory(b"/target");
+    let plan = fixture::same_endpoint(
+        &remote,
+        &[b"tree"],
+        Operation::Copy,
+        SftpRoute::SameEndpoint,
+    );
+    let record = run(&plan, &remote, &AtomicBool::new(false), no_conflict).await;
+
+    assert_eq!(outcomes(&record), [Outcome::Completed; 130]);
+    assert_eq!(
+        record
+            .entries
+            .iter()
+            .filter(|entry| entry.created_directory)
+            .count(),
+        128
+    );
+    assert_eq!(*remote.copy_routes.borrow(), [false, false]);
+    for source in [first, second] {
+        let relative = source.strip_prefix(b"/source/").unwrap();
+        let destination = [b"/target/".as_slice(), relative].concat();
+        assert!(remote.contains(&source));
+        assert!(remote.contains(&destination));
+    }
+    assert!(remote.renames.borrow().is_empty());
+    assert!(remote.removals.borrow().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recursive_download_reaches_the_supported_depth_without_retaining_sources() {
+    let local = tempfile::tempdir().unwrap();
+    let (remote, first, second) = deep_tree();
     let plan = download(&remote, local.path(), &[b"tree"]);
     let record = run(&plan, &remote, &AtomicBool::new(false), no_conflict).await;
     assert_eq!(record.entries.len(), 130);

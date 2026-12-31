@@ -316,6 +316,7 @@ impl TransferTransport for Remote {
         }
         rename_tree(&mut self.entries.borrow_mut(), source, destination);
         rename_tree(&mut self.links.borrow_mut(), source, destination);
+        rename_tree(&mut self.payloads.borrow_mut(), source, destination);
         if matches!(fault, Some(RenameFault::LostReply)) {
             return Err(SftpMutation::OutcomeUnknown {
                 operation: SftpRequest::Rename,
@@ -441,6 +442,8 @@ fn rename_tree<T>(entries: &mut BTreeMap<Vec<u8>, T>, source: &[u8], destination
         let target = [destination, &name[source.len()..]].concat();
         moved.push((target, entries.remove(&name).unwrap()));
     }
+    // A replacement may have no corresponding link or payload at the source.
+    entries.remove(destination);
     entries.extend(moved);
 }
 

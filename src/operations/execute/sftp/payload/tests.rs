@@ -413,3 +413,57 @@ fn unavailable_mtime_does_not_report_an_unrequested_access_time() {
         assert!(!entry.detail.contains("requested access timestamp"));
     }
 }
+
+#[tokio::test]
+async fn upload_rejects_a_replaced_parent_even_when_the_source_file_is_unchanged() {
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("parent");
+    let replacement = root.path().join("replacement");
+    let saved = root.path().join("saved");
+    fs::create_dir(&parent).unwrap();
+    fs::create_dir(&replacement).unwrap();
+    let path = parent.join("upload");
+    let bytes = b"original";
+    fs::write(&path, bytes).unwrap();
+    fs::hard_link(&path, replacement.join("upload")).unwrap();
+    let source = crate::fs::inspect(&path);
+    let mut result = result(&path, true, EntryKind::File);
+    let stage = StageHandle::new(regular(bytes.len()));
+    let operations = stage.operations.clone();
+    let mut wire = Wire {
+        upload: Some(Ok(stage)),
+        ..Default::default()
+    };
+    let mut job = Job::new(false, |event| {
+        if matches!(
+            event,
+            Event::Progress {
+                stage: Stage::Verified,
+                ..
+            }
+        ) {
+            fs::rename(&parent, &saved).unwrap();
+            fs::rename(&replacement, &parent).unwrap();
+        }
+        Decision::Replace
+    });
+
+    let error = upload::upload_leaf(
+        &mut job,
+        &mut wire,
+        &source,
+        &remote(REMOTE),
+        None,
+        &mut result,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.outcome, Outcome::Changed);
+    assert_eq!(*operations.borrow(), ["discard"]);
+    assert!(!result.destination_committed);
+    assert!(result.recovery.is_none());
+    safety::revalidate(&source, true).unwrap();
+    assert_eq!(fs::read(saved.join("upload")).unwrap(), bytes);
+}

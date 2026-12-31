@@ -4,9 +4,14 @@ use crate::ssh::test_sftp::copy_peer::{self, CONTENT, FINAL, SOURCE};
 #[tokio::test]
 async fn denied_stage_reservation_never_opens_a_real_sftp_subsystem() {
     use crate::operations::execute::sftp::payload::tests::Job;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
-    let (wire, state) = copy_peer::adapter_peer(copy_peer::State::default());
-    let (session, peer) = test_sftp::connect(wire).await;
+    let (wire, _) = copy_peer::adapter_peer(copy_peer::State::default());
+    let opens = Arc::new(AtomicUsize::new(0));
+    let (session, peer) = test_sftp::connect_counting_opens(wire, opens.clone()).await;
     let destination = remote_path(&session, FINAL);
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");
@@ -17,11 +22,13 @@ async fn denied_stage_reservation_never_opens_a_real_sftp_subsystem() {
         EntryKind::File,
     );
     result.destination = Some(OperationPath::Sftp(destination.clone()));
+    let mut reservations = 0;
     let mut job = Job::new(false, |event| {
         assert!(
             matches!(event, Event::ReserveDestination(OperationPath::Sftp(path))
             if path.as_bytes().starts_with(b"/parent/.tfm-stage-"))
         );
+        reservations += 1;
         Decision::Skip
     });
     let mut transport = SessionTransport::single(&session);
@@ -36,7 +43,8 @@ async fn denied_stage_reservation_never_opens_a_real_sftp_subsystem() {
     .await
     .unwrap_err();
     assert_eq!(error.outcome, Outcome::Changed);
-    assert_eq!(state.lock().unwrap().subsystems, 0);
+    assert_eq!(reservations, 1);
+    assert_eq!(opens.load(Ordering::Relaxed), 0);
     assert!(result.recovery.is_none());
     test_sftp::finish(session, peer).await;
 }

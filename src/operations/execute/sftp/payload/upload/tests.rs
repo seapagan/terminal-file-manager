@@ -470,7 +470,9 @@ async fn upload_cancel_after_a_payload_ack_preserves_acknowledged_bytes() {
     assert_eq!(error.outcome, Outcome::Cancelled);
     assert_eq!(fixture.result.bytes, CHUNK as u64);
     assert_eq!(fixture.wire.uploaded, fixture.bytes[..CHUNK]);
-    assert_eq!(evidence(&fixture.result).writer, SftpWriterState::Closed);
+    let recovery = evidence(&fixture.result);
+    assert_eq!(recovery.writer, SftpWriterState::Closed);
+    assert_eq!(recovery.stage, Some(OperationPath::Sftp(remote(STAGE))));
 }
 
 #[tokio::test]

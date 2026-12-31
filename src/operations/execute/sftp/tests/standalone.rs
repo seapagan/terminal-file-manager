@@ -93,9 +93,11 @@ async fn standalone_chmod_verifies_scope_and_preserves_file_contents() {
 
 #[tokio::test]
 async fn standalone_rename_uses_normal_conflict_policy_and_preserves_skipped_source() {
-    let remote = remote_tree();
+    let mut remote = remote_tree();
     remote.put(b"/source/file", attributes(0o100644, 23));
-    remote.put(b"/source/renamed", attributes(0o100644, 42));
+    let target = b"/source/renamed".as_slice();
+    remote.put(target, attributes(0o100644, 42));
+    remote.payloads.get_mut().insert(target.into(), vec![1; 42]);
     let mut plan = fixture::same_endpoint(
         &remote,
         &[b"file"],
@@ -116,7 +118,7 @@ async fn standalone_rename_uses_normal_conflict_policy_and_preserves_skipped_sou
             *paths,
             [
                 OperationPath::Sftp(remote_path(b"/source/file")),
-                OperationPath::Sftp(remote_path(b"/source/renamed")),
+                OperationPath::Sftp(remote_path(target)),
             ]
         );
         Decision::Skip
@@ -125,16 +127,15 @@ async fn standalone_rename_uses_normal_conflict_policy_and_preserves_skipped_sou
     assert_eq!(outcomes(&skipped), [Outcome::Skipped]);
     assert!(remote.contains(b"/source/file"));
     assert!(remote.renames.borrow().is_empty());
+    assert_eq!(remote.payloads.borrow()[target], [1; 42]);
 
     let replaced = run(&plan, &remote, &AtomicBool::new(false), |_| {
         Decision::Replace
     })
     .await;
     assert_eq!(outcomes(&replaced), [Outcome::Completed]);
-    assert_eq!(
-        remote.entries.borrow()[b"/source/renamed".as_slice()].size,
-        Some(23)
-    );
+    assert_eq!(remote.entries.borrow()[target].size, Some(23));
+    assert!(!remote.payloads.borrow().contains_key(target));
     assert!(!remote.contains(b"/source/file"));
 }
 
