@@ -448,8 +448,8 @@ fn editing_keys_correct_a_filename_through_native_terminal_input() {
         ],
         false,
     );
-    assert!(transcript.contains("\x1b[6 q"), "insertion cursor shape");
-    assert!(transcript.contains("\x1b[2 q"), "overwrite cursor shape");
+    assert!(transcript.contains("\x1b[5 q"), "blinking insertion bar");
+    assert!(transcript.contains("\x1b[1 q"), "blinking overwrite block");
     assert!(transcript.contains("\x1b[0 q"), "cursor shape restored");
     assert!(!transcript.contains('▏') && !transcript.contains('▐'));
     assert!(root.path().join("ac").is_file());

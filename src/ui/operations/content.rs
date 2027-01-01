@@ -1,5 +1,8 @@
 use crate::{
-    app::App,
+    app::{
+        App,
+        transfer::{TransferForm, TransferTarget},
+    },
     color::Role,
     fs::{Entry, EntryKind},
     operations::{Dialog, Operation, OperationDialog, SftpRoute},
@@ -183,21 +186,12 @@ pub(super) fn header(app: &App) -> Vec<Row> {
         }
     }
     if !matches!(dialog.plan.operation, Operation::Delete | Operation::Trash) {
-        let target = app.transfer.form.as_ref().map(|form| form.target());
-        if let Some(target) = target {
-            rows.push(Row::key_value("Destination", &target.label));
-        }
-        let route = app.transfer.form.as_ref().and_then(|form| form.route());
-        rows.extend(form(dialog, target, route));
+        rows.extend(form(dialog, app.transfer.form.as_ref()));
     }
     rows
 }
 
-fn form(
-    dialog: &OperationDialog,
-    target: Option<&crate::app::transfer::TransferTarget>,
-    route: Option<SftpRoute>,
-) -> Vec<Row> {
+fn form(dialog: &OperationDialog, targets: Option<&TransferForm>) -> Vec<Row> {
     let mut rows = Vec::new();
     if dialog.plan.operation.creates_entry() {
         if let Some(root) = dialog.plan.sftp_mutation_root() {
@@ -208,9 +202,9 @@ fn form(
         rows.push(Row::plain(""));
     }
     rows.extend(rename_notice(dialog));
-    rows.push(primary_field(dialog, target));
+    rows.push(primary_field(dialog, targets.map(TransferForm::target)));
     if matches!(dialog.plan.operation, Operation::Copy | Operation::Move) {
-        rows.extend(transfer(dialog, route));
+        rows.extend(transfer(dialog, targets.and_then(TransferForm::route)));
     }
     if matches!(
         dialog.plan.operation,
@@ -233,17 +227,28 @@ fn native_destination(dialog: &OperationDialog) -> bool {
         && dialog.native_target.to_str().is_none()
 }
 
-fn primary_field(
-    dialog: &OperationDialog,
-    target: Option<&crate::app::transfer::TransferTarget>,
-) -> Row {
-    if !dialog.edited
-        && dialog.text.is_empty()
-        && let Some(target) = target.filter(|target| target.is_remote())
-    {
-        return Row::field("To", &target.path.to_string(), 0, dialog.field == 0)
-            .placeholder(Role::Value)
-            .label_width(6);
+fn ssh_destination(dialog: &OperationDialog, target: &TransferTarget) -> Row {
+    let field = |text: &str| Row::field("To", text, 0, dialog.field == 0).label_width(6);
+    if !dialog.edited && dialog.text.is_empty() {
+        // Non-UTF-8 paths remain escaped previews, never editor input.
+        let url = target.path.to_string();
+        return field(&url[target.ssh_prefix.len()..])
+            .field_prefix(&target.ssh_prefix)
+            .placeholder(Role::Value);
+    }
+    let row = field(&dialog.text).editor(&dialog.editors[0]);
+    if dialog.text.is_empty() || dialog.text.starts_with('/') {
+        row.field_prefix(&target.ssh_prefix)
+    } else {
+        // Relative edits resolve against the selected directory, not the server root.
+        let base = target.path.to_string();
+        row.field_prefix(&format!("{}/", base.trim_end_matches('/')))
+    }
+}
+
+fn primary_field(dialog: &OperationDialog, target: Option<&TransferTarget>) -> Row {
+    if let Some(target) = target.filter(|target| target.is_remote()) {
+        return ssh_destination(dialog, target);
     }
     let value = if native_destination(dialog) {
         std::borrow::Cow::Owned(format!("{:?}", dialog.native_target))
@@ -414,34 +419,24 @@ pub(super) fn describe_transfer(
     checksum: bool,
 ) {
     use SftpRoute::{Relay, SameEndpoint, SameEndpointStream};
+    let mut verification = if checksum {
+        "SHA-256 + metadata"
+    } else {
+        "Metadata"
+    };
     let label = match (route, operation) {
         (Some(SameEndpoint), Operation::Move) => {
-            rows.push(Row::key_value("Route", "Server-side rename"));
-            rows.push(Row::key_value(
-                "Verification",
-                "Source and destination checks. SHA-256 unavailable for rename.",
-            ));
-            return;
+            verification = "Path checks; SHA-256 unavailable for rename.";
+            Some("Server-side rename")
         }
         (Some(SameEndpoint), _) => Some("Server-side copy (copy-data for regular files)"),
         (Some(SameEndpointStream), _) => Some("Client streaming (downloads and uploads file data)"),
-        (Some(Relay), _) => {
-            rows.push(Row::plain("File data enters and leaves this client."));
-            Some("Client relay (SSH → client → SSH)")
-        }
+        (Some(Relay), _) => Some("Client relay (SSH → client → SSH)"),
         _ => None,
     };
     if let Some(label) = label {
         rows.push(Row::key_value("Route", label));
     }
-    let verification = match (checksum, label.is_some()) {
-        (true, true) => {
-            rows.push(Row::plain("SHA-256 rereads both files into this client."));
-            "SHA-256 + metadata (independent regular-file rereads)"
-        }
-        (true, false) => "SHA-256 + metadata",
-        (false, _) => "Metadata",
-    };
     rows.push(Row::key_value("Verification", verification));
 }
 

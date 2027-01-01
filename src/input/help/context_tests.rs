@@ -216,5 +216,7 @@ fn transfer_help_explains_route_selection_and_rename_checksum_limits() {
             .collect::<String>();
         assert!(text.contains("F4 switches between server-side transfer and client streaming"));
         assert!(text.contains("Server-side rename has no independent checksum"));
+        assert!(text.contains("download and upload"));
+        assert!(text.contains("SHA-256 rereads both files through the client"));
     }
 }

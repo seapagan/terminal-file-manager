@@ -380,7 +380,7 @@ fn upload(browser: &mut Browser, fixture: &Fixture) {
     browser.until(&[
         ("transfer-ready", "\t\x1bm/roundtrip-file\r\x01\x1b[17~"),
         ("F3 Destination", "\x1bOR"),
-        ("Destination: SSH", "\r"),
+        ("To: sftp://", "\r"),
         ("Job 1: 1 file moved", ""),
     ]);
 }
@@ -518,7 +518,7 @@ async fn explicit_two_server_relay() {
     browser.send(b"\x1b[17;2~");
     browser.until(&[
         ("Client relay", "\x1bOQ"),
-        ("SHA-256 rereads both files", "\r"),
+        ("Verification: SHA-256 + metadata", "\r"),
     ]);
     browser.finish(&[("File already exists", "k"), ("Job 1: 1 file moved", "q")]);
 

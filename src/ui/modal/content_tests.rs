@@ -158,5 +158,66 @@ fn shared_placeholder_value_is_muted_and_ordinary_input_is_not() {
         .line(40, &theme);
     let entered = Row::field("Host", "user@host", (), true).line(40, &theme);
     assert_eq!(placeholder.spans[1].style, theme.style(Role::Muted));
-    assert_eq!(entered.spans[1].style, theme.style(Role::Value));
+    assert_eq!(entered.spans[1].style, theme.style(Role::Input));
+}
+
+#[test]
+fn field_prefix_keeps_value_colour_across_wraps_and_focus_changes() {
+    use colored_text::ColorLevel;
+    for level in [
+        ColorLevel::NoColor,
+        ColorLevel::Ansi16,
+        ColorLevel::Ansi256,
+        ColorLevel::TrueColor,
+    ] {
+        let theme = Theme::new(level);
+        let input = theme.style(Role::Input);
+        if level == ColorLevel::NoColor {
+            assert_eq!(input.fg, None);
+        } else {
+            assert_ne!(input.fg, theme.style(Role::Label).fg);
+            assert_ne!(input.fg, theme.style(Role::Value).fg);
+        }
+        for focused in [false, true] {
+            for width in [5, 20, 80] {
+                assert_prefix_styles(&theme, focused, width);
+            }
+        }
+    }
+}
+
+fn assert_prefix_styles(theme: &Theme, focused: bool, width: u16) {
+    let prefix = "sftp://user@host:22";
+    let field = Row::field("To", "/tmp", (), focused)
+        .label_width(6)
+        .field_prefix(prefix);
+    let lines: Vec<_> = field
+        .wrap(width)
+        .iter()
+        .map(|row| row.line(width, theme))
+        .collect();
+    let mut terminal = Terminal::new(TestBackend::new(width, lines.len() as u16)).unwrap();
+    terminal
+        .draw(|frame| frame.render_widget(Paragraph::new(lines), frame.area()))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let directory_row = buffer.area.height - 1;
+    for (index, ch) in format!("To:   {prefix}").chars().enumerate() {
+        let cell = &buffer.content()[index];
+        let role = if index < 6 { Role::Label } else { Role::Value };
+        assert_eq!(cell.symbol(), ch.to_string());
+        assert_eq!(cell.fg, theme.style(role).fg.unwrap_or_default());
+        assert_eq!(cell.modifier, theme.style(role).add_modifier);
+    }
+    let x = if directory_row == 0 {
+        6 + prefix.len() as u16
+    } else {
+        0
+    };
+    let directory = &buffer[(x, directory_row)];
+    assert_eq!(directory.symbol(), "/");
+    assert_eq!(
+        directory.fg,
+        theme.style(Role::Input).fg.unwrap_or_default()
+    );
 }

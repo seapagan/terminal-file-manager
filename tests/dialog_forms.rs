@@ -108,6 +108,10 @@ fn assert_create_style(app: &App, level: ColorLevel) {
             .contains(ratatui::style::Modifier::DIM)
     );
     let (x, y) = at(&buffer, "資");
+    assert_eq!(
+        buffer[(x, y)].fg,
+        theme.style(Role::Input).fg.unwrap_or_default()
+    );
     assert!(
         !buffer[(x, y)]
             .modifier

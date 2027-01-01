@@ -130,6 +130,7 @@ fn render_query(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         area.width.saturating_sub(label_width),
         theme,
     );
+    line.style = theme.style(Role::Input);
     line.spans
         .insert(0, Span::styled(label, theme.style(Role::Label)));
     frame.render_widget(Paragraph::new(line), area);

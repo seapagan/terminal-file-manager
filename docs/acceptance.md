@@ -25,11 +25,24 @@ Keep-both checks. [Native SSH](https://github.com/seapagan/terminal-file-manager
 
 ### Remaining M4 acceptance gates
 
-Independent cold correctness reviews proceed in order through Codex,
-DeepSeek/OMP, Claude Code and a final Astra review, with fixes and verification
-between rounds. Final M4 acceptance remains a separate maintainer decision
-based on the automated evidence and practical verification of functionality,
-interoperability, usability and performance across supported platforms.
+Independent review and remediation closed at `6f95fd6`. The maintainer
+will decide whether to accept M4 after checking functionality,
+interoperability, usability and performance on Linux, macOS and Windows.
+
+For Copy, Move and retry, check the following:
+
+- Short forms start around 68 columns where space permits. Longer content
+  can expand the dialog, normally up to 75% of the terminal width. On narrow
+  terminals, check wrapping, scrolling, the cursor and button hit areas.
+- SSH **From** and **To** show one path each, including the login, host and
+  port. Editing or clearing **To** changes only the directory. Changing the
+  destination with F3 updates the endpoint. Retry keeps both approved paths.
+- Check the **Route** and **Verification** rows. F2 and F4 should not move
+  the dialog when the new labels fit. Help and the README explain client
+  uploads, downloads and SHA-256 rereads, without extra rows in the dialog.
+- Shift cannot bypass required route approval. Keyboard and mouse approval
+  must stay disabled if the endpoints, route, verification or selection
+  cannot be reviewed. Resize and confirm that the same request can proceed.
 
 [PR #22](https://github.com/seapagan/terminal-file-manager/pull/22) remains
 open as a draft. [Hosted checks](https://github.com/seapagan/terminal-file-manager/pull/22/checks)

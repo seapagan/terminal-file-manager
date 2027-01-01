@@ -182,10 +182,17 @@ fn assert_retry_disclosure(c: &mut Controller, route: SftpRoute) {
         screen.contains(&format!("To: sftp://{target}/destination")),
         "{screen}"
     );
+    let label = if route == SftpRoute::Relay {
+        "Client relay"
+    } else {
+        "Client streaming"
+    };
+    assert!(screen.contains(&format!("Route: {label}")), "{screen}");
     assert!(
-        screen.contains("SHA-256 rereads both files into this client"),
+        screen.contains("Verification: SHA-256 + metadata"),
         "{screen}"
     );
+    assert!(!screen.contains("reread") && !screen.contains("File data enters"));
 }
 
 fn captured_plan(controller: &mut Controller, pool: &Pool, route: SftpRoute, extra: usize) -> Plan {

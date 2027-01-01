@@ -135,8 +135,9 @@ are excluded from operations. With two visible panes, copy and move target
 the other pane. For local and local ↔ SSH transfers, a single entry starts at
 once and multiple entries ask for confirmation. Shift+F5 and Shift+F6 skip
 that routine confirmation. In one-pane mode, edit the destination in the
-dialog. Press F3 to select the other backend and its connected host. F2 in a
-transfer dialog toggles SHA-256 verification. For SSH transfers, turn it off
+dialog. Press **F3** to change the destination backend or host. An SSH
+**To** field shows `sftp://user@host:port/directory`. Edit the directory
+only. **F2** toggles SHA-256 verification. For SSH transfers, turn it off
 or remove symbolic links from the selection.
 
 Matching directories merge. Conflict prompts default to **Skip**, including
@@ -154,10 +155,12 @@ stream the data through your client, approve that route before starting.
 Shift cannot skip route approval.
 
 Between independent SSH servers, F5 and F6 ask you to approve a client
-relay. Review both endpoints before starting. The file data passes through
-your client. SHA-256 verification reads both remote files back through the
-client. If you cannot see the full route and verification details, enlarge
-the terminal before you confirm.
+relay. Check **From**, **To**, **Route** and **Verification** before you
+start or retry. Enlarge the terminal if those details don't fit.
+
+Client streaming and relay both download the file to your client and upload
+it to the destination. SHA-256 verification also reads both remote files
+back through your client, even for a server-side copy.
 
 TFM refuses Copy and Move between different accounts or authentication
 identities on the same SSH service. Both logins may reach the same file

@@ -95,6 +95,27 @@ fn assert_buffer(app: &App, layout: &Layout, width: u16, height: u16) {
 }
 
 #[test]
+fn operation_width_starts_comfortably_and_grows_only_for_content() {
+    let (_root, mut app) = pending_preview(Operation::Copy);
+    let outer = |app: &App, width| Layout::new(app, Rect::new(0, 0, width, 32)).shell.outer;
+    let short = outer(&app, 160);
+    assert!((65..=70).contains(&short.width), "{short:?}");
+    assert_eq!(outer(&app, 240).width, short.width);
+    let Some(Dialog::Operation(dialog)) = &mut app.operations.dialog else {
+        unreachable!()
+    };
+    dialog.text = "a".repeat(79);
+    let longer = outer(&app, 160);
+    assert!(longer.width > short.width && longer.width < 120);
+    assert_eq!(outer(&app, 100).width, 75);
+    for width in [24, 40, 64, 80] {
+        let narrow = outer(&app, width);
+        assert!(narrow.x > 0 && narrow.right() < width);
+        assert!(narrow.x.abs_diff(width - narrow.right()) <= 1);
+    }
+}
+
+#[test]
 fn jobs_geometry_does_not_follow_selected_text_or_actions() {
     use crate::operations::JobState;
     let mut app = jobs_app();

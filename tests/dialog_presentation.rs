@@ -73,7 +73,7 @@ fn unedited_native_destination_remains_visible_without_a_duplicate_path() {
 }
 
 #[test]
-fn populated_form_values_keep_normal_styles_and_a_separate_caret() {
+fn populated_form_values_use_input_colour_and_a_separate_caret() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("file");
     std::fs::write(&path, b"data").unwrap();
@@ -110,7 +110,7 @@ fn populated_form_values_keep_normal_styles_and_a_separate_caret() {
                 .unwrap();
             assert_eq!(
                 buffer[(x, y)].fg,
-                theme.style(Role::Value).fg.unwrap_or_default()
+                theme.style(Role::Input).fg.unwrap_or_default()
             );
             assert!(
                 !buffer[(x, y)]

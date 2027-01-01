@@ -81,7 +81,8 @@ fn check_edited_stream(session: &Session, pool: &crate::workers::Pool) {
     browser_key(&mut c, KeyCode::F(2));
     let approval = screen(&c);
     assert!(approval.contains("Client streaming (downloads and uploads file data)"));
-    assert!(approval.contains("independent regular-file rereads"));
+    assert!(approval.contains("Verification: SHA-256 + metadata"));
+    assert!(!approval.contains("reread"));
     browser_key(&mut c, KeyCode::Enter);
     let request = c.app.transfer.request.as_ref().unwrap();
     assert!(

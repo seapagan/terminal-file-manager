@@ -508,11 +508,11 @@ Standard preview errors have a reserved layout budget to keep the controls
 stable through counting, success and failure. Unused space collapses before
 operand rows disappear; longer errors may need more room.
 Enlarge the terminal or cancel when approval is disabled.
-Editable values retain their normal style and show a caret at the editing end;
-long values scroll horizontally without changing the underlying input.
+Editable dialog values use the input colour, distinct from labels and
+read-only values. Long values scroll horizontally without changing the input.
 Create directory and Create empty file share the same form, field editor,
 measured geometry and controls. Both disable Create for empty or invalid names;
-the parent path uses the muted semantic role. Shared `name_valid()` and
+the read-only parent path uses the ordinary value colour. Shared `name_valid()` and
 `name_error()` methods supply form eligibility and submit feedback while retaining
 distinct directory and native file-name rules. Windows file-name feedback
 identifies reserved device names, prohibited characters and trailing dots/spaces
@@ -529,12 +529,18 @@ listing visibility rules still apply. The footer retains its existing layout
 with compact `F7 Dir` and `Alt+N File` labels; `Alt+Enter Info` remains visible
 and clickable at 80 columns.
 
-Copy/Move align From/To values and describe the next SHA-256 toggle action in
-the F2 button.
+Copy and Move align **From** and **To**. The fixed SSH endpoint in **To**
+uses the same colour as the read-only **From** path. It stays outside the
+directory editor and its horizontal scroll area. Transfer and retry dialogs
+keep the route and verification level visible above the file list. Help and
+the README explain client traffic and checksum rereads. The F2 button
+shows the next SHA-256 toggle action.
 Detailed floating metadata retains the same available native sizes as the
 sidebar; a compact directory row's em dash denotes an uncomputed payload size.
 
-Operation dialogs size to wrapped content within terminal bounds. The renderer
+Operation forms and transfer retries start at 68 columns where possible.
+Content can widen them to 75% of the terminal width. Narrow terminals can
+use more than that fraction to keep fields and actions usable. The renderer
 and input controller share exact button, field and job-row rectangles. Jobs use
 a bounded selection viewport and a separate details scroll position; completed
 execution duration freezes at acknowledgement. Display sanitization preserves
@@ -1009,8 +1015,9 @@ atomically and retains each field's overwrite mode.
 
 Fields render only their text through a shared horizontal viewport. Ratatui
 positions the real terminal cursor for the topmost visible editable field;
-covered or clipped fields do not request a cursor. Supported terminals use a
-bar for insertion and a block for overwrite, restoring the user's shape on exit.
+covered or clipped fields do not request a cursor. TFM requests a blinking
+bar for insertion and a blinking block for overwrite. The terminal controls
+blinking. TFM restores the user's cursor style on exit.
 Incident acknowledgement still requires manual typing and its existing explicit
 approval; paste cannot acknowledge an incident.
 

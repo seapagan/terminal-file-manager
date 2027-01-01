@@ -163,8 +163,8 @@ pub(crate) fn cursor_style(
     overwrite: Option<bool>,
 ) -> io::Result<()> {
     let style = match overwrite {
-        Some(false) => SetCursorStyle::SteadyBar,
-        Some(true) => SetCursorStyle::SteadyBlock,
+        Some(false) => SetCursorStyle::BlinkingBar,
+        Some(true) => SetCursorStyle::BlinkingBlock,
         None => SetCursorStyle::DefaultUserShape,
     };
     execute!(terminal.backend_mut(), style)

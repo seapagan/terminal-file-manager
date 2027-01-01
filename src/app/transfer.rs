@@ -5,24 +5,24 @@ use std::{io, path::PathBuf};
 #[derive(Clone)]
 pub(crate) struct TransferTarget {
     pub path: OperationPath,
-    pub label: String,
+    pub ssh_prefix: String,
     pub pane: Option<usize>,
 }
 
 impl TransferTarget {
     pub fn from_pane(pane: &Pane, id: usize) -> io::Result<Self> {
-        let (path, label) = if let Some(path) = pane.native_path() {
-            (OperationPath::Local(path.clone()), "Local".into())
+        let (path, ssh_prefix) = if let Some(path) = pane.native_path() {
+            (OperationPath::Local(path.clone()), String::new())
         } else {
             let (endpoint, identity, raw) = pane.sftp_operation_location()?;
             (
                 OperationPath::Sftp(SftpPath::new(endpoint.clone(), identity.clone(), raw)?),
-                format!("SSH {endpoint}"),
+                crate::path_copy::sftp_url(b"", endpoint),
             )
         };
         Ok(Self {
             path,
-            label,
+            ssh_prefix,
             pane: Some(id),
         })
     }
@@ -34,7 +34,7 @@ impl TransferTarget {
     pub fn local(path: PathBuf) -> Self {
         Self {
             path: OperationPath::Local(path),
-            label: "Local".into(),
+            ssh_prefix: String::new(),
             pane: None,
         }
     }
