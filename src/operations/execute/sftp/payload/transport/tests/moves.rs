@@ -27,22 +27,105 @@ async fn denied_stage_cleanup_allows_the_next_move_to_start() {
     verify_native_move(false, StatusCode::PermissionDenied).await;
 }
 
-async fn verify_native_move(lose_reply: bool, cleanup: StatusCode) {
+#[tokio::test]
+async fn rejected_write_pauses_later_moves_only_on_cleanup_connection_failure() {
+    for request in [SftpRequest::Close, SftpRequest::StageRemove] {
+        for error in [StatusCode::ConnectionLost, StatusCode::PermissionDenied] {
+            rejected_write(request, error).await;
+        }
+    }
+}
+
+async fn rejected_write(request: SftpRequest, error: StatusCode) {
+    let mut state = copy_peer::State::default();
+    state.fault = copy_peer::Fault::WriteDenied;
+    if request == SftpRequest::Close {
+        state.stage_close_error = Some(error);
+    } else {
+        state.stage_remove_error = Some(error);
+    }
+    let (wire, state) = copy_peer::adapter_peer(state);
+    let (session, peer) = test_sftp::connect_at(wire, "fixture@destination").await;
     let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("empty-file");
-    let later = root.path().join("destination");
+    let (plan, first, later) = two_file_move(root.path(), &session);
+    let expected = if error == StatusCode::ConnectionLost {
+        1
+    } else {
+        2
+    };
+    let (record, stage) = run_move(&plan, &session, None, expected).await;
+    assert_eq!(state.lock().unwrap().opens, expected);
+    assert_eq!(std::fs::read(first).unwrap(), CONTENT);
+    assert_eq!(record.retained_sftp_stages().collect::<Vec<_>>(), [&stage]);
+    assert_rejected_write(&record.entries[0], request, error);
+    assert_second_move(&record, &later, error);
+    test_sftp::finish(session, peer).await;
+}
+
+fn assert_rejected_write(
+    failed: &crate::operations::EntryResult,
+    request: SftpRequest,
+    error: StatusCode,
+) {
+    assert_eq!(failed.outcome, Outcome::Failed);
+    assert!(
+        failed
+            .detail
+            .contains("SFTP write failed: Permission denied"),
+        "{failed:?}"
+    );
+    assert!(
+        failed
+            .detail
+            .contains(&format!("Writer cleanup: {request} failed: {error}")),
+        "{failed:?}"
+    );
+    let evidence = failed
+        .recovery
+        .as_ref()
+        .and_then(Recovery::sftp_stage)
+        .unwrap();
+    assert_eq!(
+        evidence.writer,
+        if request == SftpRequest::Close {
+            SftpWriterState::CloseUnconfirmed
+        } else {
+            SftpWriterState::Closed
+        }
+    );
+    assert_eq!(
+        evidence.receipt.writes()[0].issue,
+        Some(SftpRequestIssue::Rejected)
+    );
+    let issue = if error == StatusCode::ConnectionLost {
+        SftpRequestIssue::Unresolved
+    } else {
+        SftpRequestIssue::Rejected
+    };
+    assert_eq!(evidence.receipt.issues, [(request, issue)]);
+}
+
+fn two_file_move(root: &Path, session: &Session) -> (Plan, std::path::PathBuf, std::path::PathBuf) {
+    let first = root.join("empty-file");
+    let later = root.join("destination");
+    std::fs::write(&first, CONTENT).unwrap();
     std::fs::write(&later, b"second").unwrap();
-    std::fs::write(&path, CONTENT).unwrap();
-    let (destination, peer) =
-        test_sftp::connect_at(retained_stage_peer(cleanup), "fixture@destination").await;
     let mut plan = Plan::paths(
         Operation::Move,
-        vec![path.clone(), later.clone()],
-        Some(root.path().into()),
+        vec![first.clone(), later.clone()],
+        Some(root.into()),
     )
     .unwrap();
     plan.destination = None;
-    plan.sftp = Some(destination_route(&destination, SftpRoute::Upload, None));
+    plan.sftp = Some(destination_route(session, SftpRoute::Upload, None));
+    (plan, first, later)
+}
+
+async fn verify_native_move(lose_reply: bool, cleanup: StatusCode) {
+    let root = tempfile::tempdir().unwrap();
+    let (destination, peer) =
+        test_sftp::connect_at(retained_stage_peer(cleanup), "fixture@destination").await;
+    let (plan, path, later) = two_file_move(root.path(), &destination);
     LOSE_NATIVE_REMOVE_REPLY.set(lose_reply.then(|| path.clone()));
 
     let reservations = if cleanup == StatusCode::ConnectionLost {

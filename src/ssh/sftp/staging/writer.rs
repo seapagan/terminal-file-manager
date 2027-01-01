@@ -162,24 +162,44 @@ pub(super) struct FailedWriter {
 
 impl FailedWriter {
     pub(super) async fn finish(self, sftp: &RawSftpSession, pending: &mut Pending<'_>) {
+        let mut errors = Vec::new();
+        let cleanup = self.cleanup(sftp, pending, &mut errors);
+        match timeout(DISCONNECT_TIMEOUT, cleanup).await {
+            Ok(Ok(())) => {}
+            Ok(Err(SftpMutation::Failed(error) | SftpMutation::OutcomeUnknown { error, .. })) => {
+                errors.push(error)
+            }
+            Err(_) => errors.push(timed_out("SFTP writer cleanup timed out")),
+        }
+        if !errors.is_empty() {
+            pending.progress.receipt.cleanup_errors = Some(errors.into());
+        }
+    }
+
+    async fn cleanup(
+        self,
+        sftp: &RawSftpSession,
+        pending: &mut Pending<'_>,
+        errors: &mut Vec<io::Error>,
+    ) -> Result<(), SftpMutation> {
         let before = if self.owned.is_some() {
+            // Still try CLOSE if the ownership observation fails, but never remove by name alone.
             timeout(DISCONNECT_TIMEOUT / 4, sftp.fstat(self.handle.clone()))
                 .await
+                .map_err(|_| timed_out("SFTP cleanup FSTAT timed out"))
+                .and_then(|reply| reply.map_err(|error| sftp_error("SFTP cleanup FSTAT", error)))
+                .map_err(|error| errors.push(error))
                 .ok()
-                .and_then(Result::ok)
                 .map(|reply| reply.attrs)
         } else {
             None
         };
-        if pending.close(sftp, self.handle).await.is_err() {
-            return;
-        }
+        pending.close(sftp, self.handle).await?;
         if let (Some((path, parents)), Some(before)) = (self.owned, before) {
-            pending.progress.stage_removed =
-                self::remove_partial(sftp, path, parents, before, pending)
-                    .await
-                    .is_ok();
+            remove_partial(sftp, path, parents, before, pending).await?;
+            pending.progress.stage_removed = true;
         }
+        Ok(())
     }
 }
 

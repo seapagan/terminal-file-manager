@@ -99,12 +99,12 @@ impl<T: TransferTransport> Worker<'_, T> {
                     writer: SftpWriterState::Absent,
                     acknowledged_bytes: 0,
                     receipt: SftpReceipt {
-                        write_window: None,
                         last_acknowledged: Some(SftpRequest::Mkdir),
                         issues: vec![(
                             SftpRequest::InspectDirectory,
                             crate::ssh::SftpRequestIssue::ObservationFailed,
                         )],
+                        ..Default::default()
                     },
                 })));
             })

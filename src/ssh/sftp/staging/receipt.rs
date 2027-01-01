@@ -108,6 +108,8 @@ pub struct SftpReceipt {
     pub last_acknowledged: Option<SftpRequest>,
     pub issues: Vec<(SftpRequest, SftpRequestIssue)>,
     pub(crate) write_window: Option<Box<WriteWindowReceipt>>,
+    // A failed writer can lose both the pre-close observation and the CLOSE reply.
+    pub(crate) cleanup_errors: Option<std::sync::Arc<Vec<io::Error>>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

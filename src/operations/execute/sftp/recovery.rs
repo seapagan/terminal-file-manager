@@ -39,7 +39,6 @@ impl<T: TransferTransport> Worker<'_, T> {
             SftpMutation::OutcomeUnknown { operation, error } => {
                 result.recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
                     receipt: SftpReceipt {
-                        write_window: None,
                         last_acknowledged: None,
                         issues: vec![(
                             operation,
@@ -49,6 +48,7 @@ impl<T: TransferTransport> Worker<'_, T> {
                                 crate::ssh::SftpRequestIssue::Unresolved
                             },
                         )],
+                        ..Default::default()
                     },
                     stage: None,
                     phase,

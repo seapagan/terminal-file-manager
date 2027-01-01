@@ -120,6 +120,20 @@ pub(super) fn sftp_time(time: std::time::SystemTime) -> Option<u32> {
         .ok()
 }
 
+pub(super) fn writer_failure(
+    worker: &mut impl JobContext,
+    primary: SftpMutation,
+    receipt: &SftpReceipt,
+) -> Failure {
+    let mut failure = classify_remote_mutation(worker, primary);
+    for error in receipt.cleanup_errors.as_deref().into_iter().flatten() {
+        let cleanup = worker.remote_error(io::Error::new(error.kind(), error.to_string()));
+        failure.detail.push_str(" Writer cleanup: ");
+        failure.detail.push_str(&cleanup.detail);
+    }
+    failure
+}
+
 pub(super) fn classify_remote_mutation(
     worker: &mut impl JobContext,
     error: SftpMutation,

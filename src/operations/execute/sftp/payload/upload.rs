@@ -204,7 +204,7 @@ pub(super) fn record_stage_failure(
 ) -> Failure {
     result.bytes = failure.acknowledged_bytes;
     let evidence = SftpRecovery::from_stage_failure(destination, &failure);
-    let mut error = classify_remote_mutation(worker, failure.error);
+    let mut error = writer_failure(worker, failure.error, &failure.receipt);
     match evidence {
         Ok(Some(evidence)) => retain_stage(&mut error, result, evidence),
         Ok(None) => {}

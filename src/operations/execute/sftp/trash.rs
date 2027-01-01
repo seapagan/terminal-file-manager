@@ -61,7 +61,7 @@ impl<T: TransferTransport> Worker<'_, T> {
             return self.mutation_failure(failure.error, phase, None, result);
         }
 
-        let mut error = payload::classify_remote_mutation(self, failure.error);
+        let mut error = payload::writer_failure(self, failure.error, &failure.receipt);
         use std::fmt::Write as _;
         write!(error.detail, " Inspect Trash recovery metadata at {info}.")
             .expect("writing to a String");

@@ -70,6 +70,7 @@ pub(crate) struct State {
     pub(super) stage: Option<SftpString>,
     pub(super) removed_stage: Option<SftpString>,
     pub(crate) published: bool,
+    pub(crate) stage_close_error: Option<StatusCode>,
     pub(crate) stage_remove_error: Option<StatusCode>,
     pub(crate) lose_source_remove_reply: bool,
     pub(crate) source_removed: bool,
@@ -78,7 +79,7 @@ pub(crate) struct State {
     pub(crate) writes: usize,
     pub(crate) copies: Vec<(u64, u64)>,
     pub(super) closes: Vec<SftpHandle>,
-    pub(super) opens: usize,
+    pub(crate) opens: usize,
     pub(crate) subsystems: usize,
     pub(super) cancel_on_copy: Option<oneshot::Sender<()>>,
     pub(super) modified: bool,
@@ -116,6 +117,7 @@ impl Default for State {
             stage: None,
             removed_stage: None,
             published: false,
+            stage_close_error: None,
             stage_remove_error: None,
             lose_source_remove_reply: false,
             source_removed: false,
@@ -258,9 +260,7 @@ impl wire::Handler for Wire {
             assert!(!std::mem::replace(&mut state.source_removed, true));
             return Err(StatusCode::ConnectionLost.into());
         }
-        if state.published
-            && let Some(error) = state.stage_remove_error
-        {
+        if let Some(error) = state.stage_remove_error {
             assert_eq!(state.stage.as_ref(), Some(&path));
             // Refuse a later exclusive OPEN without disturbing the retained stage.
             state.fault = Fault::StageOpenDenied;
@@ -334,6 +334,10 @@ impl wire::Handler for Wire {
         let (fault, hold) = {
             let mut state = self.0.lock().unwrap();
             state.closes.push(handle);
+            if !source && let Some(error) = state.stage_close_error {
+                state.fault = Fault::StageOpenDenied;
+                return Err(error.into());
+            }
             if source {
                 state.cancel_at(Boundary::SourceClose);
             }

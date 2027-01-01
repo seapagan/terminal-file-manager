@@ -304,8 +304,7 @@ impl Session {
                     receipt = Some(work(&sftp, &version, limits, &mut pending).await);
                     if let Some(writer) = pending.stage_to_close.take() {
                         // Cancellation or failure during cleanup must preserve the receipt.
-                        let _ =
-                            timeout(DISCONNECT_TIMEOUT, writer.finish(&sftp, &mut pending)).await;
+                        writer.finish(&sftp, &mut pending).await;
                     }
                     let _ = sftp.close_session();
                     // The receipt is complete. The close task keeps sole-slot admission until
