@@ -51,32 +51,51 @@ fn refresh_includes_the_same_endpoint_move_source_but_not_a_copy_source() {
 }
 
 #[test]
-fn relay_allows_equal_protocol_names_on_independent_services_and_rejects_known_aliases() {
+fn relay_allows_equal_protocol_names_only_on_independent_services() {
     let mut plan = same_endpoint_plan(b"/source/file", b"file", 0o100644, b"/source");
     let route = plan.sftp.as_mut().unwrap();
     route.route = SftpRoute::Relay;
-    for (address, accepted) in [("fixture@other", true), ("other@HOST", false)] {
-        plan.sftp.as_mut().unwrap().destination = Some(
-            SftpPath::new(
-                crate::ssh::endpoint::Endpoint::parse(address).unwrap(),
-                crate::ssh::FilesystemIdentity {
-                    host_key: russh::keys::ssh_key::Fingerprint::Sha256([9; 32]),
-                    authentication: crate::ssh::Authentication::Password,
-                },
-                b"/source",
-            )
-            .unwrap(),
-        );
+    for address in ["fixture@other", "fixture@host:2222", "other@HOST"] {
+        plan.sftp.as_mut().unwrap().destination = Some(relay_root(address, b"/source"));
         let result = plan.validate_sftp_route(SftpRoute::Relay, Default::default(), false);
-        if accepted {
-            result.unwrap();
+        if address == "other@HOST" {
+            assert!(result.unwrap_err().to_string().contains("same SSH service"));
         } else {
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("overlaps a selected SSH source")
-            );
+            result.unwrap();
+        }
+    }
+}
+
+fn relay_root(address: &str, path: &[u8]) -> SftpPath {
+    SftpPath::new(
+        crate::ssh::endpoint::Endpoint::parse(address).unwrap(),
+        crate::ssh::FilesystemIdentity {
+            host_key: russh::keys::ssh_key::Fingerprint::Sha256([9; 32]),
+            authentication: crate::ssh::Authentication::Password,
+        },
+        path,
+    )
+    .unwrap()
+}
+
+#[test]
+fn relay_refuses_different_views_of_a_file_or_its_subtree_before_dispatch() {
+    // The second login is rooted at /srv/jail. Neither alias shares a path prefix.
+    for (mode, target) in [
+        (0o100644, b"/data".as_slice()),
+        (0o40755, b"/data/item/child"),
+    ] {
+        let mut plan = download_plan(b"/srv/jail/data/item", b"item", mode);
+        let route = plan.sftp.as_mut().unwrap();
+        route.route = SftpRoute::Relay;
+        route.source = Some(remote(b"/srv/jail/data"));
+        route.destination = Some(relay_root("other@host", target));
+        for operation in [Operation::Move, Operation::Copy] {
+            plan.operation = operation;
+            let error = plan
+                .validate_sftp_route(SftpRoute::Relay, Options { checksum: true }, false)
+                .unwrap_err();
+            assert!(error.to_string().contains("same SSH service"));
         }
     }
 }

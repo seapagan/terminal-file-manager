@@ -153,10 +153,15 @@ move. TFM uses server-side transfers where supported. If TFM offers to
 stream the data through your client, approve that route before starting.
 Shift cannot skip route approval.
 
-Between two connected SSH endpoints, F5 and F6 ask you to approve a client
+Between independent SSH servers, F5 and F6 ask you to approve a client
 relay. Review both endpoints before starting. The file data passes through
 your client. SHA-256 verification reads both remote files back through the
 client.
+
+TFM refuses Copy and Move between different accounts or authentication
+identities on the same SSH service. Both logins may reach the same file
+under different paths. Download a local copy, then upload it from there.
+Check the destination before deleting any original.
 
 Open **Jobs** with **F9** to check the source and destination of a queued
 SFTP transfer. Press **e** for individual paths. During a transfer, Jobs shows

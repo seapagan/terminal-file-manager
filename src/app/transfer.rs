@@ -86,6 +86,12 @@ impl TransferForm {
     }
 
     pub fn unavailable(&self, plan: &Plan, options: Options) -> Option<&'static str> {
+        if let (OperationPath::Sftp(source), OperationPath::Sftp(target)) =
+            (&self.source.path, &self.target().path)
+            && let Some(message) = source.relay_unavailable(target)
+        {
+            return Some(message);
+        }
         self.route()
             .and_then(|route| plan.sftp_route_unavailable(route, options, self.copy_data))
     }

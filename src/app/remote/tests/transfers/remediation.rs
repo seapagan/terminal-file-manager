@@ -231,3 +231,20 @@ fn transfer_incoming_name_uses_the_selected_destination_rules() {
     assert_eq!(request.route, SftpRoute::Upload);
     assert_eq!(request.plan.incoming_name.unwrap(), name);
 }
+
+#[test]
+fn cross_account_relay_explains_the_local_copy_workaround() {
+    let root = tempfile::tempdir().unwrap();
+    let mut c = same_endpoint_controller(root.path());
+    let (_, identity, _) = c.app.panes[1].sftp_operation_location().unwrap();
+    c.app.identify_sftp(
+        0,
+        crate::ssh::endpoint::Endpoint::parse("other@fixture").unwrap(),
+        identity.clone(),
+    );
+    transfer_key(&mut c, KeyCode::F(6));
+    assert!(!ui::geometry(&c.app, Rect::new(0, 0, 120, 30)).operation_enabled(KeyCode::Enter));
+    transfer_key(&mut c, KeyCode::Enter);
+    assert!(c.app.transfer.request.is_none());
+    assert!(c.app.status.to_string().contains("local copy"));
+}

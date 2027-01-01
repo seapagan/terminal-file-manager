@@ -146,7 +146,7 @@ const PATTERN: &[&str] = &[
 const TRANSFER: &[&str] = &[
     "Copy or move the listed selection to the destination you enter. In single-pane view, the destination starts in the source directory. Use `F3` to select Local or an authenticated SSH host when available. `Ctrl+a` clears the destination, `Backspace` edits, `Enter` starts and `Esc` cancels.",
     "`F2` toggles SHA-256 verification. For SSH transfers, turn it off or remove symbolic links from the selection.",
-    "Same-endpoint SSH transfers show their route before approval. `F4` switches between server-side transfer and client streaming. Server-side rename has no independent checksum. Relay between two SSH endpoints requires approval even with Shift. Data passes through the client. SHA-256 rereads both files through the client. If an entry already exists, choose how to handle it in the conflict prompt.",
+    "Same-endpoint SSH transfers show their route before approval. `F4` switches between server-side transfer and client streaming. Server-side rename has no independent checksum. Relay between independent SSH servers requires approval even with Shift. For different logins on the same SSH service, download a local copy and upload it instead. Data passes through the client. SHA-256 rereads both files through the client. If an entry already exists, choose how to handle it in the conflict prompt.",
 ];
 const CREATE: &[&str] = &[
     "Create an empty file or directory in the shown parent. The parent label shows the local directory or SSH location. Type one name. `Ctrl+a` clears the field and `Backspace` edits. Existing entries are never overwritten.",

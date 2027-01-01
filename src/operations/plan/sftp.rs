@@ -166,6 +166,9 @@ impl Plan {
             .as_ref()
             .expect("approved SSH destination");
         let source_root = approved.source.as_ref().expect("approved SSH source");
+        if let Some(message) = source_root.relay_unavailable(root) {
+            return Err(invalid(message));
+        }
         if !source_root.shares_service(root) {
             return Ok(());
         }

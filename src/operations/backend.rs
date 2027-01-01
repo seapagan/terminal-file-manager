@@ -144,6 +144,13 @@ impl SftpPath {
         self.namespace == other.namespace
     }
 
+    pub(crate) fn relay_unavailable(&self, other: &Self) -> Option<&'static str> {
+        // Different logins can see the same entry under unrelated absolute paths.
+        (!self.same_endpoint(other) && self.shares_service(other)).then_some(
+            "Cannot relay between different logins on the same SSH service. Make a local copy first, then upload it.",
+        )
+    }
+
     pub(crate) fn validate_name(name: &[u8]) -> io::Result<()> {
         if !valid_component(name) || name.contains(&b'/') {
             return Err(invalid("Invalid SFTP operation filename"));

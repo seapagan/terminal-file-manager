@@ -1,5 +1,11 @@
 # TODO
 
+## Cross-account SSH transfers
+
+If users need transfers between accounts on the same SSH service, revisit
+how to prove that the two logins see distinct source and destination entries.
+Different paths alone cannot establish that when the accounts have different roots.
+
 ## Windows ownership worker cancellation
 
 An in-flight ownership job cancelled by `cancel_except` stays cancelled if the
