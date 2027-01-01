@@ -243,6 +243,7 @@ fn topics() -> Vec<HelpTopic> {
         HelpTopic::PathCopy,
         HelpTopic::Pattern,
         HelpTopic::Conflict,
+        HelpTopic::DestinationName,
         HelpTopic::Jobs,
         HelpTopic::Metadata,
         HelpTopic::Exit,

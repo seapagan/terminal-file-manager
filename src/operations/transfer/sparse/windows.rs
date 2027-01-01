@@ -64,50 +64,98 @@ mod tests {
         sync::atomic::{AtomicBool, Ordering},
     };
 
-    #[test]
-    fn native_compressed_move_refuses_expansion_and_retains_both_originals() {
-        use std::os::windows::fs::MetadataExt;
+    fn compressed_fixture() -> (tempfile::TempDir, Plan, Vec<u8>) {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("compressed");
-        fs::write(&source, vec![23; 1024 * 1024]).unwrap();
-        let output = std::process::Command::new("compact.exe")
-            .args(["/C", "/I", "/Q"])
-            .arg(&source)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        assert_ne!(
-            fs::metadata(&source).unwrap().file_attributes() & 0x800,
-            0,
-            "native fixture must establish NTFS compression"
-        );
+        let bytes = vec![23; 1024 * 1024];
+        fs::write(&source, &bytes).unwrap();
+        crate::operations::transfer::compact_fixture(&source, true);
         let target = root.path().join("target");
         fs::create_dir(&target).unwrap();
-        fs::write(target.join("compressed"), "previous").unwrap();
-        let before = crate::fs::inspect(&source).identity;
-        let previous = crate::fs::inspect(&target.join("compressed")).identity;
-        let plan =
-            Plan::paths(Operation::Move, vec![source.clone()], Some(target.clone())).unwrap();
-        let record = operations::execute(&plan, Options { checksum: true }, &false.into(), |_| {
+        crate::operations::transfer::compact_fixture(&target, false);
+        fs::write(target.join("compressed"), b"previous").unwrap();
+        let plan = Plan::paths(Operation::Move, vec![source], Some(target)).unwrap();
+        (root, plan, bytes)
+    }
+
+    #[test]
+    fn ntfs_compressed_copy_and_move_preserve_logical_bytes_and_inherit_compression() {
+        for (operation, compressed) in [(Operation::Copy, false), (Operation::Move, true)] {
+            let (root, mut plan, bytes) = compressed_fixture();
+            plan.operation = operation;
+            let source = plan.operands[0].local_path();
+            let target = root.path().join("target/compressed");
+            crate::operations::transfer::compact_fixture(target.parent().unwrap(), compressed);
+            let mut progressed = 0;
+            let record =
+                operations::execute(&plan, Options { checksum: true }, &false.into(), |event| {
+                    if let Event::Progress {
+                        stage: Stage::Reading,
+                        bytes,
+                        ..
+                    } = event
+                    {
+                        progressed = bytes;
+                    }
+                    if let Event::Progress {
+                        stage: Stage::Removing,
+                        ..
+                    } = event
+                    {
+                        assert_eq!(fs::read(source).unwrap(), bytes);
+                        assert_eq!(fs::read(&target).unwrap(), bytes);
+                    }
+                    Decision::Replace
+                });
+            let entry = &record.entries[0];
+            assert_eq!(entry.outcome, Outcome::Completed, "{record:?}");
+            assert!(entry.checksum_verified);
+            assert_eq!(
+                (entry.bytes, progressed),
+                (bytes.len() as u64, bytes.len() as u64)
+            );
+            assert_eq!(fs::read(&target).unwrap(), bytes);
+            assert_eq!(source.exists(), operation == Operation::Copy);
+            assert_eq!(
+                crate::operations::transfer::compression(&crate::fs::inspect(&target)),
+                Some(compressed)
+            );
+            assert_eq!(
+                entry.detail.contains("NTFS compression differs"),
+                !compressed
+            );
+            assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn cancelled_ntfs_compressed_move_retains_original_files() {
+        let (root, plan, bytes) = compressed_fixture();
+        let source = plan.operands[0].local_path();
+        let target = root.path().join("target/compressed");
+        let previous = crate::fs::inspect(&target).identity;
+        let cancel = AtomicBool::new(false);
+        let record = operations::execute(&plan, Options { checksum: true }, &cancel, |event| {
+            if matches!(
+                event,
+                Event::Progress {
+                    stage: Stage::Reading,
+                    ..
+                }
+            ) {
+                cancel.store(true, Ordering::Relaxed);
+            }
             Decision::Replace
         });
-        assert_eq!(record.entries[0].outcome, Outcome::Failed);
-        assert!(
-            record.entries[0]
-                .detail
-                .contains("NTFS compression preservation")
-        );
-        assert_eq!(fs::read(&source).unwrap(), vec![23; 1024 * 1024]);
-        assert_eq!(crate::fs::inspect(&source).identity, before);
-        assert_eq!(fs::read(target.join("compressed")).unwrap(), b"previous");
+        assert_eq!(record.entries[0].outcome, Outcome::Cancelled, "{record:?}");
+        assert_eq!(fs::read(source).unwrap(), bytes);
         assert_eq!(
-            crate::fs::inspect(&target.join("compressed")).identity,
-            previous
+            crate::fs::inspect(source).identity,
+            plan.operands[0].identity
         );
-        assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
-        eprintln!(
-            "NATIVE_COMPRESSION_REFUSAL_EXERCISED: NTFS compressed source and previous destination retained"
-        );
+        assert_eq!(fs::read(&target).unwrap(), b"previous");
+        assert_eq!(crate::fs::inspect(&target).identity, previous);
+        assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
     }
 
     fn fixture() -> (tempfile::TempDir, Plan, Vec<u8>) {

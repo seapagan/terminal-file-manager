@@ -36,12 +36,28 @@ impl Presentation {
             JobState::Critical => {
                 "OS reported permanent deletion during Trash. Stop and report.".into()
             }
-            JobState::Unknown => {
-                "Inspect Jobs evidence. Safe exit and retry remain blocked.".into()
-            }
+            JobState::Unknown => unknown(job).into(),
             _ => failure(job, &name),
         };
         Self { title, message }
+    }
+}
+
+fn unknown(job: &Job) -> &'static str {
+    let sftp_only = job.record.as_ref().is_some_and(|record| {
+        record.reconcilable()
+            && record.entries.iter().all(|entry| {
+                entry.outcome != Outcome::OutcomeUnknown
+                    || entry
+                        .recovery
+                        .as_ref()
+                        .is_some_and(crate::operations::Recovery::allows_sftp_exit)
+            })
+    });
+    if sftp_only {
+        "Retry blocked. Inspect Jobs evidence. If only SFTP outcomes remain unknown after checks, confirm exit with a recovery report."
+    } else {
+        "Inspect Jobs evidence. Safe exit and retry remain blocked."
     }
 }
 
@@ -67,9 +83,7 @@ fn success(job: &Job, name: String) -> String {
     let ending = match job.plan.operation {
         Operation::Trash => "sent to Trash",
         Operation::Delete => "permanently deleted",
-        Operation::Rename => {
-            return job.plan.destination.as_deref().map_or(name, display_name);
-        }
+        Operation::Rename => return renamed(job, name),
         Operation::Copy | Operation::Move => {
             let name = job
                 .plan
@@ -92,6 +106,21 @@ fn success(job: &Job, name: String) -> String {
     format!("{name} {ending}")
 }
 
+fn renamed(job: &Job, original: String) -> String {
+    if let Some(crate::operations::OperationPath::Sftp(path)) = job
+        .record
+        .as_ref()
+        .and_then(|record| record.entries.first())
+        .and_then(|entry| entry.destination.as_ref())
+    {
+        return remote_name(path.filename());
+    }
+    job.plan
+        .destination
+        .as_deref()
+        .map_or_else(|| incoming_name(job).unwrap_or(original), display_name)
+}
+
 fn action(operation: Operation) -> &'static str {
     match operation {
         Operation::Copy => "Copy",
@@ -109,15 +138,37 @@ fn target(job: &Job) -> String {
     if job.plan.operands.len() > 1 {
         return format!("{} selected entries", job.plan.operands.len());
     }
-    let path = if job.plan.operation.creates_entry() {
-        job.plan.destination.as_deref()
-    } else {
-        job.plan
-            .operands
-            .first()
-            .map(|entry| entry.local_path().as_path())
+    if job.plan.operation.creates_entry() {
+        return job
+            .plan
+            .destination
+            .as_deref()
+            .map_or_else(|| incoming_name(job).unwrap_or_default(), display_name);
+    }
+    let Some(entry) = job.plan.operands.first() else {
+        return String::new();
     };
-    path.map_or_else(String::new, display_name)
+    if let Some(raw) = entry.remote_name() {
+        return remote_name(raw);
+    }
+    entry
+        .native_path()
+        .map_or_else(String::new, |path| display_name(path))
+}
+
+fn incoming_name(job: &Job) -> Option<String> {
+    job.plan
+        .incoming_name
+        .as_deref()
+        .map(|name| remote_name(name.as_encoded_bytes()))
+}
+
+fn remote_name(raw: &[u8]) -> String {
+    let name = str::from_utf8(raw).map_or_else(
+        |_| std::borrow::Cow::Owned(raw.escape_ascii().to_string()),
+        std::borrow::Cow::Borrowed,
+    );
+    format!("“{name}”")
 }
 
 fn display_name(path: &std::path::Path) -> String {
@@ -141,7 +192,15 @@ fn failure(job: &Job, name: &str) -> String {
     });
     let name = failed
         .filter(|_| !job.plan.operation.creates_entry())
-        .map_or_else(|| name.to_owned(), |entry| display_name(&entry.source));
+        .map_or_else(
+            || name.to_owned(),
+            |entry| {
+                entry
+                    .source
+                    .as_local()
+                    .map_or_else(|| entry.source.to_string(), display_name)
+            },
+        );
     let directory = failed.is_some_and(|entry| entry.kind == crate::fs::EntryKind::Directory);
     if let Some(message) = overlap_message(job.plan.operation, &name, detail, directory) {
         return message;

@@ -1,10 +1,13 @@
-use super::{Decision, EntryResult, Event, Operation, Options, Outcome, Plan, Record, Stage};
+use super::{
+    Decision, EntryResult, Event, Operation, OperationPath, Options, Outcome, Plan, Record, Stage,
+};
 use super::{
     safety::{self, Failure, Parents, Result},
     staging,
 };
 use crate::fs::{Entry, EntryKind};
 use std::{
+    cmp::Ordering as Age,
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -18,6 +21,9 @@ pub fn execute(
     cancel: &AtomicBool,
     notify: impl FnMut(Event) -> Decision,
 ) -> Record {
+    if plan.sftp.is_some() {
+        return super::queue::unsuccessful(plan, Outcome::Failed, "SFTP transfers are unavailable");
+    }
     let mut refreshed;
     let plan = if plan.retrying {
         refreshed = plan.clone();
@@ -61,6 +67,7 @@ fn execute_ready(
 }
 
 mod directory;
+pub(super) mod sftp;
 
 struct Worker<'a, F> {
     mounts: super::mounts::Mounts,
@@ -75,9 +82,6 @@ struct Worker<'a, F> {
 impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
     fn run(&mut self) {
         for entry in &self.plan.operands {
-            if self.plan.completed.contains(entry.local_path()) {
-                continue;
-            }
             let destination = self.plan.target(entry);
             self.entry(entry, destination.as_deref(), 0);
             if self.record.unresolved() || self.cancel.load(Ordering::Relaxed) {
@@ -87,33 +91,18 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
     }
 
     fn entry(&mut self, source: &Entry, destination: Option<&Path>, depth: usize) -> bool {
-        if self.plan.completed.contains(source.local_path()) {
-            return true;
-        }
-        let mut result = EntryResult {
-            recovery: None,
-            trash: None,
-            source: source.local_path().clone(),
-            destination: destination.map(Path::to_owned),
-            kind: source.kind,
-            outcome: Outcome::Completed,
-            bytes: 0,
-            checksum_verified: false,
-            created_directory: false,
-            detail: String::new(),
-        };
-        if let Err(error) = self.perform(source, destination, depth, &mut result) {
-            let error = directory::failure(&result, error, self.record.unresolved());
-            result.outcome = error.outcome;
-            result.detail = error.detail;
-        }
+        let mut result = EntryResult::new(source.local_path().clone().into(), source.kind);
+        result.destination = destination.map(|path| path.to_owned().into());
+        let outcome = self
+            .perform(source, destination, depth, &mut result)
+            .map_err(|error| directory::failure(&result, error, self.record.unresolved()));
+        let complete = result.finish(outcome);
         if !matches!(
             result.outcome,
             Outcome::OutcomeUnknown | Outcome::CopiedSourceRetained
         ) {
             result.recovery = None;
         }
-        let complete = result.outcome == Outcome::Completed;
         self.record.entries.push(result);
         complete
     }
@@ -130,7 +119,8 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
             result.outcome = Outcome::Skipped;
             return Ok(());
         };
-        result.destination = Some(destination.clone());
+        result.destination = Some(destination.clone().into());
+        compatible_replacement(source, previous.as_ref())?;
         if source.may_recurse() {
             return self.directory(source, &destination, previous.as_ref(), depth, result);
         }
@@ -173,48 +163,19 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         destination: &Path,
         previous: Entry,
     ) -> Result<Option<(PathBuf, Option<Entry>)>> {
-        let newer_available = newer_available(source, &previous);
-        let decision = self.conflict_decision(source, &previous, newer_available);
-        self.check_cancel()?;
-        match decision {
+        let age = modified_order(source, &previous, Some);
+        let decision = conflict_decision(
+            &mut self.policies,
+            self.notify,
+            source,
+            &previous,
+            age.is_some(),
+            None,
+        );
+        match apply_conflict(decision, age, self.cancel)? {
             Decision::Replace => Ok(Some((destination.into(), Some(previous)))),
-            Decision::Newer if newer_available && source.modified > previous.modified => {
-                Ok(Some((destination.into(), Some(previous))))
-            }
             Decision::KeepBoth => Ok(Some((keep_both(destination)?, None))),
-            Decision::Cancel => {
-                self.cancel.store(true, Ordering::Relaxed);
-                self.check_cancel()?;
-                Ok(None)
-            }
             _ => Ok(None),
-        }
-    }
-
-    fn conflict_decision(
-        &mut self,
-        source: &Entry,
-        previous: &Entry,
-        newer_available: bool,
-    ) -> Decision {
-        let class = (source.kind, previous.kind);
-        let decision = self
-            .policies
-            .iter()
-            .find(|(key, _)| *key == class)
-            .map(|(_, decision)| decision.clone())
-            .unwrap_or_else(|| {
-                (self.notify)(Event::Conflict {
-                    source: Box::new(source.clone()),
-                    destination: Box::new(previous.clone()),
-                    newer_available,
-                })
-            });
-        if let Decision::All(decision) = decision {
-            self.policies.push((class, *decision.clone()));
-            *decision
-        } else {
-            decision
         }
     }
 
@@ -231,12 +192,6 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
             )
             .into());
         }
-        if previous.is_some_and(|entry| entry.may_recurse()) {
-            return Err(super::plan::invalid(
-                "Atomic directory/file replacement unsupported; choose Keep both or Skip",
-            )
-            .into());
-        }
         let guards = [
             Parents::capture(source.local_path())?,
             Parents::capture(destination)?,
@@ -246,19 +201,15 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
             (source.kind == EntryKind::Link).then_some(source),
         )?;
         let transfer = self.staged(source, destination, previous, &mut stage, result, &guards);
-        let mut evidence = stage.recovery(source, destination, previous, &guards);
+        let mut evidence = stage.recovery(Some(source), destination, previous, guards.to_vec());
         evidence.committed = transfer.as_ref().ok().cloned();
-        result.recovery = Some(Box::new(evidence));
+        result.recovery = Some(super::Recovery::Native(Box::new(evidence)));
         let committed = stage.finish(transfer)?;
+        result.report_compression(source, Some(&committed));
         if self.plan.operation == Operation::Move {
             let removal = self.remove_source(source, &committed, &guards);
             if let Err(error) = removal {
-                result.outcome = if error.outcome == Outcome::OutcomeUnknown {
-                    Outcome::OutcomeUnknown
-                } else {
-                    Outcome::CopiedSourceRetained
-                };
-                result.detail = error.detail;
+                result.source_removal_failed(error);
             }
         }
         Ok(())
@@ -280,12 +231,12 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         safety::destination_matches(destination, previous)?;
         stage.commit(destination, previous.is_some())?;
         let committed = stage.committed(destination)?;
-        (self.notify)(Event::Progress {
-            source: source.local_path().clone(),
-            destination: destination.into(),
-            stage: Stage::Committed,
-            bytes: result.bytes,
-        });
+        (self.notify)(Event::native_progress(
+            source.local_path(),
+            destination,
+            Stage::Committed,
+            result.bytes,
+        ));
         if let Err(error) = safety::revalidate(&committed, true) {
             result.outcome = Outcome::CopiedSourceRetained;
             return Err(Failure {
@@ -309,12 +260,12 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         self.claim_stage(stage)?;
         self.stage_payload(source, destination, stage, result)?;
         stage.seal()?;
-        (self.notify)(Event::Progress {
-            source: source.local_path().clone(),
-            destination: destination.into(),
-            stage: Stage::Verified,
-            bytes: result.bytes,
-        });
+        (self.notify)(Event::native_progress(
+            source.local_path(),
+            destination,
+            Stage::Verified,
+            result.bytes,
+        ));
         Ok(())
     }
 
@@ -336,6 +287,8 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         result: &mut EntryResult,
     ) -> Result<()> {
         if source.kind == EntryKind::File {
+            let from = std::sync::Arc::new(OperationPath::Local(source.local_path().clone()));
+            let to = std::sync::Arc::new(OperationPath::Local(destination.to_path_buf()));
             result.bytes = super::transfer::copy(
                 source,
                 stage.file.as_mut().expect("regular stage"),
@@ -343,10 +296,11 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
                 self.cancel,
                 &mut |bytes| {
                     (self.notify)(Event::Progress {
-                        source: source.local_path().clone(),
-                        destination: destination.into(),
+                        source: from.clone(),
+                        destination: to.clone(),
                         stage: Stage::Reading,
                         bytes,
+                        estimate: None,
                     });
                 },
             )?;
@@ -365,12 +319,12 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         validate_guards(guards)?;
         safety::revalidate(source, true)?;
         safety::revalidate(destination, true)?;
-        (self.notify)(Event::Progress {
-            source: source.local_path().clone(),
-            destination: destination.local_path().clone(),
-            stage: Stage::Removing,
-            bytes: source.size.unwrap_or(0),
-        });
+        (self.notify)(Event::native_progress(
+            source.local_path(),
+            destination.local_path(),
+            Stage::Removing,
+            source.size.unwrap_or(0),
+        ));
         self.check_cancel()?;
         validate_guards(guards)?;
         safety::revalidate(source, true)?;
@@ -389,6 +343,36 @@ impl<F: FnMut(Event) -> Decision> Worker<'_, F> {
         } else {
             Ok(())
         }
+    }
+}
+
+fn conflict_decision(
+    policies: &mut Vec<((EntryKind, EntryKind), Decision)>,
+    notify: &mut (impl FnMut(Event) -> Decision + ?Sized),
+    source: &Entry,
+    previous: &Entry,
+    newer_available: bool,
+    paths: Option<[&super::OperationPath; 2]>,
+) -> Decision {
+    let class = (source.kind, previous.kind);
+    let decision = policies
+        .iter()
+        .find(|(key, _)| *key == class)
+        .map(|(_, decision)| decision.clone())
+        .unwrap_or_else(|| {
+            notify(Event::Conflict {
+                source: Box::new(source.clone()),
+                destination: Box::new(previous.clone()),
+                paths: paths.map(|paths| Box::new(paths.map(Clone::clone))),
+                replace_available: true,
+                newer_available,
+            })
+        });
+    if let Decision::All(decision) = decision {
+        policies.push((class, *decision.clone()));
+        *decision
+    } else {
+        decision
     }
 }
 
@@ -422,6 +406,35 @@ fn prepare_source(source: &Entry, depth: usize) -> Result<()> {
     safety::revalidate(source, true)
 }
 
-fn newer_available(source: &Entry, destination: &Entry) -> bool {
-    source.modified.is_some() && destination.modified.is_some() && source.kind == destination.kind
+fn modified_order<T: Ord>(
+    source: &Entry,
+    target: &Entry,
+    normalize: impl Fn(std::time::SystemTime) -> Option<T>,
+) -> Option<Age> {
+    if source.kind != target.kind {
+        return None;
+    }
+    Some(normalize(source.modified?)?.cmp(&normalize(target.modified?)?))
+}
+
+fn apply_conflict(decision: Decision, age: Option<Age>, cancel: &AtomicBool) -> Result<Decision> {
+    if matches!(decision, Decision::Cancel) {
+        cancel.store(true, Ordering::Relaxed);
+    }
+    crate::fs::check_cancelled(cancel)?;
+    Ok(match decision {
+        Decision::Newer if age == Some(Age::Greater) => Decision::Replace,
+        Decision::Newer => Decision::Skip,
+        other => other,
+    })
+}
+
+fn compatible_replacement(source: &Entry, previous: Option<&Entry>) -> Result<()> {
+    if previous.is_some_and(|target| source.may_recurse() != target.may_recurse()) {
+        return Err(super::plan::invalid(
+            "File/directory replacement unsupported; choose Keep both or Skip",
+        )
+        .into());
+    }
+    Ok(())
 }

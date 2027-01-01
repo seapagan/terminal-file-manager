@@ -40,6 +40,8 @@ pub fn fixture() -> (tempfile::TempDir, App, Receiver<Decision>) {
         event: Event::Conflict {
             source: Box::new(entries.remove(0)),
             destination: Box::new(entries.remove(0)),
+            paths: None,
+            replace_available: true,
             newer_available: true,
         },
     });
@@ -72,6 +74,7 @@ pub fn edit(app: &mut App, f: impl FnOnce(&mut Entry, &mut Entry, &mut bool)) {
         source,
         destination,
         newer_available,
+        ..
     } = &mut app.operations.conflicts.front_mut().unwrap().event
     {
         f(source, destination, newer_available)

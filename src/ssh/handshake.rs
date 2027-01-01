@@ -190,7 +190,7 @@ mod tests {
             connect(
                 client::Config::default(),
                 ("127.0.0.1", port),
-                PinnedHost::Pinned(key.public_key().clone()),
+                PinnedHost::pinned(key.public_key().clone()),
             )
             .await
         });
@@ -276,6 +276,53 @@ mod tests {
         silent.await.unwrap();
     }
 
+    #[tokio::test]
+    async fn forwarded_symlink_order_uses_the_authenticated_destination_identification() {
+        timeout(Duration::from_secs(5), verify_forwarded_symlink_order())
+            .await
+            .expect("forwarded SSH authentication stalled");
+    }
+
+    async fn verify_forwarded_symlink_order() {
+        use crate::ssh::SymlinkOrder;
+        use std::collections::HashMap;
+
+        let (parent, peer) = parent(Gateway::default()).await;
+        let target = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = target.local_addr().unwrap().port();
+        let key = PrivateKey::from(Ed25519Keypair::from_seed(&[0x3a; 32]));
+        let destination = serve_with_id(
+            target,
+            key,
+            Gateway::default(),
+            Some("SSH-2.0-AsyncSSH_2.24.2"),
+        );
+        let mut child = negotiate_child(&parent, port).await.unwrap();
+        let extensions = HashMap::new();
+
+        assert_eq!(
+            parent.symlink_order(&extensions).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            child.symlink_order(&extensions).unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+        child
+            .login("fixture", crate::ssh::Credentials::Password("fixture"))
+            .await
+            .unwrap();
+        assert_eq!(
+            child.symlink_order(&extensions).unwrap(),
+            SymlinkOrder::LinkFirst
+        );
+
+        child.disconnect().await.unwrap();
+        destination.await.unwrap().unwrap();
+        parent.disconnect().await.unwrap();
+        peer.await.unwrap().unwrap();
+    }
+
     async fn hold_key_exchange(listener: TcpListener, started: oneshot::Sender<()>) {
         let (socket, _) = listener.accept().await.unwrap();
         let mut peer = BufReader::new(socket);
@@ -310,7 +357,7 @@ mod tests {
         Session::negotiate(
             "127.0.0.1",
             port,
-            PinnedHost::Pinned(parent.host_key().clone()),
+            PinnedHost::pinned(parent.host_key().clone()),
             &Preferred::DEFAULT,
             Some(parent),
             Default::default(),
@@ -341,7 +388,7 @@ mod tests {
         let child = Session::negotiate(
             "127.0.0.1",
             target_port,
-            PinnedHost::Pinned(trusted),
+            PinnedHost::pinned(trusted),
             &Preferred::DEFAULT,
             Some(&parent),
             Default::default(),
@@ -367,13 +414,27 @@ mod tests {
         key: PrivateKey,
         handler: Gateway,
     ) -> JoinHandle<Result<(), russh::Error>> {
+        serve_with_id(listener, key, handler, None)
+    }
+
+    fn serve_with_id(
+        listener: TcpListener,
+        key: PrivateKey,
+        handler: Gateway,
+        id: Option<&'static str>,
+    ) -> JoinHandle<Result<(), russh::Error>> {
         tokio::spawn(async move {
             let (socket, _) = listener.accept().await?;
-            let config = Arc::new(server::Config {
+            let mut config = server::Config {
                 keys: vec![key],
                 ..Default::default()
-            });
-            server::run_stream(config, socket, handler).await?.await
+            };
+            if let Some(id) = id {
+                config.server_id = russh::SshId::Standard(id.into());
+            }
+            server::run_stream(Arc::new(config), socket, handler)
+                .await?
+                .await
         })
     }
 

@@ -13,6 +13,9 @@ use std::path::PathBuf;
 pub(super) use windows::put;
 #[cfg(target_os = "linux")]
 mod linux;
+pub(super) mod metadata;
+pub(super) mod qualification;
+pub(super) use qualification::ApprovedTrash;
 #[cfg(target_os = "linux")]
 mod volume;
 #[cfg(target_os = "linux")]
@@ -25,10 +28,14 @@ pub struct LinuxReceipt {
     pub info: PathBuf,
 }
 
-/// Recovery references retain each OS's native namespace semantics.
+/// Recovery references retain the backend’s namespace semantics.
 #[derive(Clone, Debug)]
 pub enum Receipt {
     Linux(LinuxReceipt),
+    Sftp {
+        path: super::SftpPath,
+        info: super::SftpPath,
+    },
     Mac {
         path: Option<PathBuf>,
     },
@@ -53,10 +60,13 @@ impl Receipt {
         match self {
             Self::Linux(item) => Some(&item.path),
             Self::Mac { path } => path.as_deref(),
-            Self::Windows { .. } => None,
+            Self::Sftp { .. } | Self::Windows { .. } => None,
         }
     }
     pub(crate) fn description(&self) -> String {
+        if let Self::Sftp { path, .. } = self {
+            return format!("Recycled; recovery location {path}");
+        }
         match self.path() {
             Some(path) => format!("Recycled; recovery location {}", path.display()),
             None => "Recycled; native acknowledgement, limited recovery metadata".into(),

@@ -72,17 +72,38 @@ fn mount_roots(_enabled: bool) -> io::Result<BTreeSet<PathBuf>> {
 
 #[cfg(target_os = "linux")]
 fn parse_mountinfo(bytes: &[u8]) -> io::Result<BTreeSet<PathBuf>> {
+    mount_records(bytes).map(mount_point).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn mount_records(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     bytes
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
-        .map(|line| {
-            let field = line
-                .split(|byte| *byte == b' ')
-                .nth(4)
-                .ok_or_else(|| io::Error::other("Malformed mountinfo record"))?;
-            decode_path(field)
-        })
-        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn mount_point(record: &[u8]) -> io::Result<PathBuf> {
+    let field = record
+        .split(|byte| *byte == b' ')
+        .nth(4)
+        .ok_or_else(|| io::Error::other("Malformed mountinfo record"))?;
+    decode_path(field)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn inventory_mounts(
+    bytes: &[u8],
+    root: &std::path::Path,
+) -> io::Result<BTreeSet<Vec<u8>>> {
+    let mut relevant = BTreeSet::new();
+    for record in mount_records(bytes) {
+        let point = mount_point(record)?;
+        if root.starts_with(&point) || point.starts_with(root) {
+            relevant.insert(record.to_vec());
+        }
+    }
+    Ok(relevant)
 }
 
 #[cfg(target_os = "linux")]
@@ -150,6 +171,36 @@ mod tests {
         assert!(roots.contains(std::path::Path::new("/with space\ttab\\slash")));
         assert!(parse_mountinfo(b"broken mount record\n").is_err());
         assert!(parse_mountinfo(b"42 1 8:1 / /bad\\xyz rw - ext4 /dev/a rw\n").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn directory_inventory_ignores_unrelated_mount_churn_and_retains_relevant_records() {
+        use std::path::Path;
+        let root = Path::new("/work/tree");
+        let records = |extra: &[u8]| {
+            inventory_mounts(
+                &[b"1 0 8:1 / / rw - ext4 /dev/a rw\n", extra].concat(),
+                root,
+            )
+            .unwrap()
+        };
+        let baseline = records(b"2 1 0:5 / /run/docker/netns/one rw - nsfs nsfs rw\n");
+        assert_eq!(
+            baseline,
+            records(b"3 1 0:5 / /run/docker/netns/two rw - nsfs nsfs rw\n")
+        );
+        let ancestor = b"2 1 8:2 / /work rw - ext4 /dev/b rw\n";
+        let replacement = b"3 1 8:2 / /work rw - ext4 /dev/b rw\n";
+        assert_ne!(records(ancestor), records(replacement));
+        assert_ne!(
+            baseline,
+            records(b"4 1 8:2 / /work/tree/sub rw - ext4 /dev/b rw\n")
+        );
+        assert_eq!(
+            baseline,
+            records(b"4 1 8:2 / /work/tree-other rw - ext4 /dev/b rw\n")
+        );
     }
 
     #[test]

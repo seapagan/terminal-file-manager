@@ -39,7 +39,9 @@ fn unedited_native_destination_remains_visible_without_a_duplicate_path() {
         d.native_target = target.clone();
     }
     let display = ui::clean(&format!("{target:?}"));
-    let width = ui::modal::width(&display) + 60;
+    // Include the padded To label, caret and shell, then invert the 75% width cap.
+    let dialog_width = ui::modal::width(&display) + 6 + 1 + 4;
+    let width = dialog_width + dialog_width.div_ceil(3);
     let theme = Theme::new(ColorLevel::TrueColor);
     let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
     terminal
@@ -73,7 +75,7 @@ fn unedited_native_destination_remains_visible_without_a_duplicate_path() {
 }
 
 #[test]
-fn populated_form_values_keep_normal_styles_and_a_separate_caret() {
+fn populated_form_values_use_input_colour_and_a_separate_caret() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("file");
     std::fs::write(&path, b"data").unwrap();
@@ -110,7 +112,7 @@ fn populated_form_values_keep_normal_styles_and_a_separate_caret() {
                 .unwrap();
             assert_eq!(
                 buffer[(x, y)].fg,
-                theme.style(Role::Value).fg.unwrap_or_default()
+                theme.style(Role::Input).fg.unwrap_or_default()
             );
             assert!(
                 !buffer[(x, y)]

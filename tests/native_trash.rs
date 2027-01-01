@@ -97,21 +97,23 @@ fn independent_leaf_scopes(root: &std::path::Path) {
     assert_eq!(record.completed_files(), 4, "{record:?}");
     assert_eq!(record.entries.len(), 5);
     for entry in &record.entries {
-        if entry.source == paths[2] {
+        if entry.source.as_local() == Some(paths[2].as_path()) {
             assert_eq!(entry.outcome, Outcome::Changed);
             assert!(entry.trash.is_none());
         } else {
             assert_eq!(entry.outcome, Outcome::Completed);
-            assert!(!entry.source.exists());
+            assert!(!entry.source.as_local().unwrap().exists());
             let receipt = entry.trash.as_ref().unwrap();
             assert_eq!(
                 (receipt.validated_files, receipt.validated_directories),
                 (1, 0)
             );
-            assert_eq!(
-                fs::read(entry.destination.as_ref().unwrap()).unwrap(),
-                b"approved bytes"
-            );
+            let destination = entry
+                .destination
+                .as_ref()
+                .and_then(|path| path.as_local())
+                .unwrap();
+            assert_eq!(fs::read(destination).unwrap(), b"approved bytes");
         }
     }
     assert_eq!(fs::read(&paths[2]).unwrap(), b"changed bytes retained");
@@ -281,7 +283,7 @@ fn verify_recovery(
     entry: &terminal_file_manager::operations::EntryResult,
     selected_identity: Option<(u64, u64)>,
 ) {
-    if let Some(receipt) = entry.destination.as_ref() {
+    if let Some(receipt) = entry.destination.as_ref().and_then(|path| path.as_local()) {
         assert_eq!(
             terminal_file_manager::fs::inspect(receipt)
                 .identity

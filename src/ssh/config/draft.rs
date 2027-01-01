@@ -27,7 +27,11 @@ impl Config {
         );
         self.record_trust_changes(&mut omitted, opts, alias, &endpoint, &trust_name);
         record_transport_changes(&mut omitted, opts);
-        for key in ["pubkeyacceptedalgorithms", "requiredrsasize"] {
+        for key in [
+            "pubkeyacceptedalgorithms",
+            "requiredrsasize",
+            "sftpsymlinkorder",
+        ] {
             if opts.value(key).is_some() {
                 omitted.insert(key.into());
             }

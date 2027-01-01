@@ -1,6 +1,8 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+mod remote;
+
 const TEXT: &str = "a 界 file;$(literal)";
 
 fn root() -> tempfile::TempDir {

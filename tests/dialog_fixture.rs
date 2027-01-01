@@ -21,6 +21,7 @@ pub fn dialog(plan: Plan) -> App {
         preview_id: None,
         track_scope: false,
         retry_of: None,
+        trash_unavailable: None,
     })));
     app
 }

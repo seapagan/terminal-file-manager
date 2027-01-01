@@ -61,14 +61,17 @@ fn apply(
     let mut result = EntryResult {
         recovery: None,
         trash: None,
-        source: source.local_path().clone(),
-        destination: plan.destination.clone(),
+        source: source.local_path().clone().into(),
+        destination: plan.destination.clone().map(Into::into),
         kind: source.kind,
         outcome: Outcome::Completed,
         bytes: 0,
         checksum_verified: false,
+        destination_committed: false,
         created_directory: source.may_recurse()
             && matches!(plan.operation, Operation::Delete | Operation::Trash),
+        retry_directory: None,
+        inspection: None,
         detail: String::new(),
     };
     let changed = perform(source, plan, cancel, notify, record, depth, &mut result);
@@ -157,12 +160,12 @@ fn rename(
         return Ok(());
     }
     let parents = Parents::capture(destination)?;
-    (notify)(Event::Progress {
-        source: source.local_path().clone(),
-        destination: destination.into(),
-        stage: Stage::Verified,
-        bytes: 0,
-    });
+    (notify)(Event::native_progress(
+        source.local_path(),
+        destination,
+        Stage::Verified,
+        0,
+    ));
     crate::fs::check_cancelled(cancel)?;
     source_parents.validate()?;
     parents.validate()?;
@@ -398,12 +401,12 @@ fn remove(
     parents: &Parents,
 ) -> Result<()> {
     crate::fs::check_cancelled(cancel)?;
-    (notify)(Event::Progress {
-        source: source.local_path().clone(),
-        destination: source.local_path().clone(),
-        stage: Stage::Removing,
-        bytes: 0,
-    });
+    (notify)(Event::native_progress(
+        source.local_path(),
+        source.local_path(),
+        Stage::Removing,
+        0,
+    ));
     crate::fs::check_cancelled(cancel)?;
     parents.validate()?;
     safety::revalidate(source, !source.may_recurse())?;
@@ -433,12 +436,12 @@ fn recycle(
         .ok_or_else(|| io::Error::other("Validated Trash inventory required"))?;
     let (files, directories) = approval.inventory(source.local_path());
     crate::fs::check_cancelled(cancel)?;
-    (notify)(Event::Progress {
-        source: source.local_path().clone(),
-        destination: source.local_path().clone(),
-        stage: Stage::Removing,
-        bytes: 0,
-    });
+    (notify)(Event::native_progress(
+        source.local_path(),
+        source.local_path(),
+        Stage::Removing,
+        0,
+    ));
     #[cfg(not(windows))]
     let receipt = super::trash::put(source, cancel, approval)?;
     #[cfg(windows)]
@@ -452,7 +455,7 @@ fn recycle(
             return Ok(());
         }
     };
-    result.destination = receipt.path().map(std::path::Path::to_owned);
+    result.destination = receipt.path().map(|path| path.to_owned().into());
     result.detail = format!(
         "{}; validated before move: {files} files, {directories} directories",
         receipt.description()

@@ -1,5 +1,35 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn rejects_group_writes_to_user_config_and_includes_by_default() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (root, config) = fixture("Include group.conf\n");
+    let ssh = root.path().join(".ssh");
+    let include = ssh.join("group.conf");
+    write_config(&include, "Host isolated\n HostName example.net\n").unwrap();
+    for path in [ssh.join("config"), include] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
+        for error in [
+            config.aliases().unwrap_err(),
+            config
+                .resolve_route("isolated", &Auth::Agent)
+                .err()
+                .unwrap(),
+        ] {
+            let error = error.to_string();
+            assert!(error.contains(path.to_str().unwrap()), "{error}");
+            assert!(error.contains("chmod g-w"), "{error}");
+            assert!(
+                error.contains("ssh.allow_group_writable_config = true"),
+                "{error}"
+            );
+        }
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+}
+
 #[test]
 fn discovery_keeps_valid_aliases_after_a_malformed_token_candidate() {
     let (root, config) = fixture("Include by-name/%n.conf\n");

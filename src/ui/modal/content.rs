@@ -21,6 +21,7 @@ pub struct Row<T> {
     pub trailing: Option<String>,
     status: Option<String>,
     label: Option<String>,
+    prefix_start: Option<usize>,
     focused: bool,
     single_line: bool,
     editor: Option<(usize, bool)>,
@@ -41,6 +42,7 @@ impl<T: Clone> Row<T> {
             trailing: None,
             status: None,
             label: None,
+            prefix_start: None,
             focused: false,
             single_line: false,
             editor: None,
@@ -62,11 +64,12 @@ impl<T: Clone> Row<T> {
     pub fn field(label: &str, value: &str, target: T, focused: bool) -> Self {
         Self {
             text: value.into(),
-            role: Role::Value,
+            role: Role::Input,
             field: Some(target),
             trailing: None,
             status: None,
             label: Some(format!("{label}: ")),
+            prefix_start: None,
             focused,
             single_line: false,
             editor: None,
@@ -103,6 +106,15 @@ impl<T: Clone> Row<T> {
         self
     }
 
+    /// Keep a read-only prefix outside the editor and its scrolling viewport.
+    pub(crate) fn field_prefix(mut self, prefix: &str) -> Self {
+        if let Some(label) = &mut self.label {
+            self.prefix_start = Some(label.len());
+            label.push_str(&super::super::clean(prefix));
+        }
+        self
+    }
+
     /// Structured left filename/result label and indivisible right value.
     pub fn file(name: String, size: String) -> Self {
         Self {
@@ -112,6 +124,7 @@ impl<T: Clone> Row<T> {
             trailing: Some(size),
             status: None,
             label: None,
+            prefix_start: None,
             focused: false,
             single_line: false,
             editor: None,
@@ -157,8 +170,7 @@ impl<T: Clone> Row<T> {
                 .as_ref()
                 .is_some_and(|label| super::width(label) + 2 > width)
             {
-                let label = Self::styled(self.label.take().unwrap(), Role::Label);
-                let mut rows = label.wrap(width);
+                let mut rows = self.wrapped_field_label(width);
                 rows.push(self);
                 return rows;
             }
@@ -180,11 +192,30 @@ impl<T: Clone> Row<T> {
                 trailing: None,
                 status: None,
                 label: None,
+                prefix_start: None,
                 focused: false,
                 single_line: false,
                 editor: None,
             })
             .collect()
+    }
+
+    fn wrapped_field_label(&mut self, width: u16) -> Vec<Self> {
+        let label = self.label.take().unwrap();
+        let mut rows = Self::styled(label, Role::Label).wrap(width);
+        // Split styles after wrapping so a long endpoint keeps the same line breaks.
+        if let Some(mut remaining) = self.prefix_start.take() {
+            for row in &mut rows {
+                if remaining >= row.text.len() {
+                    remaining -= row.text.len();
+                } else {
+                    row.label = Some(row.text.drain(..remaining).collect());
+                    row.role = Role::Value;
+                    remaining = 0;
+                }
+            }
+        }
+        rows
     }
 
     fn wrap_value(mut self, width: u16) -> Vec<Self> {
@@ -280,12 +311,18 @@ impl<T: Clone> Row<T> {
     }
 
     fn field_line(&self, width: u16, theme: &Theme) -> Line<'static> {
-        let label = self.label.clone().unwrap_or_default();
+        let mut label = self.label.clone().unwrap_or_default();
         let available = width.saturating_sub(super::width(&label));
         let (position, _) = self.editor.unwrap_or((self.text.len(), false));
         let (mut line, _) = super::super::text_input::value(&self.text, position, available, theme);
         for span in &mut line.spans {
             span.style = theme.style(self.role);
+        }
+        if let Some(start) = self.prefix_start {
+            line.spans.insert(
+                0,
+                Span::styled(label.split_off(start), theme.style(Role::Value)),
+            );
         }
         line.spans
             .insert(0, Span::styled(label, theme.style(Role::Label)));

@@ -158,7 +158,7 @@ async fn remote_metadata_popup_requests_server_canonical_path() {
     let output = home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", "\x1b[F\x1bo"),
+        ("SSH files", "\x1b[F\x1bo"),
         ("canonical-metadata-marker", "\x1b"),
         ("other-local", "q"),
     ]);
@@ -191,7 +191,7 @@ async fn remote_git_ignore_display_uses_the_existing_cycle_control() {
     home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", "i"),
+        ("SSH files", "i"),
         ("1 items", "i"),
         ("3 items", "q"),
     ]);
@@ -223,7 +223,7 @@ async fn switching_git_ignore_to_off_releases_the_only_slot_before_navigation() 
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     super::ignore::wait_for_rule_open(&mut reads).await;
     browser.send(b"i");
@@ -269,7 +269,7 @@ async fn stored_ssh_hosts_use_literal_endpoints_and_prompt_for_secrets() {
         ("Authentication", "\x1bOR"),
         ("work fixture", "work\r"),
         ("Password", &password),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     assert_eq!(fs::read_to_string(definitions).unwrap(), definition);
     assert_eq!(
@@ -292,7 +292,7 @@ async fn first_use_approval_persists_trust_and_history_for_a_verified_reconnect(
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
         ("Verify SSH host", "\x1b[D\r"),
-        ("SSH read-only", "\x1bs"),
+        ("SSH files", "\x1bs"),
         ("Connected to", "\t\t\r"),
         ("Returned to the local directory", "q"),
     ]);
@@ -327,7 +327,7 @@ fn assert_hashed_reconnect(home: &Home) {
         ("SSH hosts", "127.0.0.1\r"),
         (&home.endpoint, "\t\x1b[C\x1bOS"),
         ("Search:", "fixture\r\r"),
-        ("SSH read-only", "ys"),
+        ("SSH files", "ys"),
         ("Relative-path base set", "\x1bl"),
         ("Go to directory", "\x1b[H\r"),
         ("root-marker", "\x1b[Byhr"),
@@ -368,7 +368,7 @@ async fn failed_first_listing_keeps_local_panes_and_does_not_record_the_endpoint
         ("Verify SSH host", "\t\r"),
         ("SFTP subsystem", "\t\t\t\rq"),
     ]);
-    assert!(!rendered_contains(&transcript, "SSH read-only"));
+    assert!(!rendered_contains(&transcript, "SSH files"));
     assert!(rendered_contains(&transcript, "other-local"));
     assert!(!home.history().exists());
     assert!(!home.known_hosts().exists());
@@ -432,7 +432,7 @@ fn abort_pending_dialogue(home: &Home, received: &mut mpsc::UnboundedReceiver<Ev
     writer.write_all(b"\t\rq").unwrap();
     writer.flush().unwrap();
     tty.drive(&[], deadline, &mut transcript, false).unwrap();
-    assert!(!String::from_utf8_lossy(&transcript).contains("SSH read-only"));
+    assert!(!String::from_utf8_lossy(&transcript).contains("SSH files"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -505,7 +505,7 @@ async fn missing_private_key_is_reported_after_host_verification_without_recordi
         ("Could not load SSH private key", "\t\t\t\t\t\rq"),
     ]);
     assert!(!rendered_contains(&transcript, "Verify SSH host"));
-    assert!(!rendered_contains(&transcript, "SSH read-only"));
+    assert!(!rendered_contains(&transcript, "SSH files"));
     assert!(!home.history().exists());
     let _ = peer.server_finished().await;
 }

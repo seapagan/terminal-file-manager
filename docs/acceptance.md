@@ -1,5 +1,70 @@
 # Acceptance gates
 
+## M4 accepted
+
+On 1 January 2027 the maintainer formally accepted M4 at
+[`5a6e5c0`](https://github.com/seapagan/terminal-file-manager/commit/5a6e5c0d4c7cd3bb8d77d1a67abe4b1edc337452)
+on [PR #22](https://github.com/seapagan/terminal-file-manager/pull/22).
+Practical testing passed on Linux and Windows. The maintainer deferred
+manual macOS testing. The macOS results below cover automated tests only.
+
+All 23 hosted checks passed at that commit, including both Codacy checks.
+[Native Rust CI](https://github.com/seapagan/terminal-file-manager/actions/runs/53139285310)
+and [SSH interoperability](https://github.com/seapagan/terminal-file-manager/actions/runs/53139285457)
+passed on all three platforms. The long-path dialog test passed on Linux and
+macOS. The hosted container job ran the SSH smoke suite.
+
+| Native Rust job | Passed | Skipped | Practical testing |
+| --- | ---: | ---: | --- |
+| Linux | 2,293 | 27 | Passed |
+| macOS | 2,263 | 28 | Deferred |
+| Windows | 2,214 | 29 | Passed |
+
+[M7 will investigate Windows performance before v1](../TODO.md#m7-windows-navigation-and-ownership-performance-pre-v1).
+The ownership column filled in progressively in both name and numeric-ID
+modes. Navigation also felt slower. Neither observation blocks M4 acceptance.
+
+### M4 implementation and automated verification accepted
+
+The maintainer accepted M4-8 at GPG-signed and signed-off `5bee960`, including
+the Unix SSH configuration permission correction. All 23 published hosted
+checks passed. Independent measurement from the combined hosted coverage
+artifact covered 98.14% of changed M4 lines and 100% of the correction.
+The full Docker matrix passed 100 scenarios, and the writable native matrix
+passed 64 scenarios across Linux, macOS and Windows.
+
+### Architectural remediation accepted
+
+The maintainer accepted the remediation baseline on 15 December 2026.
+The maintainer formally accepted A5 and the complete Astra architectural
+remediation at `c80066189aeeb1ba32b9c2b54a7f8951226ec820`. All ten re-review
+findings are resolved or have accepted dispositions. All 38 applicable
+hosted checks passed, with two intentional skips. Combined native coverage
+reached 96.67% of lines and 94.43% of functions. The queued destructive-preview
+depth regression passed in debug builds on Linux, macOS and Windows.
+Both writable native SSH matrices passed, including the APFS and NTFS
+Keep-both checks. [Native SSH](https://github.com/seapagan/terminal-file-manager/actions/runs/52156050735) ·
+[Disposable-account native SSH](https://github.com/seapagan/terminal-file-manager/actions/runs/52156053064) ·
+[Combined coverage](https://github.com/seapagan/terminal-file-manager/actions/runs/52156029179/artifacts/17995209762)
+
+### Transfer dialog checks
+
+Independent review and remediation closed at `6f95fd6`. The following
+checks cover Copy, Move and retry after the dialog refinements:
+
+- Short forms start around 68 columns where space permits. Longer content
+  can expand the dialog, normally up to 75% of the terminal width. On narrow
+  terminals, check wrapping, scrolling, the cursor and button hit areas.
+- SSH **From** and **To** show one path each, including the login, host and
+  port. Editing or clearing **To** changes only the directory. Changing the
+  destination with F3 updates the endpoint. Retry keeps both approved paths.
+- Check the **Route** and **Verification** rows. F2 and F4 should not move
+  the dialog when the new labels fit. Help and the README explain client
+  uploads, downloads and SHA-256 rereads, without extra rows in the dialog.
+- Shift cannot bypass required route approval. Keyboard and mouse approval
+  must stay disabled if the endpoints, route, verification or selection
+  cannot be reviewed. Resize and confirm that the same request can proceed.
+
 ## M3 accepted and merged — 8 December 2026
 
 The maintainer formally accepted secure, read-only SSH/SFTP browsing and its
@@ -1637,10 +1702,10 @@ do not establish execution on those older systems. No public release exists yet.
 | M1 (merged) | Local panes, raw identity, natural sorting, selection/filters, key protocol and terminal lifecycle; Unix PTY and Windows ConPTY, resize and restored state |
 | M2 (accepted and merged) | Shared operation planner/conflicts, two-job queue, staging/commit/source-removal and restricted Trash; race/fault/cancel/uncertainty/source-preservation tests |
 | M3 (accepted and merged) | Embedded byte-preserving SFTP; trust/auth/config, opaque handles, short writes/acknowledged close, bounded pooling/teardown and native clients with real isolated server fixtures |
-| M4 (implementation pending) | Local/SSH transfer and explicit labelled client relay; validation, honest sent-request uncertainty, safe retry/removal; no genuine direct route |
+| [M4 (accepted)](#m4-accepted) | Local and SSH transfers, explicit client relay, remote file operations and supported remote Trash. Jobs distinguishes unfinished work from uncertain outcomes. |
 | M5 | Navigation/history/bookmarks, optional zoxide/fzf/clipboard/shell integration; missing capabilities, exact payloads, isolation, no implicit shell configuration changes |
 | M6 | Bounded incremental viewer, recursive filename search and directory comparison; huge files/lines, decoder/range boundaries, cancellation and incomplete/error results |
-| M7 | Full UX/native compatibility, settings/key conflicts, colour/monochrome policy and representative terminals/multiplexers |
+| M7 | Full UX/native compatibility, settings/key conflicts, colour/monochrome policy, representative terminals/multiplexers and [Windows navigation and ownership performance](../TODO.md#m7-windows-navigation-and-ownership-performance-pre-v1) before v1 |
 | M8 | All v1 acceptance, eight artifacts/installers/native ABI, measured budgets, immutable publishing rehearsal and separately authorized production publication |
 
 No future seam constitutes a passing feature test. Restricted Trash remains
@@ -2137,9 +2202,8 @@ below half the logical size to at least half, still fail before commit. The
 1 MiB-plus-one Copy/Move fixtures verify length, every byte and checksum;
 existing native sparse-hole, trailing-zero, cancellation and retention tests
 remain. These checks do not promise identical extent maps or universal
-compression preservation. NTFS-compressed sources now receive an explicit
-preflight refusal; the [pre-v1 compatibility task](../TODO.md#ntfs-compressed-transfers)
-requires native compression/allocation preservation before enabling them.
+compression preservation. At this M2 checkpoint, TFM refused NTFS-compressed
+sources during preflight.
 
 The final allocation correction replaces the half-size and full-size thresholds
 with a direct growth limit for sources allocated below their logical length:
@@ -2148,7 +2212,8 @@ Dense sources retain their existing bypass for native preallocation differences.
 This also refuses intermediate expansion, including 600 KiB
 to 900 KiB for a 1 MiB file. Deterministic regressions cover unchanged and reduced
 allocation, the exact 64 KiB boundary, one byte beyond it, full expansion and
-counts near `u64::MAX`. The NTFS-compression preflight refusal remains unchanged.
+counts near `u64::MAX`. The [current transfer policy](../README.md#work-with-files)
+allows NTFS-compressed files to be copied or moved as logical bytes.
 
 The first signed state/UI commit passed unchanged clean Rust 1.95.0 full local
 verification, including mandatory xwin check, Clippy and build: 458 Linux tests

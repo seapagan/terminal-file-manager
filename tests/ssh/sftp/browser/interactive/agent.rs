@@ -61,7 +61,7 @@ async fn continues_after_refused_agent_signature(
     home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", "lab\t\x1b[C\x1b[C\x1b[C\r"),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     assert_eq!(
         offers.try_recv().unwrap().key_data(),
@@ -109,7 +109,7 @@ pub(crate) async fn explicit_agent_does_not_offer_a_disk_identity() {
     home.run(&[
         ("local-marker", "\x1bs"),
         ("Authentication", "lab\t\x1b[C\x1b[C\x1b[C\r"),
-        ("SSH read-only", "q"),
+        ("SSH files", "q"),
     ]);
     let offered: Vec<_> = std::iter::from_fn(|| offers.try_recv().ok()).collect();
     let offered: Vec<_> = offered.iter().map(|key| key.key_data()).collect();

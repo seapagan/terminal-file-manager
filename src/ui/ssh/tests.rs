@@ -318,11 +318,17 @@ fn connection_details_show_verified_zoxide_and_unverified_trash() {
         trash_put: true,
         gio: false,
     }));
+    let narrow = session::rows(&dialog, 27);
+    assert!(narrow.iter().any(|row| row.text.contains("unverified")));
+    assert!(narrow.iter().any(|row| row.text.contains("selected paths")));
     let area = Rect::new(0, 0, 100, 24);
     let layout = layout(&dialog, area);
     for colors in [ColorLevel::Ansi16, ColorLevel::NoColor] {
         let theme = Theme::new(colors);
         let rows = connection_cells(&layout, area, &theme);
+        assert!(rows.iter().any(|(text, _)| {
+            text.contains("Trash is checked for the selected paths before approval.")
+        }));
         for (label, value, role) in [
             ("zoxide", "available", Role::Status),
             ("Trash", "candidate found, unverified", Role::Label),

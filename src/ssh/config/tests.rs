@@ -7,6 +7,7 @@ mod null_trust;
 mod paths;
 mod route_compatibility;
 mod security;
+mod symlink;
 #[cfg(windows)]
 mod windows;
 
@@ -33,6 +34,7 @@ fn fixture(body: &str) -> (tempfile::TempDir, Config) {
         system: None,
         vendor: None,
         local_user: "local".into(),
+        allow_group_writable_config: false,
     };
     (root, config)
 }
@@ -400,7 +402,7 @@ fn bracketed_ipv6_hops_reject_suffixes_except_valid_ports() {
 
 #[cfg(unix)]
 #[test]
-fn rejects_group_or_other_writable_config_and_include_targets() {
+fn rejects_world_writable_config_and_include_targets() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     let (root, config) = fixture("Include linked\n");
@@ -410,7 +412,7 @@ fn rejects_group_or_other_writable_config_and_include_targets() {
     symlink(&target, ssh.join("linked")).unwrap();
     assert_eq!(config.aliases().unwrap().aliases, ["isolated"]);
 
-    for (path, mode) in [(ssh.join("config"), 0o664), (target, 0o646)] {
+    for (path, mode) in [(ssh.join("config"), 0o666), (target, 0o646)] {
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         let error = config
             .resolve_route("isolated", &Auth::Agent)

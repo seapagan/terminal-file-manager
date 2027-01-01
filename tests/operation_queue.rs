@@ -66,18 +66,17 @@ fn two_running_jobs_leave_a_third_queued_and_cancel_it_without_mutation() {
 fn independent_directory_copies_both_reach_conflict_before_either_is_released() {
     let root = tempfile::tempdir().unwrap();
     let mut queue = Queue::new().unwrap();
-    let mut ids = Vec::new();
-    for name in ["a", "b"] {
+    let plans = ["a", "b"].map(|name| {
         let source = root.path().join(name);
         let target = root.path().join(format!("target-{name}"));
         fs::create_dir(&source).unwrap();
         fs::write(source.join("file"), "incoming").unwrap();
         fs::create_dir_all(target.join(name)).unwrap();
         fs::write(target.join(name).join("file"), "previous").unwrap();
-        let plan = Plan::paths(Operation::Copy, vec![source], Some(target)).unwrap();
-        ids.push(queue.submit(plan, Options::default()).unwrap());
-    }
-    let replies = waiting_conflicts(&mut queue, [ids[0], ids[1]]);
+        Plan::paths(Operation::Copy, vec![source], Some(target)).unwrap()
+    });
+    let ids = plans.map(|plan| queue.submit(plan, Options::default()).unwrap());
+    let replies = waiting_conflicts(&mut queue, ids);
     for reply in replies {
         reply.send(Decision::Skip).unwrap();
     }
@@ -175,18 +174,65 @@ fn dropping_the_queue_cancels_and_joins_actual_workers() {
 
 fn waiting_conflicts(
     queue: &mut Queue,
-    ids: [u64; 2],
+    ids: impl AsRef<[u64]>,
 ) -> Vec<std::sync::mpsc::SyncSender<Decision>> {
+    let ids = ids.as_ref();
     let mut replies = Vec::new();
-    while replies.len() < 2 {
-        match queue.next(Duration::from_secs(5)).expect("worker event") {
+    while replies.len() < ids.len() {
+        match queue.next(Duration::from_secs(5)).unwrap_or_else(|| {
+            panic!(
+                "only {} of {} jobs reached conflict",
+                replies.len(),
+                ids.len()
+            )
+        }) {
             Update::Conflict { id, reply, .. } => {
                 assert!(ids.contains(&id));
                 replies.push(reply);
             }
             Update::Started { id } => assert!(ids.contains(&id)),
+            Update::Finished { id, record } => {
+                panic!("job {id} finished before conflict: {record:?}")
+            }
             _ => {}
         }
     }
     replies
+}
+
+#[test]
+fn startup_concurrency_controls_independent_workers_waiting_on_conflicts() {
+    use terminal_file_manager::settings::Settings;
+
+    assert_eq!(Settings::parse("").unwrap().operation_concurrency.get(), 2);
+    assert!(Settings::parse("operation_concurrency = 0").is_err());
+    assert!(Settings::parse("operation_concurrency = 1000").is_ok());
+
+    for limit in [1, 3] {
+        let root = tempfile::tempdir().unwrap();
+        let settings = Settings::parse(&format!("operation_concurrency = {limit}")).unwrap();
+        let mut queue = Queue::with_concurrency(settings.operation_concurrency).unwrap();
+        let ids: Vec<_> = (0..=limit)
+            .map(|i| {
+                queue
+                    .submit(conflict(root.path(), &i.to_string()), Options::default())
+                    .unwrap()
+            })
+            .collect();
+        let replies = waiting_conflicts(&mut queue, &ids[..limit]);
+        queue.cancel(ids[limit]);
+        loop {
+            if let Update::Finished { id, record } = queue
+                .next(Duration::from_secs(5))
+                .expect("queued cancellation")
+            {
+                assert_eq!(id, ids[limit]);
+                assert_eq!(record.entries[0].outcome, Outcome::Cancelled);
+                break;
+            }
+        }
+        for reply in replies {
+            reply.send(Decision::Skip).unwrap();
+        }
+    }
 }

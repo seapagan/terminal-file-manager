@@ -53,6 +53,12 @@ impl Geometry {
         })
     }
 
+    pub(crate) fn operation_page_height(&self) -> isize {
+        self.operation_layout
+            .as_ref()
+            .map_or(0, |layout| layout.body.height as isize)
+    }
+
     pub(crate) fn operation_scroll_contains(&self, column: u16, row: u16) -> bool {
         self.operation_layout
             .as_ref()

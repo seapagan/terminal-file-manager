@@ -95,10 +95,10 @@ fn cancelling_at_a_conflict_stops_subsequent_operands() {
         1,
         "later operands must not be dispatched"
     );
-    assert_eq!(record.entries[0].source, root.path().join("a"));
+    assert_eq!(record.entries[0].source, root.path().join("a").into());
     assert_eq!(
         record.entries[0].destination,
-        Some(root.path().join("target/a"))
+        Some(root.path().join("target/a").into())
     );
     assert_eq!(record.entries[0].bytes, 0);
     assert!(record.entries[0].recovery.is_none());

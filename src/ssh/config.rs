@@ -32,6 +32,7 @@ pub(crate) struct Direct {
     pub auth_policy: AuthPolicy,
     pub key_policy: KeyPolicy,
     pub preferred: russh::Preferred,
+    pub symlink_order: Option<String>,
 }
 
 impl Direct {
@@ -73,6 +74,7 @@ impl Direct {
             &other.auth_policy,
             &other.key_policy,
         ) && transport(&self.preferred) == transport(&other.preferred)
+            && self.symlink_order == other.symlink_order
     }
 }
 
@@ -112,6 +114,7 @@ pub(crate) struct Config {
     system: Option<PathBuf>,
     vendor: Option<PathBuf>,
     local_user: String,
+    allow_group_writable_config: bool,
 }
 
 #[derive(Debug)]
@@ -121,7 +124,7 @@ pub(crate) struct HostDiscovery {
 }
 
 impl Config {
-    pub(crate) fn local(home: &Path) -> io::Result<Self> {
+    pub(crate) fn local(home: &Path, allow_group_writable_config: bool) -> io::Result<Self> {
         #[cfg(unix)]
         let local_user = nix::unistd::User::from_uid(nix::unistd::getuid())?
             .ok_or_else(|| invalid("Could not determine the local SSH user"))?
@@ -134,6 +137,7 @@ impl Config {
             system: trust::system_directory(),
             vendor: cfg!(target_os = "linux").then(|| PathBuf::from("/usr/etc/ssh")),
             local_user,
+            allow_group_writable_config,
         })
     }
 
@@ -152,7 +156,13 @@ impl Config {
         routed: bool,
         overrides: (Option<&str>, Option<&str>),
     ) -> io::Result<read::Reader<'_>> {
-        let mut reader = read::Reader::new(&self.home, &self.local_user, host, overrides);
+        let mut reader = read::Reader::new(
+            &self.home,
+            &self.local_user,
+            host,
+            overrides,
+            self.allow_group_writable_config,
+        );
         reader.draft = draft;
         if routed {
             reader.options.suppress_nested_routing();
@@ -271,6 +281,7 @@ impl Config {
             auth_policy: opts.auth_policy(),
             key_policy: KeyPolicy::read(&opts)?,
             preferred: algorithms::preferences(&opts)?,
+            symlink_order: opts.value("sftpsymlinkorder").map(str::to_owned),
             files,
             require_known: opts.value("stricthostkeychecking") == Some("yes"),
         })

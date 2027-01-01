@@ -168,12 +168,13 @@ container engine:
 .\tests\fixtures\ssh\run.ps1 debian
 ```
 
-Smoke is the default and covers Debian OpenSSH, AsyncSSH and SFTPGo. Full
-runs 65 scenarios across all nine servers, including Debian MFA and ProxyJump.
-Pick a single server from
-[images.csv](tests/fixtures/ssh/images.csv). Arch requires AMD64 emulation on
-ARM64 Docker engines. See the [fixture guide](tests/fixtures/ssh/README.md) for
-isolation, native fixture prerequisites and the interactive SSH/TOTP walkthrough.
+Smoke is the default and covers Debian OpenSSH, AsyncSSH and SFTPGo 2.8.
+Use `full` for every server in [images.csv](tests/fixtures/ssh/images.csv),
+or pass a server name to run just that row. Debian includes a two-server
+relay, MFA and ProxyJump. Use `debian-trash` for the Debian Trash checks alone.
+Arch requires AMD64 emulation on ARM64 Docker engines. See the
+[fixture guide](tests/fixtures/ssh/README.md) for isolation, native fixture
+prerequisites and the interactive SSH/TOTP walkthrough.
 
 ### Native client and server
 

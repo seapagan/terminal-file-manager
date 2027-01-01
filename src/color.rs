@@ -34,6 +34,7 @@ pub enum Role {
     Label,
     Muted,
     Value,
+    Input,
     Key,
     HelpReference,
     Status,
@@ -384,6 +385,7 @@ fn time_palette_index(age: Duration) -> u8 {
 fn role_accent(role: Role) -> Option<AnsiColor> {
     match role {
         Role::Header | Role::Link | Role::Label | Role::Key | Role::Hidden => Some(AnsiColor::Cyan),
+        Role::Input => Some(AnsiColor::BrightYellow),
         Role::Muted => Some(AnsiColor::BrightBlack),
         Role::Status | Role::Attribute | Role::HelpReference | Role::Addition => {
             Some(AnsiColor::Green)

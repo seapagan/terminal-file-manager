@@ -55,7 +55,7 @@ fn an_unknown_outcome_blocks_retry_and_safe_exit_without_freezing_the_manager() 
     assert!(controller.app.operations.waiting_exit.is_none());
     assert!(controller.app.status.contains("unknown"));
     let job = &controller.app.operations.history[0];
-    assert!(job.plan.retry(job.record.as_ref().unwrap()).is_err());
+    assert!(job.plan.retry(job.record.as_deref().unwrap()).is_err());
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn a_native_trash_safety_incident_blocks_retry_exit_and_reconciliation() {
     finish(&mut controller, Outcome::SafetyIncident);
     assert!(!controller.quit);
     let job = &controller.app.operations.history[0];
-    let record = job.record.as_ref().unwrap();
+    let record = job.record.as_deref().unwrap();
     assert!(record.unresolved());
     assert!(job.plan.retry(record).is_err());
     let reconciled =

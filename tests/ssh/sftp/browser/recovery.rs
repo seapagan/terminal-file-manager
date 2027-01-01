@@ -43,7 +43,7 @@ async fn exhausted_recovery_leaves_the_listing_and_supports_manual_reconnect() {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &key(&home)),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     completed_listing(&mut listings, "initial", HOME).await;
     proxy.change(Route::Reject);
@@ -80,7 +80,7 @@ async fn cancelling_recovery_leaves_the_local_pane_available() {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &key(&home)),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     proxy.change(Route::Reject);
     browser.until(&[
@@ -103,7 +103,7 @@ async fn live_host_revocation_stops_automatic_recovery() {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &key(&home)),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     fs::write(
         home.known_hosts(),
@@ -126,7 +126,7 @@ async fn password_recovery_prompts_for_credentials_and_reuses_the_pane() {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &home.password()),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     proxy.change(Route::Relay);
     let password = format!("{PASSWORD}\r");
@@ -147,11 +147,11 @@ async fn an_idle_unresponsive_transport_recovers_once_for_both_panes() {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &key(&home)),
-        ("SSH read-only", "\x1bl"),
+        ("SSH files", "\x1bl"),
         ("Go to directory", "\x1b[H\r"),
         ("root-marker", "\t\x1bs"),
         ("Authentication", &key(&home)),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     for path in [HOME, b"/", HOME] {
         completed_listing(&mut listings, "initial", path).await;
@@ -231,7 +231,7 @@ async fn a_trust_once_connection_requires_confirmation_again_after_loss() {
         ("local-marker", "\x1bs"),
         ("Authentication", &key(&home)),
         ("Verify SSH host", "\t\r"),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     proxy.change(Route::Relay);
     browser.until(&[("SSH host trust requires confirmation", "")]);
@@ -255,7 +255,7 @@ async fn a_removed_private_key_stops_recovery_at_the_first_authentication_failur
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &key(&home)),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     fs::remove_file(home.root.path().join(".ssh/fixture-identity")).unwrap();
     proxy.change(Route::Relay);
@@ -295,7 +295,7 @@ async fn destination_recovery_never_offers_a_replacement_private_key() {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &key(&home)),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     let original = tokio::time::timeout(LIMIT, offers.recv())
         .await
@@ -339,7 +339,7 @@ async fn disconnecting_the_last_pane_retires_its_pending_recovery() {
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &key(&home)),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     proxy.change(Route::Reject);
     browser.until(&[
@@ -370,7 +370,7 @@ pub(crate) async fn agent_reauthenticates_after_transport_loss(
     browser.until(&[
         ("local-marker", "\x1bs"),
         ("Authentication", &form),
-        ("SSH read-only", ""),
+        ("SSH files", ""),
     ]);
     // Move the accepted first key behind a different key the server also accepts.
     let original = fixture_key(3);

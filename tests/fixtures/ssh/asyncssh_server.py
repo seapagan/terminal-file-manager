@@ -47,7 +47,12 @@ class _Files(asyncssh.SFTPServer):
 
 async def _main() -> None:
     # Keep the root-owned denied directory inaccessible to the fixture server.
-    os.chown(HOME / "suite/staging", UNPRIVILEGED, UNPRIVILEGED)
+    for path in (
+        "suite/staging",
+        "suite/staging/transfers",
+        "suite/staging/transfers/partial-tree",
+    ):
+        os.chown(HOME / path, UNPRIVILEGED, UNPRIVILEGED)
     os.chown(HOME / "suite/plain-file", -1, UNPRIVILEGED)
     os.setgroups([])
     os.setgid(UNPRIVILEGED)

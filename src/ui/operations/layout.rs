@@ -1,6 +1,7 @@
 use super::{OperationControl, OperationTarget, actions, content};
 use crate::{
     app::App,
+    operations::Dialog,
     ui::modal::{self, actions::Action},
 };
 use ratatui::layout::Rect;
@@ -30,6 +31,7 @@ impl Layout {
     }
 
     fn dialog(app: &App, terminal: Rect) -> Self {
+        let (terminal, minimum) = dialog_bounds(app, terminal);
         let rows = content::rows(app);
         let header = content::header(app);
         let footer = content::footer(app);
@@ -39,8 +41,7 @@ impl Layout {
             help: true,
             content_width: desired_width(&rows, terminal.width)
                 .max(desired_width(&header, terminal.width))
-                .max(footer_width(app, &footer, terminal.width))
-                .max(summary_width(app)),
+                .max(minimum),
             pinned_rows: 0,
             footer_rows: 0,
             actions: &buttons,
@@ -68,6 +69,7 @@ impl Layout {
         }
         let complete =
             shell.footer.height == spec.footer_rows && shell.pinned.height == spec.pinned_rows;
+        guard_transfer(app, &mut shell, complete);
         let title_visible = title_visible(app, shell.outer);
         guard_approval(
             app,
@@ -101,14 +103,19 @@ impl Layout {
     }
 }
 
-fn footer_width(app: &App, rows: &[content::Row], width: u16) -> usize {
-    let measured = desired_width(rows, width);
-    let summary = summary_width(app);
-    if summary > 0 {
-        measured.min(summary)
-    } else {
-        measured
+fn dialog_bounds(app: &App, terminal: Rect) -> (Rect, usize) {
+    if !matches!(
+        app.operations.dialog,
+        Some(Dialog::Operation(_) | Dialog::TransferRetry { .. })
+    ) {
+        return (terminal, 0);
     }
+    // Let warnings wrap instead of widening the form. Reserve the shell’s two outside
+    // margins here and exclude the four border/padding cells from the content budget.
+    const DEFAULT_WIDTH: u16 = 68;
+    let limit = ((u32::from(terminal.width) * 3 / 4) as u16).max(DEFAULT_WIDTH);
+    let bounds = crate::ui::centered(terminal, limit + 2, terminal.height);
+    (bounds, usize::from(DEFAULT_WIDTH - 4))
 }
 
 fn add_divider(
@@ -117,11 +124,7 @@ fn add_divider(
     header: &mut Vec<content::Row>,
     width: u16,
 ) -> bool {
-    let divider = !rows.is_empty()
-        && matches!(
-            app.operations.dialog,
-            Some(crate::operations::Dialog::Operation(_))
-        );
+    let divider = !rows.is_empty() && matches!(app.operations.dialog, Some(Dialog::Operation(_)));
     if divider {
         header.push(content::Row::styled(
             "─".repeat(usize::from(width)),
@@ -129,6 +132,22 @@ fn add_divider(
         ));
     }
     divider
+}
+
+fn guard_transfer(app: &App, shell: &mut modal::Layout<OperationTarget>, complete: bool) {
+    let review = matches!(app.operations.dialog, Some(Dialog::TransferRetry { .. }))
+        || app
+            .transfer
+            .form
+            .as_ref()
+            .is_some_and(|form| form.requires_route_approval());
+    if review && (!complete || shell.body.height == 0) {
+        for button in &mut shell.actions {
+            if button.action.key == crossterm::event::KeyCode::Enter {
+                button.action.enabled = false;
+            }
+        }
+    }
 }
 
 fn guard_approval(
@@ -221,19 +240,8 @@ fn desired_width(rows: &[content::Row], terminal_width: u16) -> usize {
     widest
 }
 
-fn summary_width(app: &App) -> usize {
-    if matches!(&app.operations.dialog, Some(crate::operations::Dialog::Operation(dialog)) if matches!(dialog.plan.operation, crate::operations::Operation::Trash | crate::operations::Operation::Delete))
-    {
-        usize::from(modal::width(
-            "| Counting recursively… confirmation disabled",
-        ))
-    } else {
-        0
-    }
-}
-
 fn title_visible(app: &App, outer: Rect) -> bool {
-    !matches!(&app.operations.dialog, Some(crate::operations::Dialog::Operation(d))
+    !matches!(&app.operations.dialog, Some(Dialog::Operation(d))
         if d.plan.operation == crate::operations::Operation::Delete)
         || (outer.height >= 3 && modal::width(content::title(app)) <= outer.width.saturating_sub(3))
 }

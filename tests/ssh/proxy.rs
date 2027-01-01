@@ -123,6 +123,7 @@ use std::time::{Duration, Instant};
 
 pub(super) struct Browser {
     tty: terminal_driver::Session,
+    script: terminal_driver::Script,
     transcript: Vec<u8>,
     deadline: Instant,
 }
@@ -137,36 +138,41 @@ impl Browser {
         restoration: &'static [u8],
         budget: Duration,
     ) -> Self {
+        let tty = terminal_driver::Session::open_with_restoration(command, restoration).unwrap();
         Self {
-            tty: terminal_driver::Session::open_with_restoration(command, restoration).unwrap(),
+            script: tty.script(),
+            tty,
             transcript: Vec::new(),
             deadline: Instant::now() + budget,
         }
     }
 
     pub fn until(&mut self, steps: &[(&str, &str)]) {
-        let mut script = self.tty.script();
-        while script.step < steps.len() {
+        // A later script can observe a partial redraw of the same screen.
+        self.script.step = 0;
+        while self.script.step < steps.len() {
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             assert!(
                 !remaining.is_zero(),
-                "waiting for {:?}; output: {}",
-                steps.get(script.step),
-                String::from_utf8_lossy(
-                    &self.transcript[self.transcript.len().saturating_sub(4096)..]
-                ),
+                "waiting for marker {:?}; terminal tail: {:?}",
+                steps.get(self.script.step).map(|(marker, _)| marker),
+                self.tail(),
             );
+            let eof = self
+                .tty
+                .read_step(
+                    remaining.min(Duration::from_millis(20)),
+                    &mut self.script,
+                    steps,
+                    &mut self.transcript,
+                    false,
+                )
+                .unwrap();
             assert!(
-                !self
-                    .tty
-                    .read_step(
-                        remaining.min(Duration::from_millis(20)),
-                        &mut script,
-                        steps,
-                        &mut self.transcript,
-                        false
-                    )
-                    .unwrap()
+                !eof,
+                "PTY ended before step {:?}; terminal tail: {:?}",
+                steps.get(self.script.step).map(|(marker, _)| marker),
+                self.tail(),
             );
         }
     }
@@ -179,8 +185,22 @@ impl Browser {
     }
 
     pub fn finish(mut self, steps: &[(&str, &str)]) {
-        self.tty
-            .drive(steps, self.deadline, &mut self.transcript, false)
-            .unwrap();
+        self.script.step = 0;
+        if let Err(error) = self.tty.drive_script(
+            &mut self.script,
+            steps,
+            self.deadline,
+            &mut self.transcript,
+            false,
+        ) {
+            panic!(
+                "PTY session failed: {error}; terminal tail: {:?}",
+                self.tail()
+            );
+        }
+    }
+    fn tail(&self) -> std::borrow::Cow<'_, str> {
+        let start = self.transcript.len().saturating_sub(4096);
+        String::from_utf8_lossy(&self.transcript[start..])
     }
 }

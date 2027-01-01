@@ -101,6 +101,8 @@ fn command_details_share_the_primary_rows_mouse_target_and_keep_exact_keys() {
     assert_eq!(area.height, 2);
     let target = p.hits[index].target;
     let b = draw(&c, bounds, ColorLevel::TrueColor);
+    let input = Theme::new(ColorLevel::TrueColor).style(Role::Input);
+    assert_eq!(b[(p.query.x + 8, p.query.y)].fg, input.fg.unwrap());
     assert!(row(&b, area).contains("Create directory"));
     let details = Rect::new(area.x, area.y + 1, area.width, 1);
     assert!(row(&b, details).contains(&p.hits[index].keys));

@@ -12,6 +12,13 @@ mod notifications;
 mod operation_dialog;
 mod operation_exit;
 mod operation_jobs;
+pub(crate) use operation_jobs::{conflict_disabled, conflict_shortcut};
+mod operation_mutation;
+pub(crate) use operation_mutation::{
+    escaped_rename, operation_name_error, remote_directory_rename,
+};
+mod operation_transfer;
+mod operation_trash;
 mod operations;
 mod path_copy;
 mod path_navigation;

@@ -40,7 +40,7 @@ fn finish(controller: &mut Controller, id: u64, outcome: Outcome) {
         id,
         record: Record {
             entries: vec![EntryResult {
-                source: source.local_path().clone(),
+                source: source.local_path().clone().into(),
                 kind: source.kind,
                 outcome,
                 destination: None,
@@ -48,7 +48,10 @@ fn finish(controller: &mut Controller, id: u64, outcome: Outcome) {
                 trash: None,
                 bytes: 0,
                 checksum_verified: false,
+                destination_committed: false,
                 created_directory: false,
+                retry_directory: None,
+                inspection: None,
                 detail: "controlled native acknowledgement; retained diagnostics".into(),
             }],
         },
@@ -204,7 +207,11 @@ fn returning_abandons_session_save_but_retains_the_incident_and_unknown_is_stric
             .unwrap()
             .incident()
     );
-    let mut record = controller.app.operations.history[0].record.clone().unwrap();
+    let mut record = controller.app.operations.history[0]
+        .record
+        .as_deref()
+        .unwrap()
+        .clone();
     let mut unknown = record.entries[0].clone();
     unknown.outcome = Outcome::OutcomeUnknown;
     record.entries.push(unknown);

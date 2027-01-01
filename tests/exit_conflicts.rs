@@ -66,6 +66,8 @@ fn conflict(controller: &mut Controller, id: u64, plan: &Plan) -> mpsc::Receiver
                     .unwrap()
                     .join(&plan.operands[0].name),
             )),
+            paths: None,
+            replace_available: true,
             newer_available: true,
         },
         reply,

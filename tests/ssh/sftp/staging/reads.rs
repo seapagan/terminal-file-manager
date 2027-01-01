@@ -123,3 +123,35 @@ async fn read_range_rejects_overlong_data_and_requires_acknowledged_close() {
     session.disconnect().await.unwrap();
     peer.server_finished().await.unwrap();
 }
+
+#[tokio::test]
+async fn streaming_read_uses_one_handle_and_checks_the_approved_length() {
+    let (peer, state, _) = start([Some(Failure::SmallReadLimit), None]).await;
+    *state.lock().unwrap() = State {
+        writes: b"abcdefgh".to_vec(),
+        closed: true,
+        ..Default::default()
+    };
+    let session = peer.connect(Credentials::Password(PASSWORD)).await.unwrap();
+    let mut bytes = Vec::new();
+    session
+        .read_sftp_into(STAGE, 8, &mut bytes, None)
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"abcdefgh");
+    {
+        let state = state.lock().unwrap();
+        assert_eq!(state.close_requests, 1);
+        assert!(state.reads.len() > 1);
+    }
+    bytes.clear();
+    assert!(
+        session
+            .read_sftp_into(STAGE, 7, &mut bytes, None)
+            .await
+            .is_err()
+    );
+    assert!(bytes.is_empty());
+    session.disconnect().await.unwrap();
+    peer.server_finished().await.unwrap();
+}

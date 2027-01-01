@@ -149,7 +149,11 @@ fn linked_evidence_cannot_bypass_unknown_or_incident_exit_guards() {
     use terminal_file_manager::operations::{Outcome, Update};
     for outcome in [Outcome::OutcomeUnknown, Outcome::SafetyIncident] {
         let (_root, mut c) = linked_job_over_dialog();
-        let mut record = c.app.operations.history[0].record.clone().unwrap();
+        let mut record = c.app.operations.history[0]
+            .record
+            .as_deref()
+            .unwrap()
+            .clone();
         record.entries[0].outcome = outcome;
         c.complete_operation(Update::Finished { id: 1, record });
         let (_, geometry) = draw(&c, 80);

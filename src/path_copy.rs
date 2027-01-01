@@ -31,6 +31,7 @@ use crate::{
     workflow::{Choice, Completion, Flow, Input, Stage},
 };
 pub use paths::relative;
+pub(crate) use paths::sftp_url;
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

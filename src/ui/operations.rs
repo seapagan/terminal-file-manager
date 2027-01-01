@@ -159,7 +159,7 @@ pub(crate) fn animate_preview(app: &mut App, elapsed: std::time::Duration) -> bo
     let pending = visible(app)
         && matches!(&app.operations.dialog, Some(crate::operations::Dialog::Operation(d))
             if matches!(d.plan.operation, crate::operations::Operation::Trash | crate::operations::Operation::Delete)
-                && d.plan.preview.is_none() && d.error.is_none());
+                && d.plan.preview.is_none() && d.error.is_none() && d.trash_unavailable.is_none());
     if !pending {
         app.operations.preview_frame = 0;
         return false;

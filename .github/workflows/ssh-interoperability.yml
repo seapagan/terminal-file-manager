@@ -21,7 +21,7 @@ on:
         options: [smoke, full]
         default: smoke
       target:
-        description: 'both, container, native, native-password, server:<CSV name>, or runner:<GitHub label>'
+        description: 'both, container, native, native-password, native-password:windows-server, server:<CSV name>, or runner:<GitHub label>'
         type: string
         default: both
   schedule:
@@ -67,10 +67,14 @@ jobs:
             both) container=$TIER ;;
             container) container=$TIER; native='[]' ;;
             native) container='' ;;
-            native-password)
+            native-password|native-password:windows-server)
               [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
               container=''
               native=$(jq -ce 'map(select(startswith("macos-") or startswith("windows-")))' <<< "$native")
+              if [[ "$TARGET" == native-password:windows-server ]]; then
+                [[ "$TIER" == full ]]
+                native=$(jq -ce 'map(select(. == "windows-2022" or . == "windows-2025"))' <<< "$native")
+              fi
               hosted_password=true
               ;;
             server:*)
@@ -184,9 +188,13 @@ jobs:
         shell: pwsh
         env:
           HOSTED_PASSWORD: ${{ needs.select.outputs.hosted-password }}
+          WRITABLE_FIXTURE: ${{ github.event_name == 'workflow_dispatch' && inputs.tier == 'full' && (inputs.target == 'native' || inputs.target == 'native-password' || inputs.target == 'native-password:windows-server') }}
+          COMPARE_WINDOWS_PROFILE: ${{ inputs.target == 'native-password:windows-server' }}
         run: |
           $fixtureArgs = @()
           if ($env:HOSTED_PASSWORD -ceq 'true') { $fixtureArgs += '-HostedPassword' }
+          if ($env:WRITABLE_FIXTURE -ceq 'true') { $fixtureArgs += '-Writable' }
+          if ($env:COMPARE_WINDOWS_PROFILE -ceq 'true') { $fixtureArgs += '-CompareWindowsProfile' }
           & pwsh -NoProfile -File tests/fixtures/ssh/run-native.ps1 @fixtureArgs 2>&1 |
               Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'ssh-interop.log')
           exit $LASTEXITCODE

@@ -366,6 +366,50 @@ impl App {
 }
 
 impl Pane {
+    pub(crate) fn sftp_operation_location(
+        &self,
+    ) -> std::io::Result<(
+        &crate::ssh::endpoint::Endpoint,
+        &crate::ssh::FilesystemIdentity,
+        &[u8],
+    )> {
+        let ready = self.remote.as_ref().filter(|remote| {
+            remote.link == Link::Online
+                && remote.pending.is_none()
+                && self.error.is_none()
+                && !self.listing
+        });
+        ready
+            .and_then(|remote| {
+                Some((
+                    remote.endpoint.as_ref()?,
+                    remote.identity.as_ref()?,
+                    remote.path.as_bytes(),
+                ))
+            })
+            .ok_or_else(|| std::io::Error::other("Wait for a current authenticated SFTP listing"))
+    }
+
+    pub(crate) fn sftp_operation_refresh(&self, plan: &crate::operations::Plan) -> bool {
+        let Some(remote) = &self.remote else {
+            return false;
+        };
+        let (Some(endpoint), Some(identity)) = (&remote.endpoint, &remote.identity) else {
+            return false;
+        };
+        let pending = remote.pending.as_ref().map(|request| &request.target);
+        std::iter::once(&remote.path)
+            .chain(pending)
+            .any(|directory| {
+                crate::operations::SftpPath::new(
+                    endpoint.clone(),
+                    identity.clone(),
+                    directory.as_bytes(),
+                )
+                .is_ok_and(|path| plan.affects_sftp_directory(&path))
+            })
+    }
+
     pub(crate) fn ssh_endpoint(&self) -> Option<&crate::ssh::endpoint::Endpoint> {
         self.remote.as_ref()?.endpoint.as_ref()
     }
@@ -390,7 +434,7 @@ impl Pane {
         self.remote.as_mut().expect("SSH pane").relative_base = path;
     }
 
-    /// Whether this pane contains a read-only SFTP listing.
+    /// Whether this pane displays an SFTP location.
     pub fn is_remote(&self) -> bool {
         self.remote.is_some()
     }

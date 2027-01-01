@@ -1,3 +1,6 @@
+mod jobs_progress;
+mod sftp_conflict;
+
 use super::layout::Layout;
 use crate::{
     app::App,
@@ -29,6 +32,7 @@ fn scroll_cues_are_interior_and_all_geometry_stays_centred_after_resize() {
         preview_id: None,
         track_scope: false,
         retry_of: None,
+        trash_unavailable: None,
         error: None,
     })));
     for width in [20, 40, 80, 120] {
@@ -87,6 +91,27 @@ fn assert_buffer(app: &App, layout: &Layout, width: u16, height: u16) {
             layout.shell.hit(action.area.x, action.area.y),
             Some(&action.action.intent)
         );
+    }
+}
+
+#[test]
+fn operation_width_starts_comfortably_and_grows_only_for_content() {
+    let (_root, mut app) = pending_preview(Operation::Copy);
+    let outer = |app: &App, width| Layout::new(app, Rect::new(0, 0, width, 32)).shell.outer;
+    let short = outer(&app, 160);
+    assert!((65..=70).contains(&short.width), "{short:?}");
+    assert_eq!(outer(&app, 240).width, short.width);
+    let Some(Dialog::Operation(dialog)) = &mut app.operations.dialog else {
+        unreachable!()
+    };
+    dialog.text = "a".repeat(79);
+    let longer = outer(&app, 160);
+    assert!(longer.width > short.width && longer.width < 120);
+    assert_eq!(outer(&app, 100).width, 75);
+    for width in [24, 40, 64, 80] {
+        let narrow = outer(&app, width);
+        assert!(narrow.x > 0 && narrow.right() < width);
+        assert!(narrow.x.abs_diff(width - narrow.right()) <= 1);
     }
 }
 
@@ -150,7 +175,7 @@ fn jobs_app() -> App {
             plan: Plan::mkdir(path.into()),
             options: Default::default(),
             state: JobState::Completed,
-            record: Some(Record::default()),
+            record: Some(Record::default().into()),
             retry_eligible: false,
             progress: None,
             started: app.now,
@@ -240,9 +265,10 @@ fn pending_preview(operation: Operation) -> (tempfile::TempDir, App) {
     let path = root.path().join("kept");
     std::fs::write(&path, b"kept").unwrap();
     let mut app = App::new(root.path().into());
+    let destination = (operation == Operation::Copy).then(|| root.path().join("target"));
     app.operations.dialog = Some(Dialog::Operation(Box::new(OperationDialog {
         editors: Default::default(),
-        plan: Plan::paths(operation, vec![path], None).unwrap(),
+        plan: Plan::paths(operation, vec![path], destination).unwrap(),
         pane: 0,
         base: root.path().into(),
         native_target: root.path().into(),
@@ -255,9 +281,24 @@ fn pending_preview(operation: Operation) -> (tempfile::TempDir, App) {
         preview_id: None,
         track_scope: false,
         retry_of: None,
+        trash_unavailable: None,
         error: None,
     })));
     (root, app)
+}
+
+#[test]
+fn checksum_action_exposes_the_current_toggle_in_compact_and_full_width() {
+    use crossterm::event::KeyCode;
+
+    let (_root, mut app) = pending_preview(Operation::Copy);
+    let Some(Dialog::Operation(dialog)) = &mut app.operations.dialog else {
+        panic!("expected an operation dialog");
+    };
+    dialog.options.checksum = true;
+
+    assert!(super::actions::buttons(&app, true).contains(&("F2 SHA-256 off", KeyCode::F(2))));
+    assert!(super::actions::buttons(&app, false).contains(&("F2 Disable SHA-256", KeyCode::F(2))));
 }
 
 fn assert_spinner_frames(app: &mut App, layout: &Layout) {
@@ -375,6 +416,8 @@ fn conflict_outer_rectangle_tracks_real_content_and_terminal_limit() {
             event: crate::operations::Event::Conflict {
                 source: Box::new(entry.clone()),
                 destination: Box::new(entry),
+                paths: None,
+                replace_available: true,
                 newer_available: true,
             },
         });

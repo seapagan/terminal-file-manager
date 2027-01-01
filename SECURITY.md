@@ -17,8 +17,27 @@ deletion cannot be undone. TFM does not fall back to permanent deletion when
 Trash fails. Keep backups of important files: an error or cancellation can leave
 part of an operation complete. Check Jobs for the result and any recovery details.
 
-Enter navigates into directories; it does not open or execute files. SSH/SFTP
-connections are not available yet.
+Enter navigates into directories. It does not open or execute files.
+
+## SSH configuration on Unix
+
+TFM checks the owner of each SSH configuration file it opens, including
+included files. User configuration must belong to your account or root.
+System configuration must belong to root. TFM rejects group-writable and
+world-writable SSH configuration by default.
+
+Set `ssh.allow_group_writable_config = true` in TFM's `config.toml` to allow
+group write access to user SSH configuration and its includes. Keep that TFM
+configuration under your control. TFM reads the setting before it reads
+OpenSSH configuration. Ownership checks and world-writable rejection apply
+with the opt-in. System configuration and its includes always reject group
+writes.
+
+Enable the setting only if you trust all group writers. They can change
+destinations, jump hosts, identity selection and which known-hosts files TFM
+consults. TFM relies on your trust decision because enumerating group members
+can miss accounts from directory services. Host-key verification still
+applies using the selected trust files.
 
 ## Reporting a vulnerability
 

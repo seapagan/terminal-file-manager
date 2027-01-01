@@ -15,8 +15,14 @@ pub(super) mod terminal_driver;
 
 #[path = "interop_jumps.rs"]
 pub(super) mod jumps;
+#[path = "interop_mutations.rs"]
+mod mutations;
 #[path = "interop_primitives.rs"]
 mod primitives;
+#[path = "interop_transfers.rs"]
+mod transfers;
+#[path = "interop_trash.rs"]
+mod trash;
 
 struct Fixture {
     root: PathBuf,
@@ -276,7 +282,7 @@ fn browsing() {
         ("local-marker", "q"),
     ];
     let output = drive_browsing(browsing_command(home), &steps);
-    assert!(rendered_contains(&output, "SSH read-only"));
+    assert!(rendered_contains(&output, "SSH files"));
     assert!(rendered_contains(&output, "local-marker"));
     assert!(rendered_contains(&output, "other-local"));
     let history = home.join("config/tfm/ssh-history");
@@ -395,7 +401,7 @@ fn rejected_endpoint(
         "changed host prompted for trust"
     );
     assert!(
-        !rendered_contains(&output, "SSH read-only"),
+        !rendered_contains(&output, "SSH files"),
         "changed host installed a pane"
     );
     assert_eq!(
@@ -516,7 +522,7 @@ pub(super) fn check_openssh_mfa() {
                 ("local-marker", "\x1bs"),
                 ("Authentication", &request),
                 ("Password:", &format!("{password}\r")),
-                ("SSH read-only", "q"),
+                ("SSH files", "q"),
             ],
         );
         assert!(

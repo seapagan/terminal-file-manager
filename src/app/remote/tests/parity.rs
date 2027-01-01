@@ -19,7 +19,7 @@ fn key(c: &mut Controller, key: KeyCode) -> Vec<Request> {
     )
 }
 
-fn click(c: &mut Controller, g: &ui::Geometry, area: Rect) -> Vec<Request> {
+pub(super) fn click(c: &mut Controller, g: &ui::Geometry, area: Rect) -> Vec<Request> {
     c.handle(
         Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -98,7 +98,7 @@ fn ssh_header_preserves_the_unicode_leaf_and_connection_state_within_its_border(
     ] {
         app.ssh_unavailable(1, state);
         let header = remote_header(&app, 40);
-        assert!(header.starts_with("> SSH read-only "), "{header:?}");
+        assert!(header.starts_with("> SSH files "), "{header:?}");
         assert!(
             header
                 .trim_end_matches('═')

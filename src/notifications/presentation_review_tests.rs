@@ -148,7 +148,10 @@ fn permanent_trash_success_is_distinct_and_never_retried() {
     assert_eq!(job.state, JobState::Partial);
     let retry = job.plan.retry(&record).unwrap();
     assert_eq!(retry.operands.len(), 1);
-    assert_eq!(*retry.operands[0].local_path(), record.entries[1].source);
+    assert_eq!(
+        retry.operands[0].local_path().as_path(),
+        record.entries[1].source.as_local().unwrap()
+    );
     record.entries[1].outcome = Outcome::PermanentlyDeleted;
     job.finish(record, SystemTime::UNIX_EPOCH);
     assert!(!Presentation::job(&job).message.contains("sent to Trash"));
@@ -199,5 +202,173 @@ fn known_self_target_and_access_errors_remain_concise() {
     assert_eq!(
         readable("Access is denied. (os error 5)"),
         "Permission denied."
+    );
+}
+
+#[test]
+fn remote_download_success_escapes_the_exact_source_name() {
+    let (_root, mut job) = completed(Operation::Copy, 1);
+    job.plan.operands[0] = crate::fs::Entry::from_sftp_metadata(
+        b"/remote/item-\xff".as_slice().into(),
+        b"item-\xff".as_slice().into(),
+        Default::default(),
+        0,
+    );
+    assert_eq!(
+        Presentation::job(&job).message,
+        r"“item-\xff” to “destination”"
+    );
+}
+
+fn remote_named_job(operation: Operation) -> Job {
+    use crate::ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint};
+    let (root, mut job) = completed(operation, 0);
+    let mut app = crate::app::App::new(root.path().into());
+    app.install_sftp(
+        0,
+        "/remote".into(),
+        std::iter::empty(),
+        Endpoint::parse("user@fixture").unwrap(),
+        FilesystemIdentity {
+            host_key: russh::keys::ssh_key::Fingerprint::Sha256([7; 32]),
+            authentication: Authentication::Password,
+        },
+    );
+    let pane = &mut app.panes[0];
+    pane.entries.push(crate::fs::Entry::from_sftp_metadata(
+        "/remote/old".into(),
+        "old".into(),
+        Default::default(),
+        0,
+    ));
+    pane.refilter();
+    pane.select_all();
+    job.plan = Plan::capture_sftp_mutation(pane, operation).unwrap();
+    job.plan.incoming_name = Some(r"new\literal".into());
+    job
+}
+
+fn disconnected(job: &Job) -> crate::operations::Record {
+    crate::operations::execute(&job.plan, job.options, &false.into(), |_| {
+        panic!("unexpected prompt")
+    })
+}
+
+#[test]
+fn remote_creation_names_the_approved_component_on_success_and_failure() {
+    for operation in [Operation::CreateFile, Operation::Mkdir] {
+        let mut job = remote_named_job(operation);
+        assert_eq!(Presentation::job(&job).message, r"“new\literal”");
+        job.finish(disconnected(&job), job.started);
+        assert_eq!(job.state, JobState::Failed);
+        assert!(
+            Presentation::job(&job)
+                .message
+                .starts_with(r"“new\literal”:")
+        );
+    }
+}
+
+#[test]
+fn remote_rename_prefers_the_recorded_final_leaf_over_the_incoming_name() {
+    use crate::operations::OperationPath;
+    let mut job = remote_named_job(Operation::Rename);
+    assert_eq!(Presentation::job(&job).message, r"“new\literal”");
+    let mut record = disconnected(&job);
+    job.finish(record.clone(), job.started);
+    assert!(Presentation::job(&job).message.contains("/remote/old"));
+    let entry = &mut record.entries[0];
+    entry.destination = Some(OperationPath::Sftp(remote_path(
+        b"/remote/new (copy 1)-\xff",
+    )));
+    entry.outcome = Outcome::Completed;
+    entry.detail.clear();
+    entry.destination_committed = true;
+    job.finish(record, job.started);
+    assert_eq!(Presentation::job(&job).message, r"“new (copy 1)-\xff”");
+}
+
+fn remote_path(raw: &[u8]) -> crate::operations::SftpPath {
+    use crate::ssh::{Authentication, FilesystemIdentity, endpoint::Endpoint};
+    crate::operations::SftpPath::new(
+        Endpoint::parse("user@fixture").unwrap(),
+        FilesystemIdentity {
+            host_key: russh::keys::ssh_key::Fingerprint::Sha256([7; 32]),
+            authentication: Authentication::Password,
+        },
+        raw,
+    )
+    .unwrap()
+}
+
+#[test]
+fn remote_failure_identifies_the_failed_operand_by_endpoint_and_protocol_path() {
+    use crate::operations::{EntryResult, Record};
+    let (_root, mut job) = completed(Operation::Move, 2);
+    let source = remote_path(b"/remote/item-\xff");
+    job.state = JobState::Failed;
+    job.record = Some(
+        Record {
+            entries: vec![EntryResult {
+                source: crate::operations::OperationPath::Sftp(source),
+                destination: None,
+                kind: crate::fs::EntryKind::File,
+                outcome: Outcome::Failed,
+                bytes: 0,
+                checksum_verified: false,
+                destination_committed: false,
+                created_directory: false,
+                retry_directory: None,
+                inspection: None,
+                detail: "Permission denied".into(),
+                trash: None,
+                recovery: None,
+            }],
+        }
+        .into(),
+    );
+    let presentation = Presentation::job(&job);
+    assert_eq!(presentation.title, "Move failed");
+    assert_eq!(
+        presentation.message,
+        "Permission denied for sftp://user@fixture:22/remote/item-%FF."
+    );
+}
+
+#[test]
+fn unknown_sftp_exit_guidance_preserves_native_exit_block() {
+    use crate::operations::{Decision, Recovery, SftpRecovery, SftpRecoveryPhase};
+
+    let (_root, mut job) = completed(Operation::Copy, 2);
+    let mut record =
+        crate::operations::execute(&job.plan, Options::default(), &true.into(), |_| {
+            Decision::Skip
+        });
+    record.entries[0].outcome = Outcome::OutcomeUnknown;
+    record.entries[0].recovery = Some(Recovery::Sftp(Box::new(SftpRecovery {
+        receipt: Default::default(),
+        stage: None,
+        phase: SftpRecoveryPhase::SourceRemoval,
+        last_acknowledged: Some(SftpRecoveryPhase::Publication),
+        writer: crate::ssh::SftpWriterState::Closed,
+        acknowledged_bytes: 4,
+    })));
+    job.finish(record.clone(), job.started);
+    let notice = Presentation::job(&job);
+    assert_eq!(notice.title, "Outcome unknown");
+    assert!(notice.message.contains("Retry blocked"));
+    assert!(notice.message.contains(
+        "If only SFTP outcomes remain unknown after checks, confirm exit with a recovery report"
+    ));
+
+    let mut native = record.entries[0].clone();
+    native.source = job.plan.operands[1].local_path().clone().into();
+    native.recovery = None;
+    record.entries.push(native);
+    job.finish(record, job.started);
+    assert!(
+        Presentation::job(&job)
+            .message
+            .contains("Safe exit and retry remain blocked")
     );
 }

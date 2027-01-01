@@ -26,13 +26,13 @@ if [ "$selection" = manual ] && [ "$#" -eq 1 ]; then
         exit 2
     fi
 elif [ "$#" -gt 0 ]; then
-    echo "Usage: $0 [smoke|full|SERVER|manual [info|totp-qr|[--regenerate-totp] [TFM]]]" >&2
+    echo "Usage: $0 [smoke|full|debian-trash|SERVER|manual [info|totp-qr|[--regenerate-totp] [TFM]]]" >&2
     exit 2
 fi
 cd "$fixtures/../../.."
 if [ "$selection" != manual ]; then
-    rows=$(awk -F, -v selection="$selection" 'NR > 1 && (selection == $1 || selection == "full" ||
-        (selection == "smoke" && $1 ~ /^(debian|asyncssh|sftpgo)$/)) { print }' "$fixtures/images.csv")
+    rows=$(awk -F, -v selection="$selection" 'NR > 1 && (selection == $1 || selection == "full" || (selection == "debian-trash" && $1 == "debian") ||
+        (selection == "smoke" && $1 ~ /^(debian|asyncssh|sftpgo-2.8)$/)) { print }' "$fixtures/images.csv")
     if [ -z "$rows" ]; then
         echo "Unknown SSH fixture: $selection (see images.csv)" >&2
         exit 2
@@ -75,6 +75,7 @@ state=$(mktemp -d "${TMPDIR:-/tmp}/tfm-ssh-interop.XXXXXX")
 prefix=tfm-ssh-interop-${state##*.}
 client=$prefix-client
 server=$prefix-server
+relay=$prefix-relay
 network=
 volume=
 remove_container() {
@@ -85,6 +86,7 @@ finish() {
     status=$?
     trap - 0
     remove_container "$server" || status=1
+    remove_container "$relay" || status=1
     remove_container "$client" || status=1
     if [ -n "$network" ]; then docker network rm "$network" >/dev/null || status=1; fi
     if [ -n "$volume" ]; then docker volume rm "$volume" >/dev/null || status=1; fi
@@ -141,11 +143,11 @@ docker exec "$client" timeout -k 5s 60s bash /opt/tfm-ssh/client.sh prepare
 start_server() {
     image=$2
     case "$1" in
-        sftpgo) set -- /bin/sh /fixture/sftpgo.sh ;;
+        sftpgo*) set -- /bin/sh /fixture/sftpgo.sh ;;
         asyncssh) set -- /bin/sh -c 'sh /fixture/layout.sh /home/tfm && exec python /usr/local/lib/tfm-ssh/asyncssh_server.py' ;;
         *) set -- /bin/sh /usr/local/lib/tfm-ssh/openssh.sh "$1" ;;
     esac
-    if [ "$name" != sftpgo ]; then
+    if [ "${name#sftpgo}" = "$name" ]; then
         docker build --load --pull --no-cache ${platform:+--platform="$platform"} --iidfile "$state/server" \
             --build-arg "BASE=$image" --build-arg "SERVER=$name" "$fixtures" || return 1
         image=$(cat "$state/server") || return 1
@@ -157,8 +159,23 @@ start_server() {
         --network "$network" --network-alias server \
         --mount "type=volume,src=$volume,dst=/fixture,readonly" \
         --entrypoint "$entrypoint" "$image" "$@" >/dev/null || return 1
+    if [ "$name" = debian ] && [ "$selection" != debian-trash ]; then
+        docker run -d --init --name "$relay" --network "$network" --network-alias relay \
+            --mount "type=volume,src=$volume,dst=/fixture,readonly" \
+            --entrypoint "$entrypoint" "$image" /usr/local/lib/tfm-ssh/openssh.sh relay >/dev/null || return 1
+    fi
     docker inspect --format 'Container image {{.Image}}' "$server"
 }
+
+if [ "$selection" = debian-trash ]; then
+    name=debian
+    IFS=, read -r name base platform <<EOF_ROW
+$rows
+EOF_ROW
+    start_server "$name" "$base"
+    docker exec "$client" bash /opt/tfm-ssh/client.sh run-trash
+    exit
+fi
 
 failed=
 while IFS=, read -r name base platform; do

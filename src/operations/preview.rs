@@ -1,15 +1,20 @@
+mod sftp;
+pub(super) use sftp::TrashPreparation;
+pub(super) use sftp::scoped;
+
 use super::{
-    Plan,
+    Plan, SftpPath,
     safety::{self, Parents, Result},
 };
 use crate::fs::{Entry, EntryKind};
+use russh_sftp::client::SftpSession;
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
 };
 
-/// A deletion preview is a counted no-follow snapshot, not approval to mutate.
+/// A counted no-follow snapshot for destructive operation review.
 #[derive(Clone, Debug)]
 pub struct Preview {
     pub files: u64,
@@ -17,6 +22,53 @@ pub struct Preview {
     pub bytes: u64,
     entries: HashMap<std::path::PathBuf, Entry>,
     parents: Vec<Parents>,
+    remote: Option<Arc<sftp::Inventory>>,
+    trash: Option<Arc<sftp::TrashInventory>>,
+}
+
+/// Exact remote inventory evidence, in deletion order within each approved root.
+#[derive(Clone, Debug)]
+pub(super) struct SftpPreviewEntry {
+    pub(super) path: SftpPath,
+    pub(super) attributes: russh_sftp::protocol::FileAttributes,
+    pub(super) link_target: Option<russh_sftp::protocol::SftpString>,
+}
+
+/// Read-only operations needed to capture and revalidate an SFTP preview.
+pub(super) trait SftpPreviewSource: Sized {
+    async fn lstat(&self, path: &[u8]) -> io::Result<russh_sftp::protocol::FileAttributes>;
+    async fn readlink(&self, path: &[u8]) -> io::Result<russh_sftp::protocol::SftpString>;
+    async fn list(
+        &self,
+        path: &[u8],
+        cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> io::Result<impl Iterator<Item = Entry> + use<Self>>;
+}
+
+impl SftpPreviewSource for SftpSession {
+    async fn lstat(&self, path: &[u8]) -> io::Result<russh_sftp::protocol::FileAttributes> {
+        self.symlink_metadata(russh_sftp::protocol::SftpString::from(path))
+            .await
+            .map_err(|error| crate::ssh::sftp_error("SFTP LSTAT", error))
+    }
+
+    async fn readlink(&self, path: &[u8]) -> io::Result<russh_sftp::protocol::SftpString> {
+        self.read_link(russh_sftp::protocol::SftpString::from(path))
+            .await
+            .map_err(|error| crate::ssh::sftp_error("SFTP READLINK", error))
+    }
+
+    async fn list(
+        &self,
+        path: &[u8],
+        _cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> io::Result<impl Iterator<Item = Entry> + use<>> {
+        let entries = self
+            .read_dir(russh_sftp::protocol::SftpString::from(path))
+            .await
+            .map_err(|error| crate::ssh::sftp_error("SFTP directory listing", error))?;
+        Ok(entries.map(|entry| Entry::from_sftp(entry, 0)))
+    }
 }
 
 impl Preview {
@@ -79,6 +131,8 @@ impl Preview {
             bytes: 0,
             entries: HashMap::new(),
             parents: Vec::new(),
+            remote: None,
+            trash: None,
         };
         for source in &plan.operands {
             crate::fs::check_cancelled(cancel)?;

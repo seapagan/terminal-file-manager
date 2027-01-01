@@ -49,6 +49,8 @@ fn fixture() -> (tempfile::TempDir, App) {
         event: Event::Conflict {
             source: Box::new(entry.clone()),
             destination: Box::new(entry),
+            paths: None,
+            replace_available: true,
             newer_available: false,
         },
     });
@@ -69,11 +71,14 @@ fn job(
         state,
         plan: plan.clone(),
         retry_eligible: matches!(state, JobState::Failed | JobState::Partial),
-        record: Some(if state == JobState::Unknown {
-            unknown.clone()
-        } else {
-            Record::default()
-        }),
+        record: Some(
+            if state == JobState::Unknown {
+                unknown.clone()
+            } else {
+                Record::default()
+            }
+            .into(),
+        ),
         options: Default::default(),
         progress: None,
         started: now,
@@ -335,18 +340,7 @@ fn contextual_keyboard_and_mouse_commands_keep_their_domain_guards() {
             }
         }
     }
-    assert_enter_opens_conflict(&mut c);
-}
-
-fn assert_enter_opens_conflict(c: &mut Controller) {
-    c.app.operations.waiting_exit = None;
-    c.app.operations.cursor = 5;
-    c.app.operations.outbox.clear();
-    let g = draw(&c.app, (80, 24), ColorLevel::NoColor).1;
-    send(c, &g, KeyCode::Enter);
-    assert!(!c.app.operations.show_history);
-    assert_eq!(c.app.operations.conflicts.front().unwrap().id, 5);
-    assert!(c.app.operations.outbox.is_empty());
+    keyboard::assert_enter_opens_conflict(&mut c);
 }
 
 #[test]
@@ -480,7 +474,7 @@ fn narrow_hints_are_informational_and_follow_safe_exit_eligibility() {
         assert!(!text.contains("x Reconcile"));
     }
     c.app.operations.waiting_exit = None;
-    c.app.operations.history[4].record = Some(Record::default());
+    c.app.operations.history[4].record = Some(Record::default().into());
     let (terminal, _) = draw(&c.app, (40, 15), ColorLevel::NoColor);
     let text: String = terminal
         .backend()
@@ -510,3 +504,6 @@ fn one_row_footer_marks_shortcuts_that_cannot_fit() {
 
 #[path = "jobs_actions/help.rs"]
 mod help;
+
+#[path = "jobs_actions/keyboard.rs"]
+mod keyboard;
