@@ -156,7 +156,8 @@ Shift cannot skip route approval.
 Between independent SSH servers, F5 and F6 ask you to approve a client
 relay. Review both endpoints before starting. The file data passes through
 your client. SHA-256 verification reads both remote files back through the
-client.
+client. If you cannot see the full route and verification details, enlarge
+the terminal before you confirm.
 
 TFM refuses Copy and Move between different accounts or authentication
 identities on the same SSH service. Both logins may reach the same file

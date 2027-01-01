@@ -19,7 +19,7 @@ fn key(c: &mut Controller, key: KeyCode) -> Vec<Request> {
     )
 }
 
-fn click(c: &mut Controller, g: &ui::Geometry, area: Rect) -> Vec<Request> {
+pub(super) fn click(c: &mut Controller, g: &ui::Geometry, area: Rect) -> Vec<Request> {
     c.handle(
         Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),

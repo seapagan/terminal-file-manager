@@ -110,6 +110,8 @@ async fn download_name_review_reserves_and_publishes_the_chosen_name() {
     let remote = remote_tree();
     let plan = incompatible_download(&remote, local.path());
     let chosen = local.path().join("chosen.txt");
+    let unrelated = tempfile::tempdir().unwrap();
+    let mut controller = download_controller(&plan, unrelated.path(), local.path());
     let mut reserved = false;
     let record = run(
         &plan,
@@ -141,6 +143,11 @@ async fn download_name_review_reserves_and_publishes_the_chosen_name() {
         *remote.removals.borrow(),
         [plan.operands[0].remote_path().unwrap().to_vec()]
     );
+    let requests =
+        controller.complete_operation(crate::operations::Update::Finished { id: 1, record });
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].pane, 1);
+    assert_eq!(requests[0].path.as_deref(), Some(local.path()));
 }
 
 #[tokio::test]
@@ -185,6 +192,25 @@ async fn declined_destination_names_leave_the_source_and_publish_nothing() {
         assert!(remote.publications.borrow().is_empty());
         assert_eq!(fs::read_dir(local.path()).unwrap().count(), 0);
     }
+}
+
+fn download_controller(
+    plan: &Plan,
+    other: &std::path::Path,
+    target: &std::path::Path,
+) -> crate::input::Controller {
+    let mut app = crate::app::App::with_locations([other.into(), target.into()]);
+    for (id, path) in [other, target].into_iter().enumerate() {
+        let listing = crate::fs::list(path, &crate::fs::IgnoreContext::isolated(), &false.into());
+        assert!(app.complete_listing(id, 1, Ok(listing.unwrap())));
+    }
+    let mut controller = crate::input::Controller::new(
+        app,
+        crate::input::Bindings::new(&Default::default()).unwrap(),
+        Default::default(),
+    );
+    controller.register_operation(1, plan.clone(), Options::default(), None);
+    controller
 }
 
 fn incompatible_download(remote: &Remote, root: &std::path::Path) -> Plan {

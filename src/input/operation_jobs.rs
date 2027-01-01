@@ -161,7 +161,7 @@ impl Controller {
             let touched = job
                 .plan
                 .approved_sftp_route()
-                .map(|_| std::array::from_fn(|id| touches_pane(&job.plan, &self.app.panes[id])));
+                .map(|_| std::array::from_fn(|id| touches_pane(job, &self.app.panes[id])));
             super::operations::check_exit(self);
             return refresh(self, touched);
         }
@@ -221,7 +221,8 @@ fn finish_job(
     Some(job)
 }
 
-fn touches_pane(plan: &crate::operations::Plan, pane: &crate::app::Pane) -> bool {
+fn touches_pane(job: &Job, pane: &crate::app::Pane) -> bool {
+    let plan = &job.plan;
     if pane.is_remote() {
         return pane.sftp_operation_refresh(plan);
     }
@@ -231,17 +232,28 @@ fn touches_pane(plan: &crate::operations::Plan, pane: &crate::app::Pane) -> bool
     let Some(directory) = directory else {
         return false;
     };
-    plan.operands.iter().any(|entry| {
+    let touches = |path: &crate::operations::OperationPath| {
+        path.as_local()
+            .is_some_and(|path| path.starts_with(directory) || directory.starts_with(path))
+    };
+    let mut missing_target = false;
+    let planned = plan.operands.iter().any(|entry| {
         let Ok((source, destination)) = plan.operation_paths(entry) else {
+            missing_target = true;
             return false;
-        };
-        let touches = |path: &crate::operations::OperationPath| {
-            path.as_local()
-                .is_some_and(|path| path.starts_with(directory) || directory.starts_with(path))
         };
         destination.as_ref().is_some_and(touches)
             || (plan.operation == crate::operations::Operation::Move && touches(&source))
-    })
+    });
+    // A reviewed download name may be the only representable local path.
+    planned
+        || missing_target
+            && job.record.as_ref().is_some_and(|record| {
+                record
+                    .entries
+                    .iter()
+                    .any(|entry| entry.destination.as_ref().is_some_and(touches))
+            })
 }
 
 fn refresh(controller: &mut Controller, touched: Option<[bool; 2]>) -> Vec<Request> {

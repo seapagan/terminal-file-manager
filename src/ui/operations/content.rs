@@ -2,7 +2,7 @@ use crate::{
     app::App,
     color::Role,
     fs::{Entry, EntryKind},
-    operations::{Dialog, Operation, OperationDialog},
+    operations::{Dialog, Operation, OperationDialog, SftpRoute},
 };
 
 pub(super) type Row = crate::ui::modal::Row<usize>;
@@ -53,7 +53,7 @@ pub(super) fn rows(app: &App) -> Vec<Row> {
         Some(Dialog::Exit { save }) => exit(*save),
         Some(Dialog::SftpExit { .. }) => sftp_exit(app),
         Some(Dialog::Operation(dialog)) => dialog_rows(dialog),
-        Some(Dialog::TransferRetry { plan, parent }) => super::jobs::transfer_retry(plan, *parent),
+        Some(Dialog::TransferRetry { plan, .. }) => super::jobs::retry_paths(plan),
         None if app.operations.show_history => super::jobs::details(app),
         None => app.operations.conflicts.front().map_or_else(
             || {
@@ -153,6 +153,9 @@ fn dialog_rows(dialog: &OperationDialog) -> Vec<Row> {
 }
 
 pub(super) fn header(app: &App) -> Vec<Row> {
+    if let Some(Dialog::TransferRetry { plan, parent }) = &app.operations.dialog {
+        return super::jobs::transfer_retry(plan, *parent);
+    }
     let Some(Dialog::Operation(dialog)) = &app.operations.dialog else {
         return Vec::new();
     };
@@ -171,7 +174,7 @@ pub(super) fn header(app: &App) -> Vec<Row> {
         if let Some(root) = dialog.plan.sftp_mutation_root() {
             rows.push(Row::key_value("SSH directory", remote_directory(root)));
         } else if let Some(form) = &app.transfer.form {
-            rows.push(Row::key_value("From", form.source.path.to_string()).single_line());
+            rows.push(Row::key_value("From", form.source.path.to_string()));
         } else if let Some(root) = native_root(&dialog.plan.operands) {
             rows.push(Row::styled(
                 format!("From: {}", root.display()),
@@ -182,7 +185,7 @@ pub(super) fn header(app: &App) -> Vec<Row> {
     if !matches!(dialog.plan.operation, Operation::Delete | Operation::Trash) {
         let target = app.transfer.form.as_ref().map(|form| form.target());
         if let Some(target) = target {
-            rows.push(Row::key_value("Destination", &target.label).single_line());
+            rows.push(Row::key_value("Destination", &target.label));
         }
         let route = app.transfer.form.as_ref().and_then(|form| form.route());
         rows.extend(form(dialog, target, route));
@@ -193,7 +196,7 @@ pub(super) fn header(app: &App) -> Vec<Row> {
 fn form(
     dialog: &OperationDialog,
     target: Option<&crate::app::transfer::TransferTarget>,
-    route: Option<crate::operations::SftpRoute>,
+    route: Option<SftpRoute>,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     if dialog.plan.operation.creates_entry() {
@@ -376,7 +379,7 @@ fn field_label(operation: Operation) -> &'static str {
     }
 }
 
-fn transfer(dialog: &OperationDialog, route: Option<crate::operations::SftpRoute>) -> Vec<Row> {
+fn transfer(dialog: &OperationDialog, route: Option<SftpRoute>) -> Vec<Row> {
     let mut rows = Vec::new();
     if native_destination(dialog) {
         rows.push(Row::styled(
@@ -399,19 +402,20 @@ fn transfer(dialog: &OperationDialog, route: Option<crate::operations::SftpRoute
             Role::Label,
         ));
     }
-    describe_transfer(&mut rows, dialog, route);
+    let checksum = dialog.options.checksum;
+    describe_transfer(&mut rows, dialog.plan.operation, route, checksum);
     rows
 }
 
-fn describe_transfer(
+pub(super) fn describe_transfer(
     rows: &mut Vec<Row>,
-    dialog: &OperationDialog,
-    route: Option<crate::operations::SftpRoute>,
+    operation: Operation,
+    route: Option<SftpRoute>,
+    checksum: bool,
 ) {
-    use crate::operations::SftpRoute;
-
-    let label = match (route, dialog.plan.operation) {
-        (Some(SftpRoute::SameEndpoint), Operation::Move) => {
+    use SftpRoute::{Relay, SameEndpoint, SameEndpointStream};
+    let label = match (route, operation) {
+        (Some(SameEndpoint), Operation::Move) => {
             rows.push(Row::key_value("Route", "Server-side rename"));
             rows.push(Row::key_value(
                 "Verification",
@@ -419,26 +423,22 @@ fn describe_transfer(
             ));
             return;
         }
-        (Some(SftpRoute::SameEndpoint), _) => {
-            Some("Server-side copy (copy-data for regular files)")
+        (Some(SameEndpoint), _) => Some("Server-side copy (copy-data for regular files)"),
+        (Some(SameEndpointStream), _) => Some("Client streaming (downloads and uploads file data)"),
+        (Some(Relay), _) => {
+            rows.push(Row::plain("File data enters and leaves this client."));
+            Some("Client relay (SSH → client → SSH)")
         }
-        (Some(SftpRoute::SameEndpointStream), _) => {
-            Some("Client streaming (downloads and uploads file data)")
-        }
-        (Some(SftpRoute::Relay), _) => Some("Client relay (SSH → client → SSH)"),
         _ => None,
     };
-    if route == Some(SftpRoute::Relay) {
-        rows.push(Row::plain("File data enters and leaves this client."));
-        if dialog.options.checksum {
-            rows.push(Row::plain("SHA-256 rereads both files into this client."));
-        }
-    }
     if let Some(label) = label {
         rows.push(Row::key_value("Route", label));
     }
-    let verification = match (dialog.options.checksum, label.is_some()) {
-        (true, true) => "SHA-256 + metadata (independent regular-file rereads)",
+    let verification = match (checksum, label.is_some()) {
+        (true, true) => {
+            rows.push(Row::plain("SHA-256 rereads both files into this client."));
+            "SHA-256 + metadata (independent regular-file rereads)"
+        }
         (true, false) => "SHA-256 + metadata",
         (false, _) => "Metadata",
     };

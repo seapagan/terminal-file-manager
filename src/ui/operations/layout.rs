@@ -68,6 +68,7 @@ impl Layout {
         }
         let complete =
             shell.footer.height == spec.footer_rows && shell.pinned.height == spec.pinned_rows;
+        guard_transfer(app, &mut shell, complete);
         let title_visible = title_visible(app, shell.outer);
         guard_approval(
             app,
@@ -129,6 +130,23 @@ fn add_divider(
         ));
     }
     divider
+}
+
+fn guard_transfer(app: &App, shell: &mut modal::Layout<OperationTarget>, complete: bool) {
+    use crate::operations::Dialog;
+    let review = matches!(app.operations.dialog, Some(Dialog::TransferRetry { .. }))
+        || app
+            .transfer
+            .form
+            .as_ref()
+            .is_some_and(|form| form.requires_route_approval());
+    if review && (!complete || shell.body.height == 0) {
+        for button in &mut shell.actions {
+            if button.action.key == crossterm::event::KeyCode::Enter {
+                button.action.enabled = false;
+            }
+        }
+    }
 }
 
 fn guard_approval(

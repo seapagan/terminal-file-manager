@@ -233,6 +233,53 @@ fn transfer_incoming_name_uses_the_selected_destination_rules() {
 }
 
 #[test]
+fn clipped_ssh_route_blocks_keyboard_and_mouse_until_resize() {
+    use super::super::parity::click;
+    let root = tempfile::tempdir().unwrap();
+    for route in [SftpRoute::Relay, SftpRoute::SameEndpointStream] {
+        let mut c = same_endpoint_controller(root.path());
+        if route == SftpRoute::Relay {
+            let (_, identity, _) = c.app.panes[1].sftp_operation_location().unwrap();
+            c.app.identify_sftp(
+                0,
+                crate::ssh::endpoint::Endpoint::parse("user@other").unwrap(),
+                identity.clone(),
+            );
+        }
+        transfer_key(&mut c, KeyCode::F(5));
+        if route == SftpRoute::SameEndpointStream {
+            transfer_key(&mut c, KeyCode::F(4));
+        }
+        transfer_key(&mut c, KeyCode::F(2));
+        let short = ui::geometry(&c.app, Rect::new(0, 0, 80, 12));
+        click(&mut c, &short, enter_button(&short));
+        assert!(c.app.transfer.request.is_none());
+        c.handle(
+            Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &short,
+            Default::default(),
+        );
+        assert!(c.app.transfer.request.is_none());
+        assert!(!short.operation_enabled(KeyCode::Enter));
+
+        let tall = ui::geometry(&c.app, Rect::new(0, 0, 80, 28));
+        click(&mut c, &tall, enter_button(&tall));
+        let approved = c.app.transfer.request.unwrap();
+        assert_eq!(approved.route, route);
+        assert!(approved.options.checksum);
+    }
+}
+
+fn enter_button(geometry: &ui::Geometry) -> Rect {
+    geometry
+        .operation_controls
+        .iter()
+        .find(|control| control.target == ui::OperationTarget::Key(KeyCode::Enter))
+        .unwrap()
+        .area
+}
+
+#[test]
 fn cross_account_relay_explains_the_local_copy_workaround() {
     let root = tempfile::tempdir().unwrap();
     let mut c = same_endpoint_controller(root.path());

@@ -203,21 +203,25 @@ fn route(app: &App, job: &Job) -> Vec<Row> {
 
 pub(super) fn transfer_retry(plan: &crate::operations::Plan, parent: u64) -> Vec<Row> {
     let (route, options) = plan.approved_sftp_route().expect("SFTP retry");
-    let mut rows = vec![
-        Row::plain(format!(
-            "{} · Retry of job {parent}",
-            content::operation(plan.operation)
-        )),
-        Row::key_value("Route", route_name(route)),
-        Row::key_value(
-            "Verification",
-            if options.checksum {
-                "SHA-256 + metadata"
-            } else {
-                "Metadata"
-            },
-        ),
-    ];
+    let mut rows = vec![Row::plain(format!(
+        "{} · Retry of job {parent}",
+        content::operation(plan.operation)
+    ))];
+    let (source, destination) = plan.sftp_transfer_roots();
+    rows.push(Row::key_value(
+        "From",
+        source.expect("SSH retry source").to_string(),
+    ));
+    rows.push(Row::key_value(
+        "To",
+        destination.expect("SSH retry destination").to_string(),
+    ));
+    content::describe_transfer(&mut rows, plan.operation, Some(route), options.checksum);
+    rows
+}
+
+pub(super) fn retry_paths(plan: &crate::operations::Plan) -> Vec<Row> {
+    let mut rows = Vec::new();
     transfer_paths(plan, &mut rows);
     rows
 }

@@ -113,7 +113,7 @@ fn assert_retry_confirmation(pool: &mut Pool, route: SftpRoute) {
     let (_root, mut controller, mut queue, _) = fixture();
     let plan = captured_plan(&mut controller, pool, route, 0);
     let record = failed_attempt(&plan);
-    controller.register_operation(70, plan, Options::default(), None);
+    controller.register_operation(70, plan, Options { checksum: true }, None);
     controller.complete_operation(Update::Finished { id: 70, record });
     controller.app.panes[0].entries.clear();
     controller.app.panes[0].refilter();
@@ -137,6 +137,7 @@ fn assert_retry_confirmation(pool: &mut Pool, route: SftpRoute) {
     );
     assert!(queue.next(Duration::ZERO).is_none());
 
+    assert_retry_disclosure(&mut controller, route);
     key(&mut controller, KeyCode::F(4));
     key(&mut controller, KeyCode::Enter);
     let [Intent::SubmitRetry(plan, _, 70)] = controller.app.operations.outbox.as_slice() else {
@@ -145,6 +146,46 @@ fn assert_retry_confirmation(pool: &mut Pool, route: SftpRoute) {
     assert_eq!(plan.approved_sftp_route().unwrap().0, route);
     assert_eq!(plan.operands.len(), 1);
     assert!(plan.clone().approve_sftp_retry(pool).is_ok());
+}
+
+fn assert_retry_disclosure(c: &mut Controller, route: SftpRoute) {
+    use crossterm::event::{Event, KeyEvent, KeyModifiers};
+    let short = crate::ui::geometry(&c.app, ratatui::layout::Rect::new(0, 0, 80, 12));
+    assert!(!short.operation_enabled(KeyCode::Enter));
+    let button = short
+        .operation_controls
+        .iter()
+        .find(|control| control.target == crate::ui::OperationTarget::Key(KeyCode::Enter))
+        .unwrap();
+    assert!(
+        short
+            .operation_target(button.area.x, button.area.y)
+            .is_none()
+    );
+    c.handle(
+        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &short,
+        Duration::ZERO,
+    );
+    assert!(c.app.operations.outbox.is_empty());
+    let screen = super::sftp_mutation_tests::screen(c, 120);
+    let target = if route == SftpRoute::Relay {
+        "dst@host:2201"
+    } else {
+        "src@host:2200"
+    };
+    assert!(
+        screen.contains("From: sftp://src@host:2200/source"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains(&format!("To: sftp://{target}/destination")),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("SHA-256 rereads both files into this client"),
+        "{screen}"
+    );
 }
 
 fn captured_plan(controller: &mut Controller, pool: &Pool, route: SftpRoute, extra: usize) -> Plan {
@@ -161,7 +202,9 @@ fn captured_plan(controller: &mut Controller, pool: &Pool, route: SftpRoute, ext
             Operation::Copy
         },
         route,
-        Options::default(),
+        Options {
+            checksum: matches!(route, SftpRoute::Relay | SftpRoute::SameEndpointStream),
+        },
     )
     .unwrap()
     .plan()

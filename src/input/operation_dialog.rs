@@ -207,7 +207,7 @@ fn submit(
         return true;
     }
     if controller.app.transfer.form.is_some() {
-        return submit_transfer(controller, dialog);
+        return submit_transfer(controller, dialog, geometry);
     }
     match prepare(controller, dialog) {
         Ok(true) => {
@@ -243,7 +243,21 @@ fn destructive_ready(dialog: &OperationDialog) -> bool {
     dialog.ready && dialog.plan.preview.is_some() && dialog.error.is_none()
 }
 
-fn submit_transfer(controller: &mut Controller, dialog: &mut OperationDialog) -> bool {
+fn submit_transfer(
+    controller: &mut Controller,
+    dialog: &mut OperationDialog,
+    geometry: &crate::ui::Geometry,
+) -> bool {
+    if let Some(form) = &controller.app.transfer.form
+        && form.requires_route_approval()
+        && !geometry.operation_enabled(KeyCode::Enter)
+    {
+        controller.app.status = form
+            .unavailable(&dialog.plan, dialog.options)
+            .unwrap_or("Enlarge the terminal to review the transfer before confirming")
+            .into();
+        return true;
+    }
     match super::operation_transfer::submit(&mut controller.app, dialog) {
         Ok(()) => false,
         Err(error) => {
