@@ -289,6 +289,35 @@ fn ssh_directory_retry_during_refresh_focuses_created_entry() {
 }
 
 #[test]
+fn ssh_creation_retry_after_failed_refresh_focuses_the_new_entry() {
+    for modifiers in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+        let mut c = mutation_controller();
+        let (record, refresh) = fail_creation(&mut c, modifiers);
+        assert!(
+            c.app
+                .complete_sftp(&refresh, Err("temporary failure".into()))
+        );
+
+        let operation = c.app.operations.history[0].plan.operation;
+        assert!(
+            crate::operations::Plan::capture_sftp_mutation(&c.app.panes[1], operation).is_err()
+        );
+        retry_from_jobs(&mut c);
+        let created = ssh_entry("new", record.entries[0].kind);
+        let requests = c.complete_operation(Update::Finished { id: 2, record });
+        assert!(
+            c.app
+                .complete_sftp(&requests[0], Ok(vec![directory(), created]))
+        );
+        assert_eq!(
+            c.app.panes[1].current().unwrap().remote_name(),
+            Some(b"new".as_slice()),
+            "{operation:?}"
+        );
+    }
+}
+
+#[test]
 fn ssh_creation_retry_during_navigation_does_not_steal_focus_if_navigation_fails() {
     let mut c = mutation_controller();
     let (record, _) = fail_creation(&mut c, KeyModifiers::SHIFT);

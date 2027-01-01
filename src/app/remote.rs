@@ -384,10 +384,7 @@ type AuthenticatedLocation<'a> = (
 
 impl Pane {
     fn authenticated_location(&self) -> Option<AuthenticatedLocation<'_>> {
-        let remote = self.remote.as_ref()?;
-        if remote.link != Link::Online || self.error.is_some() {
-            return None;
-        }
+        let remote = self.remote.as_ref().filter(|r| r.link == Link::Online)?;
         Some((
             remote.endpoint.as_ref()?,
             remote.identity.as_ref()?,
@@ -396,12 +393,13 @@ impl Pane {
     }
 
     pub(crate) fn sftp_operation_location(&self) -> std::io::Result<AuthenticatedLocation<'_>> {
+        let ready = !self.listing && self.error.is_none();
         self.authenticated_location()
-            .filter(|_| !self.listing && self.remote.as_ref().is_some_and(|r| r.pending.is_none()))
+            .filter(|_| ready && self.remote.as_ref().is_some_and(|r| r.pending.is_none()))
             .ok_or_else(|| std::io::Error::other("Wait for a current authenticated SFTP listing"))
     }
 
-    // A Jobs retry can overlap the failed attempt's refresh, but never follow navigation.
+    // A Jobs retry can register focus during or after a failed refresh, but not during navigation.
     pub(crate) fn sftp_creation_location(&self) -> Option<AuthenticatedLocation<'_>> {
         let remote = self.remote.as_ref()?;
         let same_directory = match &remote.pending {
