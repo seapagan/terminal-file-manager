@@ -101,6 +101,20 @@ Multimedia/image/Kitty/Sixel previews, implicit external execution/launchers,
 embedded terminal, plugin/scripting ecosystem, drag-and-drop and cloud backends
 remain outside the initial release.
 
+### Post-v1: desktop drag and drop and file clipboard
+
+After M8, reassess terminal and multiplexer support for
+[Kitty drag and drop (OSC 72)](https://sw.kovidgoyal.net/kitty/dnd-protocol/).
+Check [Ghostty #12852](https://github.com/ghostty-org/ghostty/issues/12852)
+and [Yazi’s implementation](https://github.com/sxyazi/yazi/tree/7bce957fa27c35bee3f83fc94e920beeb9849e5b/yazi-term/src/dnd).
+Test dragging files and directories from the desktop into TFM and from TFM
+back to the desktop, both directly and through multiplexers.
+
+Support native file copy, cut and paste in both directions with Linux file
+managers, macOS Finder and Windows Explorer. Exchange filesystem items, not
+just path text. Preserve conflict checks and cancellation. Never remove a
+source on a cancelled or unconfirmed move.
+
 ## Future Windows automatic refresh investigation
 
 Windows currently requires `r` to refresh. Manual mode avoids persistent watch
