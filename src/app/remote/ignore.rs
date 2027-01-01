@@ -79,6 +79,7 @@ impl App {
             pane.warnings = warning.iter().cloned().collect();
         }
         let excluded = result.ok();
+        let creation = pane.take_creation(true);
         let row = pane.cursor_index().unwrap_or(0);
         let mut changed = false;
         for entry in &mut pane.entries {
@@ -93,6 +94,7 @@ impl App {
         if changed && pane.ignore == IgnoreMode::Hide {
             pane.refilter_at(row);
         }
+        let focused = pane.restore_creation(creation);
         if let Some(warning) = warning.filter(|_| notice_changed) {
             self.notifications.notify(
                 format!("Pane {}: {warning}", request.pane + 1),
@@ -100,7 +102,7 @@ impl App {
                 Severity::Warning,
             );
         }
-        changed || notice_changed
+        changed || notice_changed || focused
     }
 
     fn finish_sftp_ignore(&mut self, request: &Request) -> Option<&mut Pane> {

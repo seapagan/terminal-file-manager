@@ -211,6 +211,9 @@ fn submit(
     }
     match prepare(controller, dialog) {
         Ok(true) => {
+            if dialog.plan.operation.creates_entry() {
+                dialog.plan.originating_pane = Some(dialog.pane);
+            }
             let intent = dialog.retry_of.map_or_else(
                 || Intent::Submit(dialog.plan.clone(), dialog.options),
                 |id| Intent::SubmitRetry(dialog.plan.clone(), dialog.options, id),
@@ -372,7 +375,6 @@ pub(super) fn apply_fields(dialog: &mut OperationDialog) -> io::Result<()> {
     match dialog.plan.operation {
         Operation::Copy | Operation::Move => apply_transfer_fields(dialog),
         Operation::Mkdir | Operation::CreateFile => {
-            dialog.plan.originating_pane = Some(dialog.pane);
             dialog.plan.set_destination(dialog.base.join(&dialog.text));
             Ok(())
         }

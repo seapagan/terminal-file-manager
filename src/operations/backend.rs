@@ -140,6 +140,15 @@ impl SftpPath {
         })
     }
 
+    pub(crate) fn is_child_of(&self, pane: &Pane) -> bool {
+        pane.sftp_creation_location()
+            .is_some_and(|(endpoint, identity, directory)| {
+                endpoint == &self.namespace.endpoint
+                    && identity == &self.namespace.identity
+                    && crate::navigation::remote_parent(&self.raw) == Some(directory)
+            })
+    }
+
     pub(crate) fn same_endpoint(&self, other: &Self) -> bool {
         self.namespace == other.namespace
     }

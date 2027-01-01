@@ -29,7 +29,11 @@ fn loaded() -> (tempfile::TempDir, Controller) {
 }
 
 fn submit(c: &mut Controller, name: &str) -> Plan {
-    key(c, "Alt+n");
+    submit_with(c, "Alt+n", name)
+}
+
+fn submit_with(c: &mut Controller, shortcut: &str, name: &str) -> Plan {
+    key(c, shortcut);
     let g = ui::geometry(&c.app, Rect::new(0, 0, 120, 30));
     c.handle(Event::Paste(name.into()), &g, Duration::ZERO);
     key(c, "Enter");
@@ -56,25 +60,26 @@ fn finish(c: &mut Controller, plan: &Plan) {
 
 #[test]
 fn successful_creation_refreshes_and_highlights_only_the_originating_pane() {
-    let (root, mut c) = loaded();
-    fs::write(root.path().join("a"), "keep").unwrap();
-    let request = c.app.request_refresh(0).unwrap();
-    let snapshot = terminal_file_manager::fs::list(
-        root.path(),
-        &terminal_file_manager::fs::IgnoreContext::isolated(),
-        &false.into(),
-    )
-    .unwrap();
-    c.app.complete_listing(0, request.generation, Ok(snapshot));
-    c.app.panes[0].select_all();
-    let marks = c.app.panes[0].marks.clone();
-    let plan = submit(&mut c, "new");
-    c.app.active = 1;
-    finish(&mut c, &plan);
-    assert_eq!(c.app.panes[0].cursor, Some(root.path().join("new")));
-    assert_eq!(c.app.active, 1);
-    assert_eq!(c.app.panes[0].marks, marks);
-    assert!(c.app.status.contains("1 file created"));
+    for (shortcut, summary) in [("Alt+n", "1 file created"), ("F7", "1 directory created")] {
+        let (root, mut c) = loaded();
+        for name in ["a", "b", "c"] {
+            fs::create_dir(root.path().join(name)).unwrap();
+        }
+        let request = c.app.request_refresh(0).unwrap();
+        install(&mut c, request);
+        c.app.panes[0].move_cursor(1, 2);
+        c.app.panes[0].select_all();
+        let marks = c.app.panes[0].marks.clone();
+        let plan = submit_with(&mut c, shortcut, "new");
+        c.app.active = 1;
+        finish(&mut c, &plan);
+        let pane = &c.app.panes[0];
+        assert_eq!(pane.cursor, Some(root.path().join("new")), "{shortcut}");
+        assert_eq!(pane.viewport_start(2), 3);
+        assert_eq!(c.app.active, 1);
+        assert_eq!(pane.marks, marks);
+        assert!(c.app.status.contains(summary));
+    }
 }
 
 #[test]
@@ -184,6 +189,7 @@ fn creation_highlight_survives_a_failed_refresh_after_success() {
 #[test]
 fn cancellation_and_collisions_never_select_a_new_file() {
     let (root, mut c) = loaded();
+    let before = c.app.panes[0].cursor.clone();
     let plan = submit(&mut c, "new");
     let record = execute(&plan, Default::default(), &true.into(), |_| Decision::Skip);
     assert_eq!(record.entries[0].outcome, Outcome::Cancelled);
@@ -193,9 +199,11 @@ fn cancellation_and_collisions_never_select_a_new_file() {
         install(&mut c, request);
     }
     assert!(!root.path().join("new").exists());
+    assert_eq!(c.app.panes[0].cursor, before);
     fs::write(root.path().join("collision"), "preserved").unwrap();
     let plan = submit(&mut c, "collision");
     finish(&mut c, &plan);
+    assert_eq!(c.app.panes[0].cursor, before);
     assert_eq!(
         fs::read(root.path().join("collision")).unwrap(),
         b"preserved"
