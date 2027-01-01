@@ -94,7 +94,13 @@ impl App {
         if changed && pane.ignore == IgnoreMode::Hide {
             pane.refilter_at(row);
         }
-        let focused = pane.restore_creation(creation);
+        let focused = if pane.error.is_some() {
+            // Ignore discovery can update retained rows after a failed listing.
+            pane.defer_creation(creation);
+            false
+        } else {
+            pane.restore_creation(creation)
+        };
         if let Some(warning) = warning.filter(|_| notice_changed) {
             self.notifications.notify(
                 format!("Pane {}: {warning}", request.pane + 1),

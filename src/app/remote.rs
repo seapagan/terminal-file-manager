@@ -366,10 +366,11 @@ impl App {
     }
 
     fn notify_sftp_failure(&mut self, pane: usize, path: &SftpString, error: String) {
-        self.panes[pane].refresh_pending = false;
         let previous = self.listing_notices(pane);
+        let state = &mut self.panes[pane];
+        state.refresh_pending &= state.remote_path() == Some(path.as_bytes());
         let path = crate::ui::clean(&String::from_utf8_lossy(path.as_bytes()));
-        self.panes[pane].error = Some(format!("{path}: {error}"));
+        state.error = Some(format!("{path}: {error}"));
         self.invalidate_listing_details(pane);
         self.retain_listing_notices(pane, &previous);
     }

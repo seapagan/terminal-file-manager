@@ -104,7 +104,9 @@ fn ssh_creation_never_overrides_navigation_or_selects_a_collision() {
         let mut record = submit(&mut c, KeyModifiers::NONE, "new");
         if outcome == Outcome::Completed {
             let child = navigate(&mut c, Action::Enter);
+            assert!(c.app.request_refresh(1).is_none());
             assert!(c.app.complete_sftp(&child, Err("not accessible".into())));
+            assert!(c.app.take_refresh(1).is_none());
         }
         record.entries[0].outcome = outcome;
         refresh(&mut c, record, "new");
@@ -161,6 +163,62 @@ fn ssh_creation_during_an_older_refresh_respects_subsequent_cursor_movement() {
             Some(expected)
         );
     }
+}
+
+#[test]
+fn ssh_creation_keeps_its_queued_refresh_when_an_older_refresh_fails() {
+    let mut c = mutation_controller();
+    let record = submit(&mut c, KeyModifiers::SHIFT, "new");
+    let older = c.app.request_refresh(1).unwrap();
+    assert!(
+        c.complete_operation(Update::Finished { id: 1, record })
+            .is_empty()
+    );
+    assert!(c.app.complete_sftp(&older, Err("temporary failure".into())));
+
+    let fresh = c
+        .app
+        .take_refresh(1)
+        .expect("queued refresh after creation");
+    let entries = vec![directory(), ssh_entry("new", EntryKind::File)];
+    assert!(c.app.complete_sftp(&fresh, Ok(entries)));
+    assert_eq!(
+        c.app.panes[1].current().unwrap().remote_name(),
+        Some(b"new".as_slice())
+    );
+}
+
+#[test]
+fn ssh_creation_focus_survives_ignore_discovery_on_stale_rows() {
+    let mut c = mutation_controller();
+    c.app.panes[1].ignore = crate::app::IgnoreMode::Hide;
+    let initial = c.app.request_refresh(1).unwrap();
+    let entries = vec![directory(), ssh_entry("other", EntryKind::File)];
+    assert!(c.app.complete_sftp(&initial, Ok(entries)));
+    let record = submit(&mut c, KeyModifiers::SHIFT, "new");
+    let requests = c.complete_operation(Update::Finished { id: 1, record });
+    assert!(
+        c.app
+            .complete_sftp(&requests[0], Err("temporary failure".into()))
+    );
+
+    let stale_ignore = c.app.request_sftp_ignore(1).unwrap();
+    assert!(
+        c.app
+            .complete_sftp_ignore(&stale_ignore, Ok(HashSet::from(["other".into()])))
+    );
+    assert_eq!(c.app.panes[1].visible.len(), 1);
+
+    let fresh = c.app.request_refresh(1).unwrap();
+    let entries = vec![directory(), ssh_entry("new", EntryKind::File)];
+    assert!(c.app.complete_sftp(&fresh, Ok(entries)));
+    let fresh_ignore = c.app.request_sftp_ignore(1).unwrap();
+    c.app
+        .complete_sftp_ignore(&fresh_ignore, Ok(HashSet::new()));
+    assert_eq!(
+        c.app.panes[1].current().unwrap().remote_name(),
+        Some(b"new".as_slice())
+    );
 }
 
 fn fail_creation(c: &mut Controller, modifiers: KeyModifiers) -> (Record, Request) {
