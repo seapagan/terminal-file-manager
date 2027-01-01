@@ -6,6 +6,17 @@ If users need transfers between accounts on the same SSH service, revisit
 how to prove that the two logins see distinct source and destination entries.
 Different paths alone cannot establish that when the accounts have different roots.
 
+## M7: Windows navigation and ownership performance (pre-v1)
+
+During M4 testing on Windows, the ownership column filled in row by row
+both with owner names and with numeric IDs. Navigation also felt slower
+in general. Investigate both observations before v1.
+
+Measure the time from opening a directory to the first usable listing and
+to the last visible ownership value. Compare the same directories with the
+column hidden, set to names and set to numeric IDs. Check navigation latency
+in all three cases before attributing the slowdown to ownership lookups.
+
 ## Windows ownership worker cancellation
 
 An in-flight ownership job cancelled by `cancel_except` stays cancelled if the

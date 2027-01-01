@@ -5,8 +5,10 @@ local files and remote SFTP directories side by side without leaving the
 terminal.
 
 - Browse in one or two panes with independent history, filtering and sorting.
-- Mark files by hand, extension or pattern. Copy, move, rename and delete
-  local files, with progress and results in Jobs.
+- Mark files by hand, extension or pattern. Copy or move files and directories
+  between your computer and an SSH server, or between two servers.
+- Create, rename and delete entries in either pane. Press **F9** to track
+  transfers and retry unfinished work in [Jobs](#work-with-files).
 - Choose columns and view profiles, inspect metadata, and copy names and paths.
 - Connect to SSH servers using OpenSSH aliases, saved hosts or a typed address.
 

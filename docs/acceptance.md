@@ -1,6 +1,30 @@
 # Acceptance gates
 
-## M4 implementation and automated verification accepted
+## M4 accepted
+
+On 1 January 2027 the maintainer formally accepted M4 at
+[`5a6e5c0`](https://github.com/seapagan/terminal-file-manager/commit/5a6e5c0d4c7cd3bb8d77d1a67abe4b1edc337452)
+on [PR #22](https://github.com/seapagan/terminal-file-manager/pull/22).
+Practical testing passed on Linux and Windows. The maintainer deferred
+manual macOS testing. The macOS results below cover automated tests only.
+
+All 23 hosted checks passed at that commit, including both Codacy checks.
+[Native Rust CI](https://github.com/seapagan/terminal-file-manager/actions/runs/53139285310)
+and [SSH interoperability](https://github.com/seapagan/terminal-file-manager/actions/runs/53139285457)
+passed on all three platforms. The long-path dialog test passed on Linux and
+macOS. The hosted container job ran the SSH smoke suite.
+
+| Native Rust job | Passed | Skipped | Practical testing |
+| --- | ---: | ---: | --- |
+| Linux | 2,293 | 27 | Passed |
+| macOS | 2,263 | 28 | Deferred |
+| Windows | 2,214 | 29 | Passed |
+
+[M7 will investigate Windows performance before v1](../TODO.md#m7-windows-navigation-and-ownership-performance-pre-v1).
+The ownership column filled in progressively in both name and numeric-ID
+modes. Navigation also felt slower. Neither observation blocks M4 acceptance.
+
+### M4 implementation and automated verification accepted
 
 The maintainer accepted M4-8 at GPG-signed and signed-off `5bee960`, including
 the Unix SSH configuration permission correction. All 23 published hosted
@@ -23,13 +47,10 @@ Keep-both checks. [Native SSH](https://github.com/seapagan/terminal-file-manager
 [Disposable-account native SSH](https://github.com/seapagan/terminal-file-manager/actions/runs/52156053064) ·
 [Combined coverage](https://github.com/seapagan/terminal-file-manager/actions/runs/52156029179/artifacts/17995209762)
 
-### Remaining M4 acceptance gates
+### Transfer dialog checks
 
-Independent review and remediation closed at `6f95fd6`. The maintainer
-will decide whether to accept M4 after checking functionality,
-interoperability, usability and performance on Linux, macOS and Windows.
-
-For Copy, Move and retry, check the following:
+Independent review and remediation closed at `6f95fd6`. The following
+checks cover Copy, Move and retry after the dialog refinements:
 
 - Short forms start around 68 columns where space permits. Longer content
   can expand the dialog, normally up to 75% of the terminal width. On narrow
@@ -43,9 +64,6 @@ For Copy, Move and retry, check the following:
 - Shift cannot bypass required route approval. Keyboard and mouse approval
   must stay disabled if the endpoints, route, verification or selection
   cannot be reviewed. Resize and confirm that the same request can proceed.
-
-[PR #22](https://github.com/seapagan/terminal-file-manager/pull/22) remains
-open as a draft. [Hosted checks](https://github.com/seapagan/terminal-file-manager/pull/22/checks)
 
 ## M3 accepted and merged — 8 December 2026
 
@@ -1684,10 +1702,10 @@ do not establish execution on those older systems. No public release exists yet.
 | M1 (merged) | Local panes, raw identity, natural sorting, selection/filters, key protocol and terminal lifecycle; Unix PTY and Windows ConPTY, resize and restored state |
 | M2 (accepted and merged) | Shared operation planner/conflicts, two-job queue, staging/commit/source-removal and restricted Trash; race/fault/cancel/uncertainty/source-preservation tests |
 | M3 (accepted and merged) | Embedded byte-preserving SFTP; trust/auth/config, opaque handles, short writes/acknowledged close, bounded pooling/teardown and native clients with real isolated server fixtures |
-| M4 (architectural remediation accepted) | Local/SSH transfer and explicit labelled client relay; validation, honest sent-request uncertainty, safe retry/removal; no genuine direct route. [Final acceptance gates](#remaining-m4-acceptance-gates) |
+| [M4 (accepted)](#m4-accepted) | Local and SSH transfers, explicit client relay, remote file operations and supported remote Trash. Jobs distinguishes unfinished work from uncertain outcomes. |
 | M5 | Navigation/history/bookmarks, optional zoxide/fzf/clipboard/shell integration; missing capabilities, exact payloads, isolation, no implicit shell configuration changes |
 | M6 | Bounded incremental viewer, recursive filename search and directory comparison; huge files/lines, decoder/range boundaries, cancellation and incomplete/error results |
-| M7 | Full UX/native compatibility, settings/key conflicts, colour/monochrome policy and representative terminals/multiplexers |
+| M7 | Full UX/native compatibility, settings/key conflicts, colour/monochrome policy, representative terminals/multiplexers and [Windows navigation and ownership performance](../TODO.md#m7-windows-navigation-and-ownership-performance-pre-v1) before v1 |
 | M8 | All v1 acceptance, eight artifacts/installers/native ABI, measured budgets, immutable publishing rehearsal and separately authorized production publication |
 
 No future seam constitutes a passing feature test. Restricted Trash remains
