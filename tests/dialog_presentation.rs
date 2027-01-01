@@ -39,7 +39,9 @@ fn unedited_native_destination_remains_visible_without_a_duplicate_path() {
         d.native_target = target.clone();
     }
     let display = ui::clean(&format!("{target:?}"));
-    let width = ui::modal::width(&display) + 60;
+    // Include the padded To label, caret and shell, then invert the 75% width cap.
+    let dialog_width = ui::modal::width(&display) + 6 + 1 + 4;
+    let width = dialog_width + dialog_width.div_ceil(3);
     let theme = Theme::new(ColorLevel::TrueColor);
     let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
     terminal
