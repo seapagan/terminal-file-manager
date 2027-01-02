@@ -66,8 +66,31 @@ fn ssh_directory_creation_focuses_the_visible_entry_in_the_originating_pane() {
 }
 
 #[test]
+fn ssh_recovery_does_not_apply_creation_focus_from_the_lost_connection() {
+    let mut c = mutation_controller();
+    let record = submit(&mut c, KeyModifiers::SHIFT, "new");
+    let pending = c.complete_operation(Update::Finished { id: 1, record });
+    assert!(pending.iter().any(|request| request.pane == 1));
+
+    c.app.ssh_unavailable(1, Link::Disconnected);
+    let recovered = c.app.refresh_recovered_ssh(1).unwrap();
+    let entries = vec![directory(), ssh_entry("new", EntryKind::File)];
+    assert!(c.app.complete_sftp(&recovered, Ok(entries)));
+    let pane = &c.app.panes[1];
+    assert_eq!(pane.visible.len(), 2);
+    assert_eq!(
+        pane.current().unwrap().remote_name(),
+        Some(b"name-\xff".as_slice())
+    );
+}
+
+#[test]
 fn ssh_creation_waits_for_ignore_visibility_and_respects_late_marks() {
-    for (ignored, toggle_mark) in [(true, false), (false, false), (false, true)] {
+    for (ignored, toggle_mark, expected_redraw) in [
+        (true, false, true),
+        (false, false, true),
+        (false, true, false),
+    ] {
         let mut c = mutation_controller();
         c.app.panes[1].ignore = crate::app::IgnoreMode::Hide;
         let record = submit(&mut c, KeyModifiers::SHIFT, "new");
@@ -88,7 +111,10 @@ fn ssh_creation_waits_for_ignore_visibility_and_respects_late_marks() {
         let expected = if ignored || toggle_mark { old } else { b"new" };
         assert_eq!(pane.current().unwrap().remote_name(), Some(expected));
         assert_eq!(pane.mark_count(), usize::from(toggle_mark));
-        assert!(redraw || toggle_mark);
+        assert_eq!(
+            redraw, expected_redraw,
+            "ignored={ignored}, toggle_mark={toggle_mark}"
+        );
     }
 }
 
