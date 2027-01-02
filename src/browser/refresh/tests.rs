@@ -120,7 +120,7 @@ fn unchanged_refresh_without_pattern_selection_does_not_request_redraw() {
 fn creation_before_completion(root: &std::path::Path) -> (Controller, std::path::PathBuf) {
     let mut controller = crate::browser::tests::counting_controller(root);
     let created = root.join("created");
-    controller.app.panes[0].track_creation(7, created.clone());
+    controller.app.panes[0].track_creation(7, created.clone().into());
     std::fs::write(&created, "new").unwrap();
     let request = controller.app.request_reconciliation(0).unwrap();
     let snapshot = crate::fs::list(

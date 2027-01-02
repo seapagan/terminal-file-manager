@@ -295,6 +295,9 @@ impl App {
         }
         let state = &mut self.panes[pane];
         let remote = state.remote.as_mut().expect("remote pane");
+        if kind.sftp_path() != Some(&remote.path) {
+            state.creation = None;
+        }
         if matches!(&kind, RequestKind::SftpListing(_)) {
             remote.ignore_load = ignore::Load::Pending;
         }
@@ -325,7 +328,14 @@ impl App {
                 if entries.is_empty() {
                     state.warnings.clear();
                 }
+                let creation = state.take_creation(state.remote_path() == Some(path.as_bytes()));
                 state.install_remote(navigation, entries, self.keep_filter_on_navigation);
+                // In Hide mode the visible rows are provisional until ignore discovery finishes.
+                if state.ignore == super::IgnoreMode::Hide && !state.entries.is_empty() {
+                    state.defer_creation(creation);
+                } else {
+                    state.restore_creation(creation);
+                }
                 self.clear_replaced_details(request.pane);
             }
             Err(error) => self.notify_sftp_failure(request.pane, path, error),
@@ -356,38 +366,47 @@ impl App {
     }
 
     fn notify_sftp_failure(&mut self, pane: usize, path: &SftpString, error: String) {
-        self.panes[pane].refresh_pending = false;
         let previous = self.listing_notices(pane);
+        let state = &mut self.panes[pane];
+        state.refresh_pending &= state.remote_path() == Some(path.as_bytes());
         let path = crate::ui::clean(&String::from_utf8_lossy(path.as_bytes()));
-        self.panes[pane].error = Some(format!("{path}: {error}"));
+        state.error = Some(format!("{path}: {error}"));
         self.invalidate_listing_details(pane);
         self.retain_listing_notices(pane, &previous);
     }
 }
 
+type AuthenticatedLocation<'a> = (
+    &'a crate::ssh::endpoint::Endpoint,
+    &'a crate::ssh::FilesystemIdentity,
+    &'a [u8],
+);
+
 impl Pane {
-    pub(crate) fn sftp_operation_location(
-        &self,
-    ) -> std::io::Result<(
-        &crate::ssh::endpoint::Endpoint,
-        &crate::ssh::FilesystemIdentity,
-        &[u8],
-    )> {
-        let ready = self.remote.as_ref().filter(|remote| {
-            remote.link == Link::Online
-                && remote.pending.is_none()
-                && self.error.is_none()
-                && !self.listing
-        });
-        ready
-            .and_then(|remote| {
-                Some((
-                    remote.endpoint.as_ref()?,
-                    remote.identity.as_ref()?,
-                    remote.path.as_bytes(),
-                ))
-            })
+    fn authenticated_location(&self) -> Option<AuthenticatedLocation<'_>> {
+        let remote = self.remote.as_ref().filter(|r| r.link == Link::Online)?;
+        Some((
+            remote.endpoint.as_ref()?,
+            remote.identity.as_ref()?,
+            remote.path.as_bytes(),
+        ))
+    }
+
+    pub(crate) fn sftp_operation_location(&self) -> std::io::Result<AuthenticatedLocation<'_>> {
+        let ready = !self.listing && self.error.is_none();
+        self.authenticated_location()
+            .filter(|_| ready && self.remote.as_ref().is_some_and(|r| r.pending.is_none()))
             .ok_or_else(|| std::io::Error::other("Wait for a current authenticated SFTP listing"))
+    }
+
+    // A Jobs retry can register focus during or after a failed refresh, but not during navigation.
+    pub(crate) fn sftp_creation_location(&self) -> Option<AuthenticatedLocation<'_>> {
+        let remote = self.remote.as_ref()?;
+        let same_directory = match &remote.pending {
+            Some(request) => request.target == remote.path,
+            None => !self.listing,
+        };
+        self.authenticated_location().filter(|_| same_directory)
     }
 
     pub(crate) fn sftp_operation_refresh(&self, plan: &crate::operations::Plan) -> bool {

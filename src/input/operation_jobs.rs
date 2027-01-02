@@ -23,11 +23,9 @@ impl Controller {
         options: crate::operations::Options,
         retry_of: Option<u64>,
     ) {
-        if plan.operation == crate::operations::Operation::CreateFile
-            && let Some(path) = &plan.destination
-        {
+        if let Some(creation) = plan.creation_result() {
             let pane = *plan.originating_pane.get_or_insert(self.app.active);
-            self.app.panes[pane].track_creation(id, path.clone());
+            self.app.panes[pane].track_creation(id, creation.source);
         }
         if plan.approved_sftp_route().is_some()
             && let Some(parent) = self

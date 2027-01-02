@@ -41,6 +41,7 @@ impl App {
         };
         remote.link = link;
         remote.pending = None;
+        state.creation = None;
         state.generation += 1;
         state.context += 1;
         state.listing = false;

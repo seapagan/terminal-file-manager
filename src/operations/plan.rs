@@ -103,7 +103,7 @@ impl Plan {
             retained_directories: Vec::new(),
         }
     }
-    pub(super) fn creation_result(&self) -> Option<super::EntryResult> {
+    pub(crate) fn creation_result(&self) -> Option<super::EntryResult> {
         let kind = self.operation.creation_kind()?;
         let path = if self.sftp.is_some() {
             super::OperationPath::Sftp(self.sftp_mutation_target().ok().flatten()?)

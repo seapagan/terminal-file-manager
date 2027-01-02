@@ -131,6 +131,11 @@ TFM lists the setting as omitted because saved hosts cannot store it.
 
 ## Work with files
 
+Press **Alt+n** to create an empty file or **F7** to create a directory.
+In local and SSH panes, TFM highlights the new entry if it's visible and
+keeps your existing marks. If you move the cursor or change the selection
+while the job runs, TFM keeps your choice.
+
 File operations use the visible marked entries, or the highlighted entry if
 no marked entries are visible. Hidden or filtered-out marks stay selected but
 are excluded from operations. With two visible panes, copy and move target
